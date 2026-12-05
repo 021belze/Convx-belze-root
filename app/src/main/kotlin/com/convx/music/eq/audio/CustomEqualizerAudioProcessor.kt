@@ -88,6 +88,9 @@ class CustomEqualizerAudioProcessor : BaseAudioProcessor() {
         val validBands = validBandsForRate(rate, profile.bands)
 
         if (current.enabled && current.sampleRate == rate && current.filters.size == validBands.size) {
+            if (gain < current.preampGain) {
+                eqState = current.copy(preampGain = gain)
+            }
             current.filters.forEachIndexed { index, filter ->
                 val band = validBands[index]
                 filter.updateParameters(
@@ -205,7 +208,7 @@ class CustomEqualizerAudioProcessor : BaseAudioProcessor() {
         val activeChannels = channelCount
         val activeBps = bytesPerSample
 
-        if (!state.enabled || state.filters.isEmpty() || activeBps <= 0 || activeChannels !in 1..2) {
+        if (!state.enabled || (state.filters.isEmpty() && state.preampGain == 1.0) || activeBps <= 0 || activeChannels !in 1..2) {
             output.put(inputBuffer)
             output.flip()
             return

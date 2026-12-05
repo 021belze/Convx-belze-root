@@ -10,7 +10,12 @@ import com.convx.music.eq.data.ParametricEQBand
 import com.convx.music.eq.data.SavedEQProfile
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,6 +23,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
@@ -46,13 +54,20 @@ class AxionEqViewModel @Inject constructor(
     val isDirty = _isDirty.asStateFlow()
 
     private var persistJob: Job? = null
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val persistMutex = Mutex()
+    private var persistEpoch = 0L
+
+    @Volatile
+    private var lastPendingProfile: SavedEQProfile? = null
 
     val customProfiles = eqProfileRepository.profiles.map { profiles ->
         profiles.filter { it.isCustom && it.id != "vivi_tuning" }
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
-        if (_enabled.value) {
+        val activeProfile = eqProfileRepository.activeProfile.value
+        if (_enabled.value && (activeProfile == null || activeProfile.id == "vivi_tuning")) {
             applyToService()
         }
     }
@@ -63,9 +78,13 @@ class AxionEqViewModel @Inject constructor(
         if (enabled) {
             applyToService(debouncePersist = false)
         } else {
+            persistEpoch++
             persistJob?.cancel()
-            viewModelScope.launch {
-                eqProfileRepository.setActiveProfile(null)
+            lastPendingProfile = null
+            persistScope.launch {
+                persistMutex.withLock {
+                    eqProfileRepository.setActiveProfile(null)
+                }
             }
             equalizerService.disable()
         }
@@ -78,10 +97,12 @@ class AxionEqViewModel @Inject constructor(
     }
 
     fun setBandGain(index: Int, gain: Float) {
-        val newGains = _bandGains.value.copyOf()
-        newGains[index] = gain
+        if (index !in 0 until bandFrequencies.size) return
+        val safeGain = if (gain.isFinite()) gain else 0f
+        val newGains = _bandGains.value.copyOf(bandFrequencies.size)
+        newGains[index] = safeGain
         _bandGains.value = newGains
-        prefs.edit().putFloat("band_$index", gain).apply()
+        prefs.edit().putFloat("band_$index", safeGain).apply()
         _isDirty.value = true
         if (_enabled.value) {
             applyToService()
@@ -89,9 +110,12 @@ class AxionEqViewModel @Inject constructor(
     }
 
     fun setBandsGains(gains: FloatArray, fromUser: Boolean = false) {
-        _bandGains.value = gains
+        val normalized = FloatArray(bandFrequencies.size) { index ->
+            gains.getOrNull(index)?.takeIf { it.isFinite() } ?: 0f
+        }
+        _bandGains.value = normalized
         val editor = prefs.edit()
-        gains.forEachIndexed { index, f -> editor.putFloat("band_$index", f) }
+        normalized.forEachIndexed { index, f -> editor.putFloat("band_$index", f) }
         editor.apply()
         _isDirty.value = fromUser // Only dirty if coming from manual tuner moves
         if (_enabled.value) {
@@ -100,49 +124,62 @@ class AxionEqViewModel @Inject constructor(
     }
 
     fun reset() {
-        val flat = FloatArray(10) { 0f }
+        val flat = FloatArray(bandFrequencies.size) { 0f }
         setBandsGains(flat)
     }
 
     fun saveCustomProfile(name: String) {
-        viewModelScope.launch {
-            val bands = _bandGains.value.mapIndexed { index, f ->
-                ParametricEQBand(
-                    frequency = bandFrequencies[index],
-                    gain = f.toDouble() / 50.0,
-                    q = 1.41,
-                    filterType = FilterType.PK,
-                    enabled = true
-                )
-            }
-            
-            val maxBoost = bands.maxOfOrNull { it.gain } ?: 0.0
-            val autoPreamp = if (maxBoost > 0.0) -maxBoost.coerceAtMost(12.0) else 0.0
-            val id = "custom_${System.currentTimeMillis()}"
-            val profile = SavedEQProfile(
-                id = id,
-                name = name,
-                deviceModel = "Convx Equalizer",
-                bands = bands,
-                preamp = autoPreamp,
-                isCustom = true,
-                isActive = true
+        val snapshotGains = _bandGains.value
+        val bands = (0 until minOf(snapshotGains.size, bandFrequencies.size)).map { index ->
+            ParametricEQBand(
+                frequency = bandFrequencies[index],
+                gain = snapshotGains[index].toDouble() / 50.0,
+                q = 1.41,
+                filterType = FilterType.PK,
+                enabled = true
             )
-            
-            eqProfileRepository.saveProfile(profile)
-            eqProfileRepository.setActiveProfile(profile.id)
-            _isDirty.value = false
+        }
+
+        val maxBoost = bands.maxOfOrNull { it.gain } ?: 0.0
+        val autoPreamp = if (maxBoost > 0.0) -maxBoost.coerceAtMost(12.0) else 0.0
+        val id = "custom_${System.currentTimeMillis()}"
+        val profile = SavedEQProfile(
+            id = id,
+            name = name,
+            deviceModel = "Convx Equalizer",
+            bands = bands,
+            preamp = autoPreamp,
+            isCustom = true,
+            isActive = true
+        )
+
+        persistEpoch++
+        persistJob?.cancel()
+        lastPendingProfile = null
+        _isDirty.value = false
+        persistScope.launch {
+            persistMutex.withLock {
+                eqProfileRepository.saveProfile(profile)
+                eqProfileRepository.setActiveProfile(profile.id)
+            }
         }
     }
 
     fun deleteProfiles(ids: List<String>) {
-        viewModelScope.launch {
-            val activeId = eqProfileRepository.activeProfile.value?.id
-            if (activeId != null && activeId in ids) {
-                equalizerService.disable()
-            }
-            ids.forEach { id ->
-                eqProfileRepository.deleteProfile(id)
+        val activeId = eqProfileRepository.activeProfile.value?.id
+        if (activeId != null && activeId in ids) {
+            persistEpoch++
+            persistJob?.cancel()
+            lastPendingProfile = null
+            _enabled.value = false
+            prefs.edit().putBoolean("enabled", false).apply()
+            equalizerService.disable()
+        }
+        persistScope.launch {
+            persistMutex.withLock {
+                ids.forEach { id ->
+                    eqProfileRepository.deleteProfile(id)
+                }
             }
         }
     }
@@ -175,11 +212,44 @@ class AxionEqViewModel @Inject constructor(
         // and debounce disk persistence to prevent duplicate filter resets & I/O spam.
         equalizerService.applyProfile(profile)
 
+        val epoch = ++persistEpoch
+        lastPendingProfile = profile
         persistJob?.cancel()
-        persistJob = viewModelScope.launch {
+        persistJob = persistScope.launch {
             if (debouncePersist) delay(250L)
-            eqProfileRepository.saveProfile(profile)
-            eqProfileRepository.setActiveProfile(profile.id)
+            persistMutex.withLock {
+                if (persistEpoch == epoch && _enabled.value) {
+                    eqProfileRepository.saveProfile(profile)
+                    eqProfileRepository.setActiveProfile(profile.id)
+                    lastPendingProfile = null
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        val pending = lastPendingProfile
+        val epoch = persistEpoch
+        val hadPendingDebounce = persistJob?.isActive == true && pending != null && _enabled.value
+        if (hadPendingDebounce) {
+            persistJob?.cancel()
+        }
+        val inFlight = persistScope.coroutineContext[Job]?.children?.toList().orEmpty()
+        persistScope.launch {
+            withContext(NonCancellable) {
+                inFlight.forEach { it.join() }
+                if (hadPendingDebounce && pending != null) {
+                    persistMutex.withLock {
+                        if (persistEpoch == epoch && _enabled.value) {
+                            eqProfileRepository.saveProfile(pending)
+                            eqProfileRepository.setActiveProfile(pending.id)
+                            lastPendingProfile = null
+                        }
+                    }
+                }
+            }
+            persistScope.cancel()
         }
     }
 }

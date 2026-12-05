@@ -88,13 +88,9 @@ class TrackAnalyzerAudioProcessor(
 
     override fun onFlush() {
         synchronized(lock) {
-            val target = if (hasPendingFormat) {
-                hasPendingFormat = false
-                pendingFormat
-            } else {
-                activeFormat
-            }
-            promoteFormatLocked(target)
+            if (!hasPendingFormat) return
+            hasPendingFormat = false
+            promoteFormatLocked(pendingFormat)
         }
     }
 
@@ -129,6 +125,7 @@ class TrackAnalyzerAudioProcessor(
             keyDetector = null
             return
         }
+        val previousSampleRate = configuredSampleRate
         activeFormat = format
         channelCount = format.channelCount
         isFloatEncoding = format.encoding == C.ENCODING_PCM_FLOAT
@@ -139,13 +136,17 @@ class TrackAnalyzerAudioProcessor(
         configuredSampleRate = format.sampleRate
 
         val shouldAllocate = analysisEnabled()
-        tracker = if (shouldAllocate) {
-            BeatTracker(configuredSampleRate).also { it.beginAt(pendingStartPositionMs) }
-        } else {
-            null
+        if (!shouldAllocate) {
+            tracker = null
+            keyDetector = null
+            reported = false
+            return
         }
-        keyDetector = if (shouldAllocate) KeyDetector(configuredSampleRate) else null
-        reported = false
+        if (previousSampleRate != configuredSampleRate || tracker == null || keyDetector == null) {
+            tracker = BeatTracker(configuredSampleRate).also { it.beginAt(pendingStartPositionMs) }
+            keyDetector = KeyDetector(configuredSampleRate)
+            reported = false
+        }
     }
 
     val energyProfile: ByteArray

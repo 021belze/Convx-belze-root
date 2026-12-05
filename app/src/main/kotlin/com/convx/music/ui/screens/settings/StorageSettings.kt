@@ -156,21 +156,22 @@ fun StorageSettings(
         label = "playerCacheProgress",
     )
 
-    var previousMaxImageCacheSize by remember { androidx.compose.runtime.mutableIntStateOf(maxImageCacheSize) }
-    LaunchedEffect(maxImageCacheSize) {
-        if (maxImageCacheSize == previousMaxImageCacheSize) return@LaunchedEffect
-        previousMaxImageCacheSize = maxImageCacheSize
-        (context.applicationContext as? com.convx.music.App)?.updateCachedCoilCacheSize(maxImageCacheSize)
+    fun applyMaxImageCacheSize(newValue: Int) {
+        if (newValue == maxImageCacheSize) return
+        onMaxImageCacheSizeChange(newValue)
+        (context.applicationContext as? com.convx.music.App)?.updateCachedCoilCacheSize(newValue)
         val oldLoader = context.imageLoader
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching { oldLoader.diskCache?.clear() }
-            runCatching { oldLoader.shutdown() }
-            if (maxImageCacheSize == 0) {
-                context.filesDir.resolve("coil").deleteRecursively()
-            }
-        }
         SingletonImageLoader.reset()
         cacheGeneration++
+        coroutineScope.launch(Dispatchers.IO) {
+            if (newValue == 0) {
+                runCatching { oldLoader.diskCache?.clear() }
+            }
+            runCatching { oldLoader.shutdown() }
+            if (newValue == 0) {
+                runCatching { context.filesDir.resolve("coil").deleteRecursively() }
+            }
+        }
     }
 
     LaunchedEffect(imageDiskCache) {
@@ -429,10 +430,10 @@ fun StorageSettings(
                                     if (newLimitInBytes < imageCacheSize) {
                                         cacheUsage = imageCacheSize
                                         cacheType = imageCacheString
-                                        onConfirmAction = { onMaxImageCacheSizeChange(newValue) }
+                                        onConfirmAction = { applyMaxImageCacheSize(newValue) }
                                         showCacheWarningDialog = true
                                     } else {
-                                        onMaxImageCacheSizeChange(newValue)
+                                        applyMaxImageCacheSize(newValue)
                                     }
                                 },
                                 steps = imageCacheValues.size - 2,

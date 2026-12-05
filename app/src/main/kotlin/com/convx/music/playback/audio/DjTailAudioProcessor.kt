@@ -33,6 +33,10 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
     @Volatile
     private var pendingTapeStopDurationMs = 0L
 
+    private var activeFormat: AudioProcessor.AudioFormat = AudioProcessor.AudioFormat.NOT_SET
+    private var pendingFormat: AudioProcessor.AudioFormat = AudioProcessor.AudioFormat.NOT_SET
+    private var hasPendingFormat = false
+
     private var channels = 0
     private var sampleRate = 0
     private var encoding = C.ENCODING_INVALID
@@ -71,11 +75,42 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
             inputAudioFormat.channelCount !in 1..2 ||
             inputAudioFormat.sampleRate <= 0
         ) {
+            pendingFormat = AudioProcessor.AudioFormat.NOT_SET
+            hasPendingFormat = true
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        channels = inputAudioFormat.channelCount
-        sampleRate = inputAudioFormat.sampleRate
-        encoding = inputAudioFormat.encoding
+        pendingFormat = inputAudioFormat
+        hasPendingFormat = true
+        if (activeFormat == AudioProcessor.AudioFormat.NOT_SET) {
+            promoteFormat(pendingFormat)
+            hasPendingFormat = false
+        }
+        return inputAudioFormat
+    }
+
+    private fun promoteFormat(format: AudioProcessor.AudioFormat) {
+        if (format == AudioProcessor.AudioFormat.NOT_SET) {
+            activeFormat = AudioProcessor.AudioFormat.NOT_SET
+            channels = 0
+            sampleRate = 0
+            encoding = C.ENCODING_INVALID
+            bytesPerSample = 0
+            isBigEndian = false
+            ring = FloatArray(0)
+            ringFrames = 0
+            writeFrame = 0
+            return
+        }
+        val bps = when (format.encoding) {
+            C.ENCODING_PCM_16BIT, C.ENCODING_PCM_16BIT_BIG_ENDIAN -> 2
+            C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 3
+            C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 4
+            else -> 0
+        }
+        activeFormat = format
+        channels = format.channelCount
+        sampleRate = format.sampleRate
+        encoding = format.encoding
         bytesPerSample = bps
         isBigEndian = encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN ||
             encoding == C.ENCODING_PCM_24BIT_BIG_ENDIAN ||
@@ -84,9 +119,6 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         // Lazily allocate the 4-second ring buffer only if tape-stop actually triggers.
         ring = FloatArray(0)
         writeFrame = 0
-        pendingTapeStopDurationMs = 0L
-        mode = Mode.OFF
-        return inputAudioFormat
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -101,17 +133,6 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         }
         val frameCount = remaining / frameSize
 
-        val triggerMs = pendingTapeStopDurationMs
-        if (triggerMs > 0L) {
-            pendingTapeStopDurationMs = 0L
-            val frames = ((triggerMs * sampleRate) / 1000L).coerceAtLeast(1L)
-            tapeRate = 1.0
-            // Linear rate decay: the pitch drop a listener expects from a turntable
-            // losing power, and it reaches zero at the end of the window.
-            tapeDecayPerFrame = 1.0 / frames
-            readPosition = writeFrame.toDouble()
-        }
-
         when (mode) {
             Mode.OFF -> {
                 output.put(inputBuffer)
@@ -119,6 +140,16 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
                 return
             }
             Mode.TAPE_STOP -> {
+                val triggerMs = pendingTapeStopDurationMs
+                if (triggerMs > 0L) {
+                    pendingTapeStopDurationMs = 0L
+                    val frames = ((triggerMs * sampleRate) / 1000L).coerceAtLeast(1L)
+                    tapeRate = 1.0
+                    // Linear rate decay: the pitch drop a listener expects from a turntable
+                    // losing power, and it reaches zero at the end of the window.
+                    tapeDecayPerFrame = 1.0 / frames
+                    readPosition = writeFrame.toDouble()
+                }
                 if (ring.isEmpty() && ringFrames > 0 && channels > 0) {
                     ring = FloatArray(ringFrames * channels)
                     writeFrame = 0
@@ -131,6 +162,9 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
                 output.order(targetOrder)
                 try {
                     brake(inputBuffer, output, frameCount)
+                    while (inputBuffer.hasRemaining() && output.hasRemaining()) {
+                        output.put(inputBuffer.get())
+                    }
                 } finally {
                     inputBuffer.order(previousInputOrder)
                     output.order(previousOutputOrder)
@@ -214,13 +248,19 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        mode = Mode.OFF
-        pendingTapeStopDurationMs = 0L
-        writeFrame = 0
-        ring = FloatArray(0)
+        val target = if (hasPendingFormat) {
+            hasPendingFormat = false
+            pendingFormat
+        } else {
+            activeFormat
+        }
+        promoteFormat(target)
     }
 
     override fun onReset() {
+        activeFormat = AudioProcessor.AudioFormat.NOT_SET
+        pendingFormat = AudioProcessor.AudioFormat.NOT_SET
+        hasPendingFormat = false
         mode = Mode.OFF
         pendingTapeStopDurationMs = 0L
         channels = 0
@@ -230,6 +270,7 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         isBigEndian = false
         ring = FloatArray(0)
         ringFrames = 0
+        writeFrame = 0
     }
 
     companion object {

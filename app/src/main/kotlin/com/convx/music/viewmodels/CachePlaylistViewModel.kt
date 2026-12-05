@@ -51,6 +51,7 @@ class CachePlaylistViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val database: MusicDatabase,
     @PlayerCache private val playerCache: SimpleCache,
+    private val playerCacheEvictor: com.convx.music.playback.DynamicLruCacheEvictor,
     private val downloadUtil: DownloadUtil,
 ) : ViewModel() {
 
@@ -147,13 +148,23 @@ class CachePlaylistViewModel @Inject constructor(
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CachePlaylistUiState())
 
-    fun removeSongFromCache(songId: String, activeMediaId: String? = null) {
-        if (songId == activeMediaId) return
+    fun removeSongFromCache(
+        songId: String,
+        protectedMediaIds: Set<String> = emptySet(),
+        activeMediaId: String? = null,
+    ) {
+        val blocked = buildSet {
+            addAll(protectedMediaIds)
+            activeMediaId?.let(::add)
+        }
+        if (songId in blocked) return
         viewModelScope.launch(Dispatchers.IO) {
             val keys = runCatching { playerCache.keys.toList() }.getOrDefault(emptyList())
                 .filter { it == songId || it.startsWith("$songId#") }
             keys.forEach { key ->
-                runCatching { playerCache.removeResource(key) }
+                if (!playerCacheEvictor.isKeyProtected(key)) {
+                    runCatching { playerCache.removeResource(key) }
+                }
             }
             refreshNonce.value++
         }

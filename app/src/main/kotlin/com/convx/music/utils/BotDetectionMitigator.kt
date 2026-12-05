@@ -130,7 +130,7 @@ object BotDetectionMitigator {
 
     fun isPermanentPlayabilityError(message: String?): Boolean {
         if (message == null) return false
-        val lower = message.lowercase()
+        val lower = message.lowercase(java.util.Locale.ROOT)
         return PERMANENT_PLAYABILITY_SIGNATURES.any { lower.contains(it) }
     }
 
@@ -139,8 +139,8 @@ object BotDetectionMitigator {
      */
     fun isGeoError(message: String?): Boolean {
         if (message == null) return false
-        val lower = message.lowercase()
-        return GEO_ERROR_SIGNATURES.any { lower.contains(it.lowercase()) }
+        val lower = message.lowercase(java.util.Locale.ROOT)
+        return GEO_ERROR_SIGNATURES.any { lower.contains(it.lowercase(java.util.Locale.ROOT)) }
     }
 
     /**
@@ -148,8 +148,8 @@ object BotDetectionMitigator {
      */
     fun isBotDetectionError(message: String?): Boolean {
         if (message == null) return false
-        val lower = message.lowercase()
-        return BOT_ERROR_SIGNATURES.any { lower.contains(it.lowercase()) }
+        val lower = message.lowercase(java.util.Locale.ROOT)
+        return BOT_ERROR_SIGNATURES.any { lower.contains(it.lowercase(java.util.Locale.ROOT)) }
     }
 
     /**
@@ -171,7 +171,7 @@ object BotDetectionMitigator {
                 return true
             }
             if (current is java.io.IOException) {
-                val msg = current.message?.lowercase().orEmpty()
+                val msg = current.message?.lowercase(java.util.Locale.ROOT).orEmpty()
                 if (msg.contains("timeout") ||
                     msg.contains("timed out") ||
                     msg.contains("unable to resolve host") ||

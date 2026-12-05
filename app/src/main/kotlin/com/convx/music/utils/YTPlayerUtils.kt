@@ -293,7 +293,7 @@ object YTPlayerUtils {
         // ── Lossless (TIDAL) intercept (opt-in, off by default) ───────────────
         if (context != null && !forceStandardAudio && allowLossless) {
             val forceSelectedQuality = context.dataStore.get(ForceSelectedQualityKey, false)
-            if (!forceSelectedQuality && context.dataStore.get(EnableTidalStreamingKey, false)) {
+            if (!forceSelectedQuality && context.dataStore.get(EnableTidalStreamingKey, false) && !TidalService.isCircuitOpen()) {
                 Timber.tag(TAG).d("Lossless enabled — trying TIDAL for videoId=$videoId")
                 var completedWithoutTimeout = false
                 val tidalResult = withTimeoutOrNull(4_000L) {
@@ -310,15 +310,15 @@ object YTPlayerUtils {
                             .replace("&", " ").replace(",", " ")
                             .replace(Regex("\\s+"), " ").trim()
 
-                        val wantedTitle = title.lowercase(java.util.Locale.US)
-                        val wantedArtists = artistNames.map { it.lowercase(java.util.Locale.US) }
+                        val wantedTitle = title.lowercase(java.util.Locale.ROOT)
+                        val wantedArtists = artistNames.map { it.lowercase(java.util.Locale.ROOT) }
                         val wantedDuration = trackMeta.duration?.takeIf { it > 0 }
                         val customUrl = context.dataStore.get(TidalInstanceUrlKey, "").ifBlank { null }
 
                         val candidates = TidalService.search(query, customUrl)
                         val matchingCandidates = candidates.filter { c ->
-                            val ct = c.title.lowercase(java.util.Locale.US)
-                            val ca = c.artistNames.map { it.lowercase(java.util.Locale.US) }
+                            val ct = c.title.lowercase(java.util.Locale.ROOT)
+                            val ca = c.artistNames.map { it.lowercase(java.util.Locale.ROOT) }
                             val titleOk = ct.contains(wantedTitle) || wantedTitle.contains(ct)
                             val artistOk = wantedArtists.isEmpty() || wantedArtists.any { w ->
                                 ca.any { it.contains(w) || w.contains(it) }
@@ -360,7 +360,14 @@ object YTPlayerUtils {
 
                         val streamUrl = streamInfo.url
                         val actualMime = streamInfo.mimeType ?: "audio/flac; codecs=\"flac\""
-                        val normalizedMime = if (actualMime.contains(";")) actualMime else if (actualMime.contains("flac", ignoreCase = true)) "$actualMime; codecs=\"flac\"" else actualMime
+                        val normalizedMime = when {
+                            actualMime.contains(";") -> actualMime
+                            !streamInfo.codecs.isNullOrBlank() -> "$actualMime; codecs=\"${streamInfo.codecs}\""
+                            actualMime.contains("flac", ignoreCase = true) -> "$actualMime; codecs=\"flac\""
+                            actualMime.contains("mp4", ignoreCase = true) || actualMime.contains("aac", ignoreCase = true) ->
+                                "$actualMime; codecs=\"mp4a.40.2\""
+                            else -> actualMime
+                        }
                         val actualSampleRate = streamInfo.sampleRate ?: 44100
                         val actualBitrate = when {
                             normalizedMime.contains("mp4", ignoreCase = true) || normalizedMime.contains("aac", ignoreCase = true) -> 320_000
@@ -500,15 +507,21 @@ object YTPlayerUtils {
 
         // Fetch metadata from WEB_REMIX lightly without spinning up a cold PoTokenWebView or eager NewPipe parse
         // inside the 1500ms timeout (cancelling mid-init would leak PoTokenWebView).
+        var lastTransportError: Throwable? = null
         var (mainPlayerResponse, metadataResponse) = coroutineScope {
             val mainDeferred = async {
                 Timber.tag(logTag).d("Attempting to get player response using MAIN_CLIENT: ${MAIN_CLIENT.clientName}")
                 PlaybackLogManager.log(PlaybackLogLevel.DEBUG, "Trying ${MAIN_CLIENT.clientName} (Main)")
                 try {
-                    YouTube.player(videoId, playlistId, MAIN_CLIENT, signatureTimestampFor(MAIN_CLIENT), poToken?.playerRequestPoToken).getOrNull()
+                    val result = YouTube.player(videoId, playlistId, MAIN_CLIENT, signatureTimestampFor(MAIN_CLIENT), poToken?.playerRequestPoToken)
+                    result.exceptionOrNull()?.let { err ->
+                        lastTransportError = err
+                    }
+                    result.getOrNull()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    lastTransportError = e
                     Timber.tag(logTag).w(e, "MAIN_CLIENT failed, will proceed to fallback clients")
                     null
                 }
@@ -609,7 +622,7 @@ object YTPlayerUtils {
         // reordered and the magic number silently stopped meaning what it claimed. Any
         // future reordering now moves this with it.
         val prioritizeWebRemix =
-            !isPrivateTrack && !isAgeRestricted && isLoggedIn &&
+            !isPrivateTrack && !isAgeRestricted && usedAgeRestrictedClient == null && isLoggedIn &&
                 (preferWebRemixSession.get() || nonWebRemixLoginRequiredCount.get() >= 2)
 
         val fallbackClientsList = if (prioritizeWebRemix) {
@@ -672,8 +685,11 @@ object YTPlayerUtils {
                 // Skip signature timestamp for age-restricted (faster), use it for normal content
                 val clientSigTimestamp =
                     if (wasOriginallyAgeRestricted) null else signatureTimestampFor(client)
-                streamPlayerResponse =
-                    YouTube.player(videoId, playlistId, client, clientSigTimestamp, clientPoToken).getOrNull()
+                val fallbackResult = YouTube.player(videoId, playlistId, client, clientSigTimestamp, clientPoToken)
+                fallbackResult.exceptionOrNull()?.let { err ->
+                    lastTransportError = err
+                }
+                streamPlayerResponse = fallbackResult.getOrNull()
             }
 
             // process current client response
@@ -717,8 +733,8 @@ object YTPlayerUtils {
                     format = candidateFormat
                     Timber.tag(logTag).d("Trying format: ${candidateFormat.mimeType}, bitrate: ${candidateFormat.bitrate}")
 
-                    val rawResolvedUrl = findUrlOrNull(candidateFormat, videoId, responseToUse, skipNewPipe = wasOriginallyAgeRestricted)
-                    if (rawResolvedUrl == null) {
+                    val resolvedUrl = findUrlOrNull(candidateFormat, videoId, responseToUse, skipNewPipe = wasOriginallyAgeRestricted)
+                    if (resolvedUrl == null) {
                         Timber.tag(logTag).d("Stream URL not found for format (${client.clientName}, itag=${candidateFormat.itag})")
                         lastStreamFailureReason = if (hasSignatureCipher && !hasDirectUrls) {
                             "Cipher/n-param decryption failed (${client.clientName})"
@@ -729,7 +745,7 @@ object YTPlayerUtils {
                         continue
                     }
 
-                    val rawStreamUrl = rawResolvedUrl
+                    val rawStreamUrl = resolvedUrl.url
                     var workingUrl = rawStreamUrl
                     val hasNParam = rawStreamUrl.contains("?n=") || rawStreamUrl.contains("&n=")
                     val isWebJsClient = currentClient.useWebPoTokens ||
@@ -739,7 +755,7 @@ object YTPlayerUtils {
                         currentClient == TVHTML5_SIMPLY_EMBEDDED_PLAYER ||
                         !candidateFormat.signatureCipher.isNullOrBlank() ||
                         !candidateFormat.cipher.isNullOrBlank()
-                    val needsNTransform = isWebJsClient && hasNParam
+                    val needsNTransform = isWebJsClient && hasNParam && !resolvedUrl.nAlreadyTransformed
 
                     var nTransformed = !needsNTransform
                     var triedCipherFallback = false
@@ -873,16 +889,23 @@ object YTPlayerUtils {
                 val status = streamPlayerResponse?.playabilityStatus?.status
                 val reason = streamPlayerResponse?.playabilityStatus?.reason
                 if (status != null) {
+                    val isPermanent = BotDetectionMitigator.isPermanentPlayabilityError(reason)
                     val isImportantPrev = BotDetectionMitigator.isGeoError(lastPlayabilityReason) ||
+                        BotDetectionMitigator.isPermanentPlayabilityError(lastPlayabilityReason) ||
                         lastPlayabilityStatus in listOf("AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED", "CONTENT_CHECK_REQUIRED")
                     val isNewGeneric = status in listOf("LOGIN_REQUIRED", "UNPLAYABLE", "ERROR") &&
-                        !BotDetectionMitigator.isGeoError(reason)
+                        !BotDetectionMitigator.isGeoError(reason) &&
+                        !isPermanent
                     if (!isImportantPrev || !isNewGeneric) {
                         lastPlayabilityStatus = status
                         lastPlayabilityReason = reason
                     }
                     if (status == "LOGIN_REQUIRED" && client != WEB_REMIX && isLoggedIn) {
                         nonWebRemixLoginRequiredCount.incrementAndGet()
+                    }
+                    if (isPermanent) {
+                        PlaybackLogManager.log(PlaybackLogLevel.WARNING, "Client failed (permanent): ${client.clientName}", "$status: ${reason ?: "No reason"}")
+                        break
                     }
                 }
                 val logStatus = status ?: "Unknown"
@@ -895,20 +918,20 @@ object YTPlayerUtils {
         if (!resolvedSuccess) {
             if (lastStreamFailureReason != null) {
                 Timber.tag(logTag).e("Stream resolution failed after OK response: $lastStreamFailureReason")
-                throw Exception(lastStreamFailureReason)
+                throw Exception(lastStreamFailureReason, lastTransportError)
             }
             if (lastPlayabilityStatus != null && lastPlayabilityStatus != "OK") {
                 val errorReason = lastPlayabilityReason ?: lastPlayabilityStatus
                 Timber.tag(logTag).e("Playability status not OK ($lastPlayabilityStatus): $errorReason")
                 throw PlaybackException(
                     errorReason,
-                    null,
+                    lastTransportError,
                     PlaybackException.ERROR_CODE_REMOTE_ERROR
                 )
             }
             if (streamPlayerResponse == null) {
                 Timber.tag(logTag).e("Bad stream player response - all clients failed")
-                throw Exception("Bad stream player response")
+                throw Exception("Bad stream player response", lastTransportError)
             }
         }
 
@@ -965,7 +988,7 @@ object YTPlayerUtils {
             !format.signatureCipher.isNullOrBlank() ||
             !format.cipher.isNullOrBlank()
         if (!hasLocation) return false
-        val mime = format.mimeType.lowercase()
+        val mime = format.mimeType.lowercase(java.util.Locale.ROOT)
         val rejected = listOf("ec-3", "ac-3", "eac3", "iamf", "dtse", "ac-4")
         if (rejected.any { mime.contains(it) }) return false
         return mime.contains("opus") || mime.contains("mp4a")
@@ -996,28 +1019,6 @@ object YTPlayerUtils {
         return listOfNotNull(first, alternateContainer).distinctBy { it.itag }
     }
 
-    private fun findFormat(
-        playerResponse: PlayerResponse,
-        audioQuality: AudioQuality,
-        connectivityManager: ConnectivityManager,
-    ): PlayerResponse.StreamingData.Format? {
-        Timber.tag(logTag).d("Finding format with audioQuality: $audioQuality, network metered: ${connectivityManager.isActiveNetworkMetered}")
-
-        val format = findCandidateFormats(
-            playerResponse = playerResponse,
-            audioQuality = audioQuality,
-            isMetered = connectivityManager.isActiveNetworkMetered,
-        ).firstOrNull()
-
-        if (format != null) {
-            Timber.tag(logTag).d("Selected format: ${format.mimeType}, bitrate: ${format.bitrate}")
-        } else {
-            Timber.tag(logTag).d("No suitable audio format found")
-        }
-
-        return format
-    }
-
     /**
      * Checks if the stream url returns a successful status using a cancellable OkHttp call.
      */
@@ -1041,7 +1042,7 @@ object YTPlayerUtils {
 
                     override fun onResponse(call: Call, response: Response) {
                         if (cont.isActive) {
-                            cont.resume(response)
+                            cont.resume(response) { _, res, _ -> runCatching { res.close() } }
                         } else {
                             response.close()
                         }
@@ -1088,18 +1089,23 @@ object YTPlayerUtils {
         )
     }
 
+    private data class ResolvedUrl(
+        val url: String,
+        val nAlreadyTransformed: Boolean,
+    )
+
     private suspend fun findUrlOrNull(
         format: PlayerResponse.StreamingData.Format,
         videoId: String,
         playerResponse: PlayerResponse,
         skipNewPipe: Boolean = false
-    ): String? {
+    ): ResolvedUrl? {
         Timber.tag(logTag).d("Finding stream URL for format: ${format.mimeType}, videoId: $videoId, skipNewPipe: $skipNewPipe")
 
         // First check if format already has a URL
         if (!format.url.isNullOrEmpty()) {
             Timber.tag(logTag).d("Using URL from format directly")
-            return format.url
+            return ResolvedUrl(format.url!!, nAlreadyTransformed = false)
         }
 
         // Try custom cipher deobfuscation for signatureCipher formats
@@ -1109,7 +1115,7 @@ object YTPlayerUtils {
             val customDeobfuscatedUrl = CipherDeobfuscator.deobfuscateStreamUrl(signatureCipher, videoId)
             if (customDeobfuscatedUrl != null) {
                 Timber.tag(logTag).d("Stream URL obtained via custom cipher deobfuscation")
-                return customDeobfuscatedUrl
+                return ResolvedUrl(customDeobfuscatedUrl, nAlreadyTransformed = false)
             }
             Timber.tag(logTag).d("Custom cipher deobfuscation failed")
         }
@@ -1124,7 +1130,7 @@ object YTPlayerUtils {
         val deobfuscatedUrl = NewPipeExtractor.getStreamUrl(format, videoId)
         if (deobfuscatedUrl != null) {
             Timber.tag(logTag).d("Stream URL obtained via NewPipe deobfuscation")
-            return deobfuscatedUrl
+            return ResolvedUrl(deobfuscatedUrl, nAlreadyTransformed = true)
         }
 
         // Fallback: try to get URL from StreamInfo
@@ -1134,7 +1140,7 @@ object YTPlayerUtils {
             val streamUrl = streamUrls.find { it.first == format.itag }?.second
             if (streamUrl != null) {
                 Timber.tag(logTag).d("Stream URL obtained from StreamInfo")
-                return streamUrl
+                return ResolvedUrl(streamUrl, nAlreadyTransformed = true)
             }
 
             // If exact itag not found, try to find any audio stream
@@ -1146,7 +1152,7 @@ object YTPlayerUtils {
 
             if (audioStream != null) {
                 Timber.tag(logTag).d("Audio stream URL obtained from StreamInfo (different itag)")
-                return audioStream
+                return ResolvedUrl(audioStream, nAlreadyTransformed = true)
             }
         }
 

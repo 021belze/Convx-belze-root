@@ -503,7 +503,7 @@ private fun AdvancedEqMode(
                     .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                for (band in 0..9) {
+                for (band in 0 until minOf(bandLabels.size, bandGains.size)) {
                     EqBandSlider(
                         label = bandLabels[band],
                         value = bandGains[band],

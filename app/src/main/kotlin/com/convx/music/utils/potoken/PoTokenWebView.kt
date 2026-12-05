@@ -12,7 +12,7 @@ import androidx.collection.ArrayMap
 import com.music.innertube.YouTube
 import com.music.innertube.models.IpVersion
 import com.convx.music.BuildConfig
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -49,10 +49,11 @@ import kotlin.coroutines.resumeWithException
 class PoTokenWebView private constructor(
     context: Context,
     // to be used exactly once only during initialization!
-    private val continuation: Continuation<PoTokenWebView>,
+    private val continuation: CancellableContinuation<PoTokenWebView>,
 ) {
     private val initResumed = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    val isClosed: Boolean get() = closed.get()
     private val webView = WebView(context)
     private val scope = MainScope()
     private val continuationsLock = Any()
@@ -88,10 +89,10 @@ class PoTokenWebView private constructor(
                     val exception = PoTokenException("WebView JS error: $fmt")
                     Timber.tag(TAG).e("JS runtime error during PoToken generation: $fmt")
 
-                    onInitializationErrorCloseAndCancel(exception)
                     popAllPoTokenContinuations().forEach { cont ->
                         runCatching { cont.resumeWithException(exception) }
                     }
+                    onInitializationErrorCloseAndCancel(exception)
                 }
                 return super.onConsoleMessage(m)
             }
@@ -212,7 +213,9 @@ class PoTokenWebView private constructor(
     fun onMinterCreated() {
         Timber.tag(TAG).d("poToken minter created successfully, initialization complete")
         if (initResumed.compareAndSet(false, true)) {
-            continuation.resume(this)
+            continuation.resume(this) { _, wv, _ ->
+                Handler(Looper.getMainLooper()).post { wv.close() }
+            }
         }
     }
     //endregion
@@ -221,6 +224,10 @@ class PoTokenWebView private constructor(
     suspend fun generatePoToken(identifier: String): String {
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
+                if (isClosed) {
+                    cont.resumeWithException(PoTokenException("PoTokenWebView closed"))
+                    return@suspendCancellableCoroutine
+                }
                 Timber.tag(TAG).d("generatePoToken() called with identifier $identifier")
                 val shouldEvaluateJs = addPoTokenEmitter(identifier, cont)
                 cont.invokeOnCancellation {
@@ -347,7 +354,7 @@ class PoTokenWebView private constructor(
 
                     override fun onResponse(call: Call, response: Response) {
                         if (cont.isActive) {
-                            cont.resume(response)
+                            cont.resume(response) { _, res, _ -> runCatching { res.close() } }
                         } else {
                             response.close()
                         }
@@ -369,7 +376,7 @@ class PoTokenWebView private constructor(
     }
 
     private fun onInitializationErrorCloseAndCancel(error: Throwable) {
-        if (initResumed.compareAndSet(false, true)) {
+        if (initResumed.compareAndSet(false, true) && continuation.isActive) {
             continuation.resumeWithException(error)
         }
         scope.launch(Dispatchers.Main.immediate) {
@@ -381,9 +388,9 @@ class PoTokenWebView private constructor(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         scope.cancel()
-        val cancelError = CancellationException("PoTokenWebView closed")
+        val closeError = PoTokenException("PoTokenWebView closed")
         popAllPoTokenContinuations().forEach { cont ->
-            runCatching { cont.resumeWithException(cancelError) }
+            runCatching { cont.resumeWithException(closeError) }
         }
 
         runCatching {

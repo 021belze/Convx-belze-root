@@ -621,7 +621,8 @@ class PlayerConnection(
     fun dispose() {
         try {
             scope.cancel()
-            attachedPlayer?.removeListener(this)
+            attachedPlayerListener?.let { attachedPlayer?.removeListener(it) }
+            attachedPlayerListener = null
             attachedPlayer = null
             Timber.tag(TAG).d("PlayerConnection disposed successfully")
         } catch (e: Exception) {

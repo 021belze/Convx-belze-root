@@ -26,12 +26,21 @@ class SleepTimer(
 ) : Player.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var sleepTimerJob: Job? = null
+    @Volatile
+    private var elapsedDeadlineMs = -1L
     var triggerTime by mutableLongStateOf(-1L)
         private set
     var pauseWhenSongEnd by mutableStateOf(false)
         private set
     val isActive: Boolean
-        get() = triggerTime != -1L || pauseWhenSongEnd
+        get() = triggerTime != -1L || elapsedDeadlineMs != -1L || pauseWhenSongEnd
+
+    fun remainingTimeMs(): Long =
+        if (elapsedDeadlineMs > 0L) {
+            (elapsedDeadlineMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        } else {
+            0L
+        }
 
     private fun pausePlayback() {
         onPausePlayback?.invoke() ?: player.pause()
@@ -42,21 +51,26 @@ class SleepTimer(
         sleepTimerJob = null
         if (minute == -1) {
             pauseWhenSongEnd = true
+            elapsedDeadlineMs = -1L
             triggerTime = -1L
+        } else if (minute <= 0) {
+            clear()
         } else {
             pauseWhenSongEnd = false
             val durationMs = minute.minutes.inWholeMilliseconds
-            val elapsedDeadline = android.os.SystemClock.elapsedRealtime() + durationMs
+            val deadline = android.os.SystemClock.elapsedRealtime() + durationMs
+            elapsedDeadlineMs = deadline
             triggerTime = System.currentTimeMillis() + durationMs
             sleepTimerJob =
                 scope.launch {
                     while (true) {
-                        val remainingMs = elapsedDeadline - android.os.SystemClock.elapsedRealtime()
+                        val remainingMs = deadline - android.os.SystemClock.elapsedRealtime()
                         if (remainingMs <= 0L) break
                         delay(minOf(remainingMs, 30_000L))
                     }
-                    pausePlayback()
+                    elapsedDeadlineMs = -1L
                     triggerTime = -1L
+                    pausePlayback()
                 }
         }
     }
@@ -77,6 +91,7 @@ class SleepTimer(
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         pauseWhenSongEnd = false
+        elapsedDeadlineMs = -1L
         triggerTime = -1L
     }
 

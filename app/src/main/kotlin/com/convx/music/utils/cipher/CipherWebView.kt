@@ -8,7 +8,6 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -16,7 +15,6 @@ import timber.log.Timber
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -25,7 +23,7 @@ class CipherWebView private constructor(
     private val playerJs: String,
     private val sigInfo: FunctionNameExtractor.SigFunctionInfo?,
     private val nFuncInfo: FunctionNameExtractor.NFunctionInfo?,
-    private val initContinuation: Continuation<CipherWebView>,
+    private val initContinuation: CancellableContinuation<CipherWebView>,
 ) {
     private val initResumed = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
@@ -194,19 +192,24 @@ function discoverAndInit() {
     fun onPlayerJsLoaded() {
         Timber.tag(TAG).d("Player JS loaded, n-func=${discoveredNFuncName ?: "none"}")
         if (initResumed.compareAndSet(false, true)) {
-            initContinuation.resume(this)
+            initContinuation.resume(this) { _, wv, _ ->
+                Handler(Looper.getMainLooper()).post { wv.close() }
+            }
         }
     }
 
     @JavascriptInterface
     fun onPlayerJsError(error: String) {
         Timber.tag(TAG).e("Player JS load error: $error")
-        if (initResumed.compareAndSet(false, true)) {
+        if (initResumed.compareAndSet(false, true) && initContinuation.isActive) {
             initContinuation.resumeWithException(CipherException("Player JS load failed: $error"))
         }
     }
 
     suspend fun deobfuscateSignature(obfuscatedSig: String): String {
+        if (closed.get()) {
+            throw CipherException("CipherWebView closed")
+        }
         if (sigInfo == null) {
             throw CipherException("Signature function info not available")
         }
@@ -215,7 +218,7 @@ function discoverAndInit() {
             suspendCancellableCoroutine { cont ->
                 sigContinuation.getAndSet(cont)?.let { prev ->
                     if (prev.isActive) {
-                        prev.resumeWithException(CancellationException("Superseded by newer deobfuscateSignature call"))
+                        prev.resumeWithException(CipherException("Superseded by newer deobfuscateSignature call"))
                     }
                 }
                 cont.invokeOnCancellation {
@@ -247,6 +250,9 @@ function discoverAndInit() {
     }
 
     suspend fun transformN(nValue: String): String {
+        if (closed.get()) {
+            throw CipherException("CipherWebView closed")
+        }
         if (!nFunctionAvailable) {
             throw CipherException("N-transform function not discovered")
         }
@@ -255,7 +261,7 @@ function discoverAndInit() {
             suspendCancellableCoroutine { cont ->
                 nContinuation.getAndSet(cont)?.let { prev ->
                     if (prev.isActive) {
-                        prev.resumeWithException(CancellationException("Superseded by newer transformN call"))
+                        prev.resumeWithException(CipherException("Superseded by newer transformN call"))
                     }
                 }
                 cont.invokeOnCancellation {
@@ -288,10 +294,10 @@ function discoverAndInit() {
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         sigContinuation.getAndSet(null)?.let { cont ->
-            if (cont.isActive) cont.resumeWithException(CancellationException("CipherWebView closed"))
+            if (cont.isActive) cont.resumeWithException(CipherException("CipherWebView closed"))
         }
         nContinuation.getAndSet(null)?.let { cont ->
-            if (cont.isActive) cont.resumeWithException(CancellationException("CipherWebView closed"))
+            if (cont.isActive) cont.resumeWithException(CipherException("CipherWebView closed"))
         }
         runCatching {
             webView.stopLoading()

@@ -66,7 +66,7 @@ object EjsNTransformSolver {
     private var lastOtaAttemptHash: String? = null
     private var lastOtaAttemptAtMs: Long = 0L
 
-    private val otaHttpClient: OkHttpClient by lazy {
+    private val otaHttpClientLazy = lazy {
         OkHttpClient.Builder()
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> {
@@ -94,23 +94,28 @@ object EjsNTransformSolver {
             .build()
     }
 
+    private val otaHttpClient: OkHttpClient
+        get() = otaHttpClientLazy.value
+
     fun evictConnectionPool() {
-        runCatching { otaHttpClient.connectionPool.evictAll() }
+        if (otaHttpClientLazy.isInitialized()) {
+            runCatching { otaHttpClientLazy.value.connectionPool.evictAll() }
+        }
     }
 
     private suspend fun awaitResponse(call: Call): Response = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation { runCatching { call.cancel() } }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (!cont.isCancelled) cont.resumeWithException(e)
+                if (cont.isActive) cont.resumeWithException(e)
             }
 
             override fun onResponse(call: Call, response: Response) {
-                if (cont.isCancelled) {
+                if (!cont.isActive) {
                     runCatching { response.close() }
                     return
                 }
-                cont.resume(response)
+                cont.resume(response) { _, res, _ -> runCatching { res.close() } }
             }
         })
     }
@@ -450,7 +455,7 @@ object EjsNTransformSolver {
 
     class SolverWebView private constructor(
         context: Context,
-        private val initContinuation: Continuation<SolverWebView>,
+        private val initContinuation: CancellableContinuation<SolverWebView>,
     ) {
         private val initResumed = AtomicBoolean(false)
         private val closed = AtomicBoolean(false)
@@ -632,7 +637,9 @@ function deobfuscateSig(sigValue) {
             sigFunctionAvailable = sigAvailable == "true"
             Timber.tag(TAG).d("EJS solver ready: n=$nFunctionAvailable, sig=$sigFunctionAvailable")
             if (initResumed.compareAndSet(false, true)) {
-                initContinuation.resume(this)
+                initContinuation.resume(this) { _, sv, _ ->
+                    Handler(Looper.getMainLooper()).post { sv.close() }
+                }
             }
         }
 
@@ -640,11 +647,16 @@ function deobfuscateSig(sigValue) {
         fun onSolverError(error: String) {
             Timber.tag(TAG).e("EJS solver error: $error")
             if (initResumed.compareAndSet(false, true)) {
-                initContinuation.resume(this)
+                initContinuation.resume(this) { _, sv, _ ->
+                    Handler(Looper.getMainLooper()).post { sv.close() }
+                }
             }
         }
 
         suspend fun transformN(nValue: String): String {
+            if (closed.get()) {
+                throw SabrException("SolverWebView closed")
+            }
             if (!nFunctionAvailable) {
                 throw SabrException("EJS n-transform not available")
             }
@@ -653,7 +665,7 @@ function deobfuscateSig(sigValue) {
                 suspendCancellableCoroutine { cont ->
                     nContinuation.getAndSet(cont)?.let { prev ->
                         if (prev.isActive) {
-                            prev.resumeWithException(CancellationException("Superseded by newer transformN call"))
+                            prev.resumeWithException(SabrException("Superseded by newer transformN call"))
                         }
                     }
                     cont.invokeOnCancellation {
@@ -684,6 +696,9 @@ function deobfuscateSig(sigValue) {
         }
 
         suspend fun deobfuscateSignature(obfuscatedSig: String): String {
+            if (closed.get()) {
+                throw SabrException("SolverWebView closed")
+            }
             if (!sigFunctionAvailable) {
                 throw SabrException("EJS sig-deobfuscation not available")
             }
@@ -692,7 +707,7 @@ function deobfuscateSig(sigValue) {
                 suspendCancellableCoroutine { cont ->
                     sigContinuation.getAndSet(cont)?.let { prev ->
                         if (prev.isActive) {
-                            prev.resumeWithException(CancellationException("Superseded by newer deobfuscateSignature call"))
+                            prev.resumeWithException(SabrException("Superseded by newer deobfuscateSignature call"))
                         }
                     }
                     cont.invokeOnCancellation {
@@ -725,10 +740,10 @@ function deobfuscateSig(sigValue) {
         fun close() {
             if (!closed.compareAndSet(false, true)) return
             nContinuation.getAndSet(null)?.let { cont ->
-                if (cont.isActive) cont.resumeWithException(CancellationException("SolverWebView closed"))
+                if (cont.isActive) cont.resumeWithException(SabrException("SolverWebView closed"))
             }
             sigContinuation.getAndSet(null)?.let { cont ->
-                if (cont.isActive) cont.resumeWithException(CancellationException("SolverWebView closed"))
+                if (cont.isActive) cont.resumeWithException(SabrException("SolverWebView closed"))
             }
             runCatching {
                 webView.stopLoading()

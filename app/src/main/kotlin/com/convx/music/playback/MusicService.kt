@@ -391,7 +391,17 @@ class MusicService :
 
     // Last DB write per media id, to coalesce the ~3s ExoPlayer stats reports.
     private val lastStatsWriteAt = HashMap<String, Long>()
-    private val recoveredSongIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val recoveredSongIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private var internalPauseDepth = 0
+
+    private fun pauseInternally() {
+        internalPauseDepth++
+        try {
+            player.pause()
+        } finally {
+            internalPauseDepth--
+        }
+    }
     private var selfControllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     private var lastSavedQueueKey: String? = null
 
@@ -437,6 +447,7 @@ class MusicService :
     }
 
     // Active track history tracking
+    @Volatile
     private var activeSongId: String? = null
     private var activeSongPlayStartTimeMs: Long = 0L
     private var activeSongAccumulatedPlayTimeMs: Long = 0L
@@ -524,7 +535,9 @@ class MusicService :
 
     private val onlineQualityOverrideMediaIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    @Volatile
     private lateinit var audioQuality: com.convx.music.constants.AudioQuality
+    @Volatile
     private lateinit var ipVersion: IpVersion
 
     private var currentQueue: Queue = EmptyQueue
@@ -747,6 +760,9 @@ class MusicService :
         cancelActiveCrossfade(restoreVolume = true)
         player.stop()
         player.seekTo(index, positionMs.coerceAtLeast(0L))
+        if (!resumePlayback || castConnectionHandler?.isCasting?.value == true) {
+            pauseInternally()
+        }
         player.prepare()
         if (resumePlayback && castConnectionHandler?.isCasting?.value != true) {
             if (requestAudioFocus()) {
@@ -788,6 +804,24 @@ class MusicService :
         }
     }
 
+    fun liveProtectedMediaIdsSnapshot(): Set<String> = liveProtectedMediaIds()
+
+    fun removeSongFromCacheSafely(songId: String) {
+        scope.launch {
+            val protectedIds = liveProtectedMediaIds()
+            if (songId in protectedIds) return@launch
+            withContext(Dispatchers.IO) {
+                val keys = runCatching { playerCache.keys.toList() }.getOrDefault(emptyList())
+                    .filter { it == songId || it.startsWith("$songId#") }
+                for (key in keys) {
+                    if (!playerCacheEvictor.isKeyProtected(key)) {
+                        runCatching { playerCache.removeResource(key) }
+                    }
+                }
+            }
+        }
+    }
+
     fun clearSongCacheSafely() {
         scope.launch {
             val protectedIds = liveProtectedMediaIds()
@@ -796,7 +830,7 @@ class MusicService :
                 val keys = runCatching { playerCache.keys.toList() }.getOrDefault(emptyList())
                 for (key in keys) {
                     val baseId = key.substringBefore('#')
-                    if (baseId !in protectedIds && key !in protectedIds) {
+                    if (baseId !in protectedIds && key !in protectedIds && !playerCacheEvictor.isKeyProtected(key)) {
                         runCatching { playerCache.removeResource(key) }
                     }
                 }
@@ -834,7 +868,11 @@ class MusicService :
     // service only carries out what it decides. Owns its own coroutine scope,
     // so it survives `scope` being replaced on service restart.
     private val djEngine: DjEngine by lazy {
-        DjEngine(database) { createExoPlayer(publishAsActive = false) }
+        DjEngine(
+            database = database,
+            createProbePlayer = { createExoPlayer(publishAsActive = false) },
+            onProbeStateChanged = { syncEvictorProtectedMediaIds() },
+        )
     }
 
     /** BPM / key / tier readout for the UI, owned by the engine. */
@@ -1099,7 +1137,8 @@ class MusicService :
                             onlineQualityOverrideMediaIds.contains(activeId) ||
                                 losslessStreamMediaIds.contains(activeId) ||
                                 bypassCacheForQualityChange.contains(activeId)
-                        val shouldCheckFallback = isOverrideOrLossless ||
+                        val isOnlineOverride = onlineQualityOverrideMediaIds.contains(activeId)
+                        val shouldCheckFallback = isOnlineOverride ||
                             waitingForNetworkConnection.value ||
                             player.playbackState == Player.STATE_BUFFERING ||
                             player.playbackState == Player.STATE_IDLE
@@ -1166,6 +1205,9 @@ class MusicService :
                 }
             }
         }
+
+        // Seed disabled-cache flag synchronously before any queue restoration can open cache spans.
+        isSongCacheDisabled = dataStore.get(com.convx.music.constants.MaxSongCacheSizeKey, 1024) == 0
 
         // Watch for audio quality and stream source setting changes
         scope.launch {
@@ -1268,7 +1310,8 @@ class MusicService :
                     bypassCacheForQualityChange.add(mediaId)
                     Timber.tag("MusicService").d("Set bypass cache flag for $mediaId")
 
-                    stopAndPrepareAt(currentIndex, currentPosition, wasPlaying)
+                    val liveIndex = player.currentMediaItemIndex
+                    stopAndPrepareAt(liveIndex, currentPosition, wasPlaying)
                 }
         }
 
@@ -1814,7 +1857,7 @@ class MusicService :
                 duckVolumeRestoreJob = null
                 wasPlayingBeforeAudioFocusLoss = false
                 if (player.playWhenReady || player.isPlaying) {
-                    player.pause()
+                    pauseInternally()
                 }
                 fadingPlayer?.pause()
                 abandonAudioFocus()
@@ -1828,7 +1871,7 @@ class MusicService :
                 duckVolumeRestoreJob = null
                 wasPlayingBeforeAudioFocusLoss = player.playWhenReady || player.isPlaying
                 if (player.playWhenReady || player.isPlaying) {
-                    player.pause()
+                    pauseInternally()
                 }
                 fadingPlayer?.pause()
                 lastAudioFocusState = focusChange
@@ -1949,6 +1992,8 @@ class MusicService :
         withContext(Dispatchers.Main) {
             startupQueueRestoreJob?.cancel()
             startupQueueRestoreJob = null
+            playQueueJob?.cancel()
+            playQueueJob = null
             if (player.mediaItemCount > 0) {
                 return@withContext MediaItemsWithStartPosition(
                     player.mediaItems,
@@ -2047,7 +2092,7 @@ class MusicService :
         retryJob = null
         retryCount = 0
         waitingForNetworkConnection.value = true
-        player.pause()
+        pauseInternally()
         updateWidgetUI(false)
     }
 
@@ -2361,28 +2406,42 @@ class MusicService :
 
             if (queue.preloadItem != null) {
                 val completeItem = initialStatus.items.getOrNull(clampedIndex)
-                if (completeItem != null &&
-                    player.mediaItemCount > 0 &&
-                    completeItem.mediaId == player.getMediaItemAt(0).mediaId &&
-                    queue.preloadItem?.title.isNullOrBlank()
+                if (completeItem == null ||
+                    player.mediaItemCount == 0 ||
+                    completeItem.mediaId != player.getMediaItemAt(0).mediaId
                 ) {
-                    player.replaceMediaItem(0, completeItem)
-                }
-                if (clampedIndex > 0) {
-                    player.addMediaItems(0, initialStatus.items.subList(0, clampedIndex))
-                }
-                if (clampedIndex + 1 < initialStatus.items.size) {
-                    player.addMediaItems(
-                        initialStatus.items.subList(clampedIndex + 1, initialStatus.items.size)
-                    )
-                }
-                if (targetPos > 0L) {
-                    player.seekTo(clampedIndex, targetPos)
-                    djEngine.onTrackSeeked(player, targetPos, initialStatus.items[clampedIndex].mediaId)
-                }
-                if (pendingPlayOnQueueRestore) {
+                    val effectivePlay = playWhenReady || pendingPlayOnQueueRestore
                     pendingPlayOnQueueRestore = false
-                    player.playWhenReady = true
+                    player.setMediaItems(
+                        initialStatus.items,
+                        clampedIndex,
+                        targetPos,
+                    )
+                    player.prepare()
+                    player.playWhenReady = effectivePlay
+                    if (targetPos > 0L) {
+                        djEngine.onTrackSeeked(player, targetPos, initialStatus.items[clampedIndex].mediaId)
+                    }
+                } else {
+                    if (queue.preloadItem?.title.isNullOrBlank()) {
+                        player.replaceMediaItem(0, completeItem)
+                    }
+                    if (clampedIndex > 0) {
+                        player.addMediaItems(0, initialStatus.items.subList(0, clampedIndex))
+                    }
+                    if (clampedIndex + 1 < initialStatus.items.size) {
+                        player.addMediaItems(
+                            initialStatus.items.subList(clampedIndex + 1, initialStatus.items.size)
+                        )
+                    }
+                    if (targetPos > 0L) {
+                        player.seekTo(clampedIndex, targetPos)
+                        djEngine.onTrackSeeked(player, targetPos, initialStatus.items[clampedIndex].mediaId)
+                    }
+                    if (pendingPlayOnQueueRestore) {
+                        pendingPlayOnQueueRestore = false
+                        player.playWhenReady = true
+                    }
                 }
             } else {
                 val effectivePlay = playWhenReady || pendingPlayOnQueueRestore
@@ -2929,12 +2988,15 @@ class MusicService :
         activeStreamNamespaceByMediaId.keys.retainAll { it in protectedIds }
         flushActiveSongHistory()
         activeSongId = mediaItem?.mediaId
-        if (isSongCacheDisabled &&
+        val releaseDisabledPreviousSong = isSongCacheDisabled &&
             previousActiveSongId != null &&
             previousActiveSongId != transitionMediaId &&
             previousActiveSongId == protectedDisabledCacheMediaId
-        ) {
+        if (releaseDisabledPreviousSong) {
             protectedDisabledCacheMediaId = null
+        }
+        syncEvictorProtectedMediaIds()
+        if (releaseDisabledPreviousSong && previousActiveSongId != null) {
             scope.launch(Dispatchers.IO) {
                 if (activeSongId != previousActiveSongId) {
                     val existingExtra = runCatching {
@@ -2945,12 +3007,18 @@ class MusicService :
                         "$previousActiveSongId#stream_HIGH",
                         extraExistingKeys = existingExtra,
                     ).forEach { key ->
-                        runCatching { playerCache.removeResource(key) }
+                        if (!playerCacheEvictor.isKeyProtected(key)) {
+                            runCatching { playerCache.removeResource(key) }
+                        }
                     }
                 }
+                playerCacheEvictor.updateMaxBytes(playerCache, 0L)
+            }
+        } else if (isSongCacheDisabled) {
+            scope.launch(Dispatchers.IO) {
+                playerCacheEvictor.updateMaxBytes(playerCache, 0L)
             }
         }
-        syncEvictorProtectedMediaIds()
         syncAudioOffloadState()
         trimBoundedCollections()
         activeSongPlayStartTimeMs = if (player.isPlaying) System.currentTimeMillis() else 0L
@@ -3132,11 +3200,11 @@ class MusicService :
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         // Safety net: if local player tries to start while casting, immediately pause it
         if (playWhenReady && castConnectionHandler?.isCasting?.value == true) {
-            player.pause()
+            pauseInternally()
             return
         }
 
-        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST && internalPauseDepth == 0) {
             if (playWhenReady) {
                 isPausedByVolumeMute = false
             } else {
@@ -3171,7 +3239,7 @@ class MusicService :
                 if (focusGranted) {
                     openAudioEffectSession()
                 } else {
-                    player.pause()
+                    pauseInternally()
                 }
             } else {
                 closeAudioEffectSession()
@@ -4096,7 +4164,7 @@ class MusicService :
             if (player.isPlaying) {
                 wasPlayingBeforeVolumeMute = true
                 isPausedByVolumeMute = true
-                player.pause()
+                pauseInternally()
             }
         } else if (volume > 0 && !muted && pauseOnMute) {
             if (wasPlayingBeforeVolumeMute && !player.isPlaying && castConnectionHandler?.isCasting?.value != true) {
@@ -4157,13 +4225,18 @@ class MusicService :
                                     downloadUtil.downloadManager.downloadIndex.getDownload(key)?.state == Download.STATE_COMPLETED
                                 }.getOrDefault(false))
                             val dlLen = ContentMetadata.getContentLength(downloadCache.getContentMetadata(key))
-                            if (QualityChangeCachePolicy.isDownloadCacheEofProbe(
-                                    isDownloadCompleted = isDownloadCompleted,
-                                    hasHeaderFromByteZero = downloadCache.isCached(key, 0L, 1L),
-                                    position = dataSpec.position,
-                                    downloadContentLength = dlLen,
-                                )
-                            ) {
+                            val playerLen = ContentMetadata.getContentLength(playerCache.getContentMetadata(key))
+                            val isDownloadEof = QualityChangeCachePolicy.isDownloadCacheEofProbe(
+                                isDownloadCompleted = isDownloadCompleted,
+                                hasHeaderFromByteZero = downloadCache.isCached(key, 0L, 1L),
+                                position = dataSpec.position,
+                                downloadContentLength = dlLen,
+                            )
+                            val isPlayerEof = playerLen > 0L &&
+                                dataSpec.position >= playerLen &&
+                                playerCache.isCached(key, 0L, 1L) &&
+                                playerCache.isCached(key, (playerLen - 1L).coerceAtLeast(0L), 1L)
+                            if (isDownloadEof || isPlayerEof) {
                                 isEofProbe = true
                                 openedSpecUri = dataSpec.uri
                                 return 0L
@@ -4258,13 +4331,14 @@ class MusicService :
 
     private fun handleLongSilenceDetected() {
         if (!instantSilenceSkipEnabled.value) return
-        if (silenceSkipJob?.isActive == true) return
-        val expectedMediaId = player.currentMediaItem?.mediaId ?: return
-
-        silenceSkipJob = scope.launch {
-            // Debounce so short fades or transitions do not trigger a jump.
-            delay(200)
-            performInstantSilenceSkip(expectedMediaId)
+        scope.launch {
+            if (silenceSkipJob?.isActive == true) return@launch
+            val expectedMediaId = player.currentMediaItem?.mediaId ?: return@launch
+            silenceSkipJob = scope.launch {
+                // Debounce so short fades or transitions do not trigger a jump.
+                delay(200)
+                performInstantSilenceSkip(expectedMediaId)
+            }
         }
     }
 
@@ -4315,46 +4389,48 @@ class MusicService :
      *  Fired from the audio renderer thread; hop to [scope] (Main) before
      *  touching the player. */
     private fun handleLosslessStallDetected() {
-        if (stallRecoveryJob?.isActive == true) return
-        stallRecoveryJob = scope.launch {
-            if (!playerInitialized.value || isServiceDestroyed) return@launch
-            if (!player.isPlaying || isCrossfading) return@launch
-            val mediaId = player.currentMediaItem?.mediaId ?: return@launch
-            if (!losslessStreamMediaIds.contains(mediaId)) return@launch
+        scope.launch {
+            if (stallRecoveryJob?.isActive == true) return@launch
+            stallRecoveryJob = scope.launch {
+                if (!playerInitialized.value || isServiceDestroyed) return@launch
+                if (!player.isPlaying || isCrossfading) return@launch
+                val mediaId = player.currentMediaItem?.mediaId ?: return@launch
+                if (!losslessStreamMediaIds.contains(mediaId)) return@launch
 
-            val posNow = player.currentPosition
-            val durNow = player.duration
-            // Ignore intro silence (<3s) and natural music silence near the end of the track (<10s remaining)
-            if (posNow < 3000L || (durNow != C.TIME_UNSET && durNow > 0L && (durNow - posNow) < 10_000L)) {
-                Timber.tag(TAG).d("Ignoring stall detection near track boundary (pos=$posNow, dur=$durNow)")
-                return@launch
-            }
-            val count = (losslessStallCount[mediaId] ?: 0) + 1
-            losslessStallCount[mediaId] = count
-            Timber.tag(TAG).w("Playback stall detected for $mediaId (lossless=true, attempt $count)")
+                val posNow = player.currentPosition
+                val durNow = player.duration
+                // Ignore intro silence (<3s) and natural music silence near the end of the track (<10s remaining)
+                if (posNow < 3000L || (durNow != C.TIME_UNSET && durNow > 0L && (durNow - posNow) < 10_000L)) {
+                    Timber.tag(TAG).d("Ignoring stall detection near track boundary (pos=$posNow, dur=$durNow)")
+                    return@launch
+                }
+                val count = (losslessStallCount[mediaId] ?: 0) + 1
+                losslessStallCount[mediaId] = count
+                Timber.tag(TAG).w("Playback stall detected for $mediaId (lossless=true, attempt $count)")
 
-            if (count > MAX_LOSSLESS_STALLS_BEFORE_FALLBACK) {
-                triggerLosslessFallback(mediaId)
-                return@launch
-            }
+                if (count > MAX_LOSSLESS_STALLS_BEFORE_FALLBACK) {
+                    triggerLosslessFallback(mediaId)
+                    return@launch
+                }
 
-            val resumePos = (posNow - 1500L).coerceAtLeast(0L)
-            val wasPlaying = player.playWhenReady || player.isPlaying
-            player.pause()
-            delay(150)
-            if (!playerInitialized.value || isServiceDestroyed || player.currentMediaItem?.mediaId != mediaId) {
-                return@launch
-            }
-            val idx = player.currentMediaItemIndex
-            if (!stopAndPrepareAt(idx, resumePos, false)) {
-                handleFinalFailure()
-                return@launch
-            }
-            delay(300)
-            if (wasPlaying && hasAudioFocus && playerInitialized.value && !isServiceDestroyed &&
-                player.currentMediaItem?.mediaId == mediaId
-            ) {
-                if (castConnectionHandler?.isCasting?.value != true) player.play()
+                val resumePos = (posNow - 1500L).coerceAtLeast(0L)
+                val wasPlaying = player.playWhenReady || player.isPlaying
+                pauseInternally()
+                delay(150)
+                if (!playerInitialized.value || isServiceDestroyed || player.currentMediaItem?.mediaId != mediaId) {
+                    return@launch
+                }
+                val idx = player.currentMediaItemIndex
+                if (!stopAndPrepareAt(idx, resumePos, false)) {
+                    handleFinalFailure()
+                    return@launch
+                }
+                delay(300)
+                if (wasPlaying && hasAudioFocus && playerInitialized.value && !isServiceDestroyed &&
+                    player.currentMediaItem?.mediaId == mediaId
+                ) {
+                    if (castConnectionHandler?.isCasting?.value != true) player.play()
+                }
             }
         }
     }
@@ -4375,7 +4451,8 @@ class MusicService :
         val resumePos = player.currentPosition.coerceAtLeast(0L)
         val wasPlaying = player.playWhenReady || player.isPlaying
 
-        scope.launch {
+        retryJob?.cancel()
+        retryJob = scope.launch {
             cancelActiveCrossfade(restoreVolume = true)
             player.stop()
             djEngine.releaseProbe()
@@ -4436,334 +4513,348 @@ class MusicService :
 
     private fun createDataSourceFactory(): DataSource.Factory {
         val localFactory = DefaultDataSource.Factory(this)
-        val upstreamFactory = ResolvingDataSource.Factory(createCacheDataSource()) { dataSpec ->
-            val mediaId = dataSpec.key ?: error("No media id")
+        val cacheDataSourceFactory = createCacheDataSource()
+        return DataSource.Factory {
+            var pinnedKey: String? = null
+            val cacheDataSource = ResolvingDataSource(
+                cacheDataSourceFactory.createDataSource(),
+                ResolvingDataSource.Resolver { dataSpec ->
+                    val mediaId = dataSpec.key ?: error("No media id")
 
-            // Local files (content://, file://, /storage/) - skip YouTube resolution
-            if (isLocalMediaId(mediaId)) {
-                return@Factory dataSpec
-            }
+                    // Local files (content://, file://, /storage/) - skip YouTube resolution
+                    if (isLocalMediaId(mediaId)) {
+                        return@Resolver dataSpec
+                    }
 
-            // Lossless namespaces the whole cache chain so FLAC and Opus/AAC bytes
-            // for the same video never collide across a toggle. Streaming only:
-            // offline downloads live in the plain (Opus) namespace.
-            // Spine streams also use lossless namepacing to avoid cache collisions.
-            if (dataSpec.position == 0L) {
-                activeStreamNamespaceByMediaId.remove(mediaId)
-            }
-            val pinnedKey = if (dataSpec.position > 0L) activeStreamNamespaceByMediaId[mediaId] else null
-            val isPinnedNonDownload = pinnedKey != null && pinnedKey != mediaId
-
-            val isDownloadCompleted = downloadUtil.downloads.value[mediaId]?.state == Download.STATE_COMPLETED ||
-                (!downloadUtil.downloadsLoaded.isCompleted && runCatching {
-                    downloadUtil.downloadManager.downloadIndex.getDownload(mediaId)?.state == Download.STATE_COMPLETED
-                }.getOrDefault(false))
-            val dlLen = if (isDownloadCompleted) {
-                ContentMetadata.getContentLength(downloadCache.getContentMetadata(mediaId))
-            } else {
-                C.LENGTH_UNSET.toLong()
-            }
-            val hasDlHeader = isDownloadCompleted && downloadCache.isCached(mediaId, 0L, 1L)
-            val isDownloaded = isDownloadCompleted && downloadCache.isCached(mediaId, dataSpec.position, 1L)
-            val isDownloadEofProbe = QualityChangeCachePolicy.isDownloadCacheEofProbe(
-                isDownloadCompleted = isDownloadCompleted,
-                hasHeaderFromByteZero = hasDlHeader,
-                position = dataSpec.position,
-                downloadContentLength = dlLen,
-            )
-            val isOnline = if (isNetworkConnected.value) {
-                true
-            } else {
-                connectivityObserver.isCurrentlyConnected().also { connected ->
-                    if (connected) isNetworkConnected.value = true
-                }
-            }
-            val isOnlineOverride = isOnline && onlineQualityOverrideMediaIds.contains(mediaId)
-            val forceNetworkResolve = if (isOnline) {
-                forceNetworkResolveOnceMediaIds.contains(mediaId)
-            } else {
-                forceNetworkResolveOnceMediaIds.remove(mediaId)
-                false
-            }
-            val shouldBypassCache = if (forceNetworkResolve) {
-                true
-            } else if (isDownloadCompleted) {
-                isOnlineOverride
-            } else {
-                bypassCacheForQualityChange.contains(mediaId)
-            }
-
-            if (!isPinnedNonDownload &&
-                (isDownloaded || isDownloadEofProbe) &&
-                QualityChangeCachePolicy.shouldServeFromDownloadCache(true, shouldBypassCache, isOnline)
-            ) {
-                activeStreamNamespaceByMediaId[mediaId] = mediaId
-                scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                return@Factory dataSpec
-            }
-
-            val forceSelectedQuality = dataStore.get(ForceSelectedQualityKey, false)
-            val losslessOn = !forceSelectedQuality && dataStore.get(EnableTidalStreamingKey, false)
-            val forceStandard = forceStandardAudioMediaIds.contains(mediaId) ||
-                tidalFallbackToStandardMediaIds.contains(mediaId)
-            val hasAnyDownloadEntry = isDownloadCompleted ||
-                downloadUtil.downloads.value.containsKey(mediaId) ||
-                downloadCache.getCachedBytes(mediaId, 0L, Long.MAX_VALUE) > 0L
-            val allowLegacyPlainKey = !hasAnyDownloadEntry
-            val effKey = if (isPinnedNonDownload && !shouldBypassCache) {
-                pinnedKey!!
-            } else {
-                QualityChangeCachePolicy.resolveStreamCacheKey(
-                    mediaId = mediaId,
-                    isDownloadCompleted = isDownloadCompleted,
-                    isOnlineOverride = isOnlineOverride,
-                    losslessOn = losslessOn,
-                    forceStandard = forceStandard,
-                    audioQualityName = audioQuality.name,
-                    bypassDownloadCache = true,
-                )
-            }
-            val existingKeys = runCatching {
-                playerCache.keys.filter { it.startsWith("$mediaId#") }
-            }.getOrDefault(emptyList())
-
-            if (!bypassCacheForQualityChange.contains(mediaId) || !isOnline) {
-                val matchedCacheKey = if (forceNetworkResolve) {
-                    null
-                } else {
-                    QualityChangeCachePolicy.findPlayableCacheKey(
-                        mediaId = mediaId,
-                        preferredKey = effKey,
+                    val isDownloadCompleted = downloadUtil.downloads.value[mediaId]?.state == Download.STATE_COMPLETED ||
+                        (!downloadUtil.downloadsLoaded.isCompleted && runCatching {
+                            downloadUtil.downloadManager.downloadIndex.getDownload(mediaId)?.state == Download.STATE_COMPLETED
+                        }.getOrDefault(false))
+                    val dlLen = if (isDownloadCompleted) {
+                        ContentMetadata.getContentLength(downloadCache.getContentMetadata(mediaId))
+                    } else {
+                        C.LENGTH_UNSET.toLong()
+                    }
+                    val hasDlHeader = isDownloadCompleted && downloadCache.isCached(mediaId, 0L, 1L)
+                    val isDownloaded = isDownloadCompleted && downloadCache.isCached(mediaId, dataSpec.position, 1L)
+                    val isDownloadEofProbe = QualityChangeCachePolicy.isDownloadCacheEofProbe(
+                        isDownloadCompleted = isDownloadCompleted,
+                        hasHeaderFromByteZero = hasDlHeader,
                         position = dataSpec.position,
-                        requestedLength = dataSpec.length,
-                        chunkLength = CHUNK_LENGTH,
-                        isOnline = isOnline,
-                        allowLegacyPlainKey = allowLegacyPlainKey,
-                        extraExistingKeys = existingKeys,
-                        contentLengthForKey = { key ->
-                            ContentMetadata.getContentLength(playerCache.getContentMetadata(key))
-                        },
-                        isCachedAt = { key, pos, len ->
-                            playerCache.isCached(key, pos, len)
-                        },
+                        downloadContentLength = dlLen,
                     )
-                }
-                if (matchedCacheKey != null) {
-                    bypassCacheForQualityChange.remove(mediaId)
-                    activeStreamNamespaceByMediaId[mediaId] = matchedCacheKey
-                    if (matchedCacheKey.endsWith("#flac")) {
-                        losslessStreamMediaIds.add(mediaId)
+                    val isOnline = if (isNetworkConnected.value) {
+                        true
                     } else {
-                        losslessStreamMediaIds.remove(mediaId)
+                        connectivityObserver.isCurrentlyConnected().also { connected ->
+                            if (connected) isNetworkConnected.value = true
+                        }
                     }
-                    scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                    scope.launch { syncAudioOffloadState() }
-                    return@Factory if (matchedCacheKey == dataSpec.key) {
-                        dataSpec
+                    val isOnlineOverride = isOnline && onlineQualityOverrideMediaIds.contains(mediaId)
+                    val forceNetworkResolve = if (isOnline) {
+                        forceNetworkResolveOnceMediaIds.contains(mediaId)
                     } else {
-                        dataSpec.buildUpon().setKey(matchedCacheKey).build()
+                        forceNetworkResolveOnceMediaIds.remove(mediaId)
+                        false
                     }
-                }
-
-                if (!isOnline) {
-                    bypassCacheForQualityChange.remove(mediaId)
-                    throw PlaybackException(
-                        getString(R.string.error_no_internet),
-                        java.io.IOException("Offline and no cached bytes for $mediaId at offset ${dataSpec.position}"),
-                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                    )
-                }
-
-                val nowMs = System.currentTimeMillis()
-                val urlHitEntry = if (!forceNetworkResolve) {
-                    val direct = songUrlCache[effKey]?.takeIf { it.expiresAtMs > nowMs }
-                    if (direct != null) {
-                        effKey to direct
-                    } else if (effKey == "$mediaId#stream_AUTO") {
-                        songUrlCache.entries
-                            .firstOrNull { (k, v) -> k.startsWith("${effKey}_") && v.expiresAtMs > nowMs }
-                            ?.let { it.key to it.value }
+                    val bypassQualityCache = bypassCacheForQualityChange.contains(mediaId)
+                    if (bypassQualityCache || forceNetworkResolve) {
+                        pinnedKey = null
+                    }
+                    val activePinnedKey = pinnedKey
+                    val isPinnedNonDownload = activePinnedKey != null && activePinnedKey != mediaId
+                    val shouldBypassCache = if (forceNetworkResolve) {
+                        true
+                    } else if (isDownloadCompleted) {
+                        isOnlineOverride
                     } else {
-                        null
+                        bypassQualityCache
                     }
-                } else {
-                    null
-                }
-                urlHitEntry?.let { (hitKey, cached) ->
-                    scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
-                    if (cached.isTidalStream) {
-                        losslessStreamMediaIds.add(mediaId)
-                        tidalFallbackToStandardMediaIds.remove(mediaId)
+
+                    if (!isPinnedNonDownload &&
+                        (isDownloaded || isDownloadEofProbe) &&
+                        QualityChangeCachePolicy.shouldServeFromDownloadCache(true, shouldBypassCache, isOnline)
+                    ) {
+                        pinnedKey = mediaId
+                        activeStreamNamespaceByMediaId[mediaId] = mediaId
+                        scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+                        return@Resolver dataSpec
+                    }
+
+                    val forceSelectedQuality = dataStore.get(ForceSelectedQualityKey, false)
+                    val losslessOn = !forceSelectedQuality && dataStore.get(EnableTidalStreamingKey, false)
+                    val forceStandard = forceStandardAudioMediaIds.contains(mediaId) ||
+                        tidalFallbackToStandardMediaIds.contains(mediaId)
+                    val hasAnyDownloadEntry = isDownloadCompleted ||
+                        downloadUtil.downloads.value.containsKey(mediaId) ||
+                        downloadCache.getCachedBytes(mediaId, 0L, Long.MAX_VALUE) > 0L
+                    val allowLegacyPlainKey = !hasAnyDownloadEntry
+                    val effKey = if (isPinnedNonDownload && !bypassQualityCache && !forceNetworkResolve) {
+                        activePinnedKey!!
                     } else {
-                        losslessStreamMediaIds.remove(mediaId)
-                    }
-                    activeStreamNamespaceByMediaId[mediaId] = hitKey
-                    scope.launch { syncAudioOffloadState() }
-                    return@Factory dataSpec.buildUpon()
-                        .setKey(hitKey)
-                        .setUri(cached.url.toUri())
-                        .setHttpRequestHeaders(mapOf("User-Agent" to cached.userAgent))
-                        .build()
-                }
-            } else {
-                Timber.tag("MusicService").i("BYPASSING CACHE for $mediaId due to quality change")
-            }
-
-            Timber.tag("MusicService").i("FETCHING STREAM: $mediaId | quality=$audioQuality")
-            val fetchStart = SystemClock.elapsedRealtime()
-
-            val playbackData = try {
-                runBlocking(Dispatchers.IO) {
-                    withTimeout(25_000L) {
-                        val currentMeta = currentMediaMetadata.value?.takeIf { it.id == mediaId }
-                        val dbSong = if (currentMeta == null) database.song(mediaId).first() else null
-
-                        val knownTitle = currentMeta?.title ?: dbSong?.song?.title
-                        val knownArtist = currentMeta?.artists?.joinToString(", ") { it.name }
-                            ?: dbSong?.artists?.joinToString(", ") { it.name }
-                        val knownDuration = currentMeta?.duration ?: dbSong?.song?.duration
-                        val knownAlbum = currentMeta?.album?.title ?: dbSong?.album?.title
-
-                        YTPlayerUtils.playerResponseForPlayback(
-                            mediaId,
-                            audioQuality = audioQuality,
-                            connectivityManager = connectivityManager,
-                            context = this@MusicService,
-                            forceStandardAudio = forceStandard,
-                            knownTitle = knownTitle,
-                            knownArtist = knownArtist,
-                            knownDuration = knownDuration,
-                            knownAlbum = knownAlbum,
+                        QualityChangeCachePolicy.resolveStreamCacheKey(
+                            mediaId = mediaId,
+                            isDownloadCompleted = isDownloadCompleted,
+                            isOnlineOverride = isOnlineOverride,
+                            losslessOn = losslessOn,
+                            forceStandard = forceStandard,
+                            audioQualityName = audioQuality.name,
+                            bypassDownloadCache = true,
                         )
                     }
-                }.getOrElse { throwable ->
-                    when (throwable) {
-                        is PlaybackException -> throw throwable
+                    val existingKeys = runCatching {
+                        playerCache.keys.filter { it.startsWith("$mediaId#") }
+                    }.getOrDefault(emptyList())
 
-                        is kotlinx.coroutines.TimeoutCancellationException -> {
-                            throw PlaybackException(
-                                getString(R.string.error_timeout),
-                                throwable,
-                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                    if (!bypassQualityCache || !isOnline) {
+                        val matchedCacheKey = if (forceNetworkResolve) {
+                            null
+                        } else {
+                            QualityChangeCachePolicy.findPlayableCacheKey(
+                                mediaId = mediaId,
+                                preferredKey = effKey,
+                                position = dataSpec.position,
+                                requestedLength = dataSpec.length,
+                                chunkLength = CHUNK_LENGTH,
+                                isOnline = isOnline,
+                                allowLegacyPlainKey = allowLegacyPlainKey,
+                                extraExistingKeys = existingKeys,
+                                contentLengthForKey = { key ->
+                                    ContentMetadata.getContentLength(playerCache.getContentMetadata(key))
+                                },
+                                isCachedAt = { key, pos, len ->
+                                    playerCache.isCached(key, pos, len)
+                                },
                             )
                         }
+                        if (matchedCacheKey != null) {
+                            bypassCacheForQualityChange.remove(mediaId)
+                            pinnedKey = matchedCacheKey
+                            activeStreamNamespaceByMediaId[mediaId] = matchedCacheKey
+                            if (matchedCacheKey.endsWith("#flac")) {
+                                losslessStreamMediaIds.add(mediaId)
+                            } else {
+                                losslessStreamMediaIds.remove(mediaId)
+                            }
+                            scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+                            scope.launch { syncAudioOffloadState() }
+                            return@Resolver if (matchedCacheKey == dataSpec.key) {
+                                dataSpec
+                            } else {
+                                dataSpec.buildUpon().setKey(matchedCacheKey).build()
+                            }
+                        }
 
-                        is java.net.ConnectException, is java.net.UnknownHostException -> {
+                        if (!isOnline) {
+                            bypassCacheForQualityChange.remove(mediaId)
                             throw PlaybackException(
                                 getString(R.string.error_no_internet),
-                                throwable,
-                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                                java.io.IOException("Offline and no cached bytes for $mediaId at offset ${dataSpec.position}"),
+                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                             )
                         }
 
-                        is java.net.SocketTimeoutException -> {
-                            throw PlaybackException(
-                                getString(R.string.error_timeout),
-                                throwable,
-                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
-                            )
+                        val nowMs = System.currentTimeMillis()
+                        val urlHitEntry = if (!forceNetworkResolve) {
+                            val direct = songUrlCache[effKey]?.takeIf { it.expiresAtMs > nowMs }
+                            if (direct != null) {
+                                effKey to direct
+                            } else if (effKey == "$mediaId#stream_AUTO") {
+                                songUrlCache.entries
+                                    .firstOrNull { (k, v) -> k.startsWith("${effKey}_") && v.expiresAtMs > nowMs }
+                                    ?.let { it.key to it.value }
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        urlHitEntry?.let { (hitKey, cached) ->
+                            scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+                            if (cached.isTidalStream) {
+                                losslessStreamMediaIds.add(mediaId)
+                                tidalFallbackToStandardMediaIds.remove(mediaId)
+                            } else {
+                                losslessStreamMediaIds.remove(mediaId)
+                            }
+                            pinnedKey = hitKey
+                            activeStreamNamespaceByMediaId[mediaId] = hitKey
+                            scope.launch { syncAudioOffloadState() }
+                            return@Resolver dataSpec.buildUpon()
+                                .setKey(hitKey)
+                                .setUri(cached.url.toUri())
+                                .setHttpRequestHeaders(mapOf("User-Agent" to cached.userAgent))
+                                .build()
+                        }
+                    } else {
+                        Timber.tag("MusicService").i("BYPASSING CACHE for $mediaId due to quality change")
+                    }
+
+                    Timber.tag("MusicService").i("FETCHING STREAM: $mediaId | quality=$audioQuality")
+                    val fetchStart = SystemClock.elapsedRealtime()
+
+                    val playbackData = try {
+                        runBlocking(Dispatchers.IO) {
+                            withTimeout(25_000L) {
+                                val currentMeta = currentMediaMetadata.value?.takeIf { it.id == mediaId }
+                                val dbSong = if (currentMeta == null) database.song(mediaId).first() else null
+
+                                val knownTitle = currentMeta?.title ?: dbSong?.song?.title
+                                val knownArtist = currentMeta?.artists?.joinToString(", ") { it.name }
+                                    ?: dbSong?.artists?.joinToString(", ") { it.name }
+                                val knownDuration = currentMeta?.duration ?: dbSong?.song?.duration
+                                val knownAlbum = currentMeta?.album?.title ?: dbSong?.album?.title
+
+                                YTPlayerUtils.playerResponseForPlayback(
+                                    mediaId,
+                                    audioQuality = audioQuality,
+                                    connectivityManager = connectivityManager,
+                                    context = this@MusicService,
+                                    forceStandardAudio = forceStandard,
+                                    knownTitle = knownTitle,
+                                    knownArtist = knownArtist,
+                                    knownDuration = knownDuration,
+                                    knownAlbum = knownAlbum,
+                                )
+                            }
+                        }.getOrElse { throwable ->
+                            when (throwable) {
+                                is PlaybackException -> throw throwable
+
+                                is kotlinx.coroutines.TimeoutCancellationException -> {
+                                    throw PlaybackException(
+                                        getString(R.string.error_timeout),
+                                        throwable,
+                                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                                    )
+                                }
+
+                                is java.net.ConnectException, is java.net.UnknownHostException -> {
+                                    throw PlaybackException(
+                                        getString(R.string.error_no_internet),
+                                        throwable,
+                                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                                    )
+                                }
+
+                                is java.net.SocketTimeoutException -> {
+                                    throw PlaybackException(
+                                        getString(R.string.error_timeout),
+                                        throwable,
+                                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                                    )
+                                }
+
+                                else -> throw PlaybackException(
+                                    throwable.message ?: getString(R.string.error_unknown),
+                                    throwable,
+                                    PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                                )
+                            }
+                        }
+                    } finally {
+                        if (bypassCacheForQualityChange.remove(mediaId)) {
+                            Timber.tag("MusicService").d("Cleared bypass cache flag for $mediaId after resolve attempt")
+                        }
+                        Timber.tag(TAG).i("Stream fetch for $mediaId took ${SystemClock.elapsedRealtime() - fetchStart}ms")
+                    }
+
+                    val nonNullPlayback = playbackData ?: throw PlaybackException(
+                        getString(R.string.error_unknown),
+                        IllegalStateException("playerResponseForPlayback returned null for $mediaId"),
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                    )
+                    run {
+                        val format = nonNullPlayback.format
+                        val loudnessDb = nonNullPlayback.audioConfig?.loudnessDb
+                        val perceptualLoudnessDb = nonNullPlayback.audioConfig?.perceptualLoudnessDb
+
+                        Timber.tag(TAG).d("Storing format for $mediaId with loudnessDb: $loudnessDb, perceptualLoudnessDb: $perceptualLoudnessDb")
+                        if (loudnessDb == null && perceptualLoudnessDb == null) {
+                            Timber.tag(TAG).w("No loudness data available from YouTube for video: $mediaId")
                         }
 
-                        else -> throw PlaybackException(
-                            throwable.message ?: getString(R.string.error_unknown),
-                            throwable,
-                            PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+                        val dlState = downloadUtil.downloads.value[mediaId]?.state
+                        val shouldSkipFormatOverwrite = isDownloadCompleted ||
+                            dlState == Download.STATE_COMPLETED ||
+                            dlState == Download.STATE_DOWNLOADING ||
+                            (isDownloadCompleted && isOnlineOverride)
+                        if (!shouldSkipFormatOverwrite) {
+                            val newMimeType = format.mimeType.split(";")[0]
+                            val newCodecs = format.mimeType.split("codecs=").getOrNull(1)?.removeSurrounding("\"") ?: "mp3"
+                            database.query {
+                                val existingFormat = getFormatBlocking(mediaId)
+                                val inheritedContentLength = if (existingFormat != null &&
+                                    existingFormat.itag == format.itag &&
+                                    existingFormat.mimeType == newMimeType
+                                ) {
+                                    existingFormat.contentLength
+                                } else {
+                                    0L
+                                }
+                                upsert(
+                                    FormatEntity(
+                                        id = mediaId,
+                                        itag = format.itag,
+                                        mimeType = newMimeType,
+                                        codecs = newCodecs,
+                                        bitrate = format.bitrate,
+                                        sampleRate = format.audioSampleRate,
+                                        contentLength = format.contentLength ?: inheritedContentLength,
+                                        loudnessDb = loudnessDb ?: existingFormat?.loudnessDb,
+                                        perceptualLoudnessDb = perceptualLoudnessDb ?: existingFormat?.perceptualLoudnessDb,
+                                        playbackUrl = nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl
+                                            ?: existingFormat?.playbackUrl
+                                    )
+                                )
+                            }
+                        }
+                        scope.launch(Dispatchers.IO) { recoverSong(mediaId, nonNullPlayback) }
+
+                        val streamUrl = nonNullPlayback.streamUrl
+                        val clientUa = nonNullPlayback.clientUserAgent
+                        Timber.tag(TAG).d("DataSourceResolver: resolved mediaId=$mediaId isTidalStream=${nonNullPlayback.isTidalStream} streamUrl=${streamUrl.take(120)}")
+
+                        if (nonNullPlayback.isTidalStream) {
+                            losslessStreamMediaIds.add(mediaId)
+                            tidalFallbackToStandardMediaIds.remove(mediaId)
+                        } else {
+                            losslessStreamMediaIds.remove(mediaId)
+                            if (losslessOn) {
+                                tidalFallbackToStandardMediaIds.add(mediaId)
+                            }
+                        }
+
+                        val formatDiscriminator = QualityChangeCachePolicy.buildFormatDiscriminator(format.mimeType, format.itag)
+                        val actualKey = QualityChangeCachePolicy.resolveActualStreamCacheKey(
+                            mediaId = mediaId,
+                            isDownloadCompleted = isDownloadCompleted,
+                            isOnlineOverride = isOnlineOverride,
+                            isTidalStream = nonNullPlayback.isTidalStream,
+                            audioQualityName = audioQuality.name,
+                            formatDiscriminator = formatDiscriminator,
+                            bypassDownloadCache = true,
                         )
+                        pinnedKey = actualKey
+                        activeStreamNamespaceByMediaId[mediaId] = actualKey
+
+                        songUrlCache[actualKey] = CachedStreamUrl(
+                            url = streamUrl,
+                            userAgent = clientUa,
+                            expiresAtMs = System.currentTimeMillis() + (nonNullPlayback.streamExpiresInSeconds * 1000L),
+                            isTidalStream = nonNullPlayback.isTidalStream,
+                        )
+                        trimBoundedCollections()
+                        scope.launch { syncAudioOffloadState() }
+
+                        return@Resolver dataSpec.buildUpon()
+                            .setKey(actualKey)
+                            .setUri(streamUrl.toUri())
+                            .setHttpRequestHeaders(mapOf("User-Agent" to clientUa))
+                            .build()
                     }
                 }
-            } finally {
-                if (bypassCacheForQualityChange.remove(mediaId)) {
-                    Timber.tag("MusicService").d("Cleared bypass cache flag for $mediaId after resolve attempt")
-                }
-                Timber.tag(TAG).i("Stream fetch for $mediaId took ${SystemClock.elapsedRealtime() - fetchStart}ms")
-            }
-
-            val nonNullPlayback = playbackData ?: throw PlaybackException(
-                getString(R.string.error_unknown),
-                IllegalStateException("playerResponseForPlayback returned null for $mediaId"),
-                PlaybackException.ERROR_CODE_IO_UNSPECIFIED
             )
-            run {
-                val format = nonNullPlayback.format
-                val loudnessDb = nonNullPlayback.audioConfig?.loudnessDb
-                val perceptualLoudnessDb = nonNullPlayback.audioConfig?.perceptualLoudnessDb
-
-                Timber.tag(TAG).d("Storing format for $mediaId with loudnessDb: $loudnessDb, perceptualLoudnessDb: $perceptualLoudnessDb")
-                if (loudnessDb == null && perceptualLoudnessDb == null) {
-                    Timber.tag(TAG).w("No loudness data available from YouTube for video: $mediaId")
-                }
-
-                val dlState = downloadUtil.downloads.value[mediaId]?.state
-                val shouldSkipFormatOverwrite = isDownloadCompleted ||
-                    dlState == Download.STATE_COMPLETED ||
-                    dlState == Download.STATE_DOWNLOADING ||
-                    (isDownloadCompleted && isOnlineOverride)
-                if (!shouldSkipFormatOverwrite) {
-                    val existingFormat = runBlocking(Dispatchers.IO) { database.format(mediaId).first() }
-                    database.query {
-                        upsert(
-                            FormatEntity(
-                                id = mediaId,
-                                itag = format.itag,
-                                mimeType = format.mimeType.split(";")[0],
-                                codecs = format.mimeType.split("codecs=").getOrNull(1)?.removeSurrounding("\"") ?: "mp3",
-                                bitrate = format.bitrate,
-                                sampleRate = format.audioSampleRate,
-                                contentLength = format.contentLength ?: existingFormat?.contentLength ?: 0L,
-                                loudnessDb = loudnessDb ?: existingFormat?.loudnessDb,
-                                perceptualLoudnessDb = perceptualLoudnessDb ?: existingFormat?.perceptualLoudnessDb,
-                                playbackUrl = nonNullPlayback.playbackTracking?.videostatsPlaybackUrl?.baseUrl
-                                    ?: existingFormat?.playbackUrl
-                            )
-                        )
-                    }
-                }
-                scope.launch(Dispatchers.IO) { recoverSong(mediaId, nonNullPlayback) }
-
-                val streamUrl = nonNullPlayback.streamUrl
-                val clientUa = nonNullPlayback.clientUserAgent
-                Timber.tag(TAG).d("DataSourceResolver: resolved mediaId=$mediaId isTidalStream=${nonNullPlayback.isTidalStream} streamUrl=${streamUrl.take(120)}")
-
-                if (nonNullPlayback.isTidalStream) {
-                    losslessStreamMediaIds.add(mediaId)
-                    tidalFallbackToStandardMediaIds.remove(mediaId)
-                } else {
-                    losslessStreamMediaIds.remove(mediaId)
-                    if (losslessOn) {
-                        tidalFallbackToStandardMediaIds.add(mediaId)
-                    }
-                }
-
-                val formatDiscriminator = QualityChangeCachePolicy.buildFormatDiscriminator(format.mimeType, format.itag)
-                val actualKey = QualityChangeCachePolicy.resolveActualStreamCacheKey(
-                    mediaId = mediaId,
-                    isDownloadCompleted = isDownloadCompleted,
-                    isOnlineOverride = isOnlineOverride,
-                    isTidalStream = nonNullPlayback.isTidalStream,
-                    audioQualityName = audioQuality.name,
-                    formatDiscriminator = formatDiscriminator,
-                    bypassDownloadCache = true,
-                )
-                activeStreamNamespaceByMediaId[mediaId] = actualKey
-
-                songUrlCache[actualKey] = CachedStreamUrl(
-                    url = streamUrl,
-                    userAgent = clientUa,
-                    expiresAtMs = System.currentTimeMillis() + (nonNullPlayback.streamExpiresInSeconds * 1000L),
-                    isTidalStream = nonNullPlayback.isTidalStream,
-                )
-                trimBoundedCollections()
-                scope.launch { syncAudioOffloadState() }
-
-                return@Factory dataSpec.buildUpon()
-                    .setKey(actualKey)
-                    .setUri(streamUrl.toUri())
-                    .setHttpRequestHeaders(mapOf("User-Agent" to clientUa))
-                    .build()
-            }
-        }
-        return DataSource.Factory {
-            val cacheDataSource = upstreamFactory.createDataSource()
             object : DataSource {
                 private var activeDataSource: DataSource? = null
                 private var localDataSource: DataSource? = null
@@ -4897,7 +4988,9 @@ class MusicService :
                 } else {
                     matchedKey != null
                 }
+                val currentActiveKey = activeStreamNamespaceByMediaId[mediaId]
                 val hasAlternativeCache = matchedKey != null && hasOffsetCached &&
+                    matchedKey != currentActiveKey &&
                     (isOverrideOrLossless || matchedKey != preferredKey)
                 hasAlternativeCache to false
             } else {
@@ -5117,6 +5210,8 @@ class MusicService :
         } else null
         recoveredSongIds.clear()
         activeStreamNamespaceByMediaId.clear()
+        protectedDisabledCacheMediaId = null
+        syncEvictorProtectedMediaIds()
 
         startupQueueRestoreJob?.cancel()
         startupQueueRestoreJob = null
@@ -5975,6 +6070,7 @@ class MusicService :
         fadingPlayer?.release()
         fadingPlayer = null
         isCrossfading = false
+        syncEvictorProtectedMediaIds()
         if (completedNormally) {
             sleepTimer.notifySongTransition()
         }

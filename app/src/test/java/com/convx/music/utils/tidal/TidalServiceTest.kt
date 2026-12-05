@@ -51,4 +51,26 @@ class TidalServiceTest {
             TidalService.resetCircuitBreaker()
         }
     }
+
+    @Test
+    fun decodeManifestInfo_extracts_codecs_and_recordOutcome_manages_breaker() {
+        val url = "https://lgf.audio.tidal.com/mediatracks/abc/0.m4a"
+        val manifest = b64("""{"mimeType":"audio/mp4","codecs":"mp4a.40.2","urls":["$url"]}""")
+        val decoded = TidalService.decodeManifestInfo(manifest, "application/vnd.tidal.bts")
+        assertEquals(url, decoded?.url)
+        assertEquals("audio/mp4", decoded?.mimeType)
+        assertEquals("mp4a.40.2", decoded?.codecs)
+
+        TidalService.resetCircuitBreaker()
+        try {
+            TidalService.recordOutcome(hadHttpSuccessResponse = false, hadTransportOrServerError = true)
+            assertFalse(TidalService.isCircuitOpen())
+            TidalService.recordOutcome(hadHttpSuccessResponse = false, hadTransportOrServerError = true)
+            assertTrue(TidalService.isCircuitOpen())
+            TidalService.recordOutcome(hadHttpSuccessResponse = true, hadTransportOrServerError = true)
+            assertFalse(TidalService.isCircuitOpen())
+        } finally {
+            TidalService.resetCircuitBreaker()
+        }
+    }
 }

@@ -43,6 +43,9 @@ class LosslessStallWatchdogAudioProcessor(
     @Volatile
     private var notifiedThisStall = false
 
+    @Volatile
+    private var resetRequested = false
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val (bytes, _) = bytesPerSampleFor(inputAudioFormat.encoding)
         if (bytes == 0 || inputAudioFormat.sampleRate <= 0 || inputAudioFormat.channelCount <= 0) {
@@ -67,6 +70,7 @@ class LosslessStallWatchdogAudioProcessor(
             activeFormat
         }
         promoteFormat(target)
+        resetRequested = false
         resetTracking()
     }
 
@@ -79,6 +83,7 @@ class LosslessStallWatchdogAudioProcessor(
         bytesPerSample = 0
         isFloat = false
         isBigEndian = false
+        resetRequested = false
         resetTracking()
     }
 
@@ -104,6 +109,10 @@ class LosslessStallWatchdogAudioProcessor(
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        if (resetRequested) {
+            resetRequested = false
+            resetTracking()
+        }
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
@@ -194,6 +203,6 @@ class LosslessStallWatchdogAudioProcessor(
     }
 
     fun resetForNewTrack() {
-        resetTracking()
+        resetRequested = true
     }
 }

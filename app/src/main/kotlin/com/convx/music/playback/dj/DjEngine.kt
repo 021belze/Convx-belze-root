@@ -79,6 +79,8 @@ class DjEngine(
     private val database: MusicDatabase,
     /** Creates a throwaway, non-published player for silent pre-analysis. */
     private val createProbePlayer: () -> ExoPlayer,
+    /** Notifies listeners whenever the active pre-analysis probe mediaId changes. */
+    private val onProbeStateChanged: () -> Unit = {},
 ) {
 
     // Own scope rather than MusicService's: that one is a `var` that gets
@@ -421,6 +423,7 @@ class DjEngine(
                 createdProbe = probe
                 probePlayer = probe
                 analyzingMediaId[probe] = item.mediaId
+                onProbeStateChanged()
                 analyzers[probe]?.resetForTrack(mediaId = item.mediaId, startPositionMs = 0L)
                 probe.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -475,6 +478,7 @@ class DjEngine(
             }
         }
         probePlayer = null
+        onProbeStateChanged()
     }
 
     // --- decisions ----------------------------------------------------------

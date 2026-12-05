@@ -149,7 +149,12 @@ object QualityChangeCachePolicy {
         isCachedAt: (position: Long, length: Long) -> Boolean,
     ): Boolean {
         if (position < 0L) return false
-        if (contentLength > 0L && position >= contentLength) return false
+        if (contentLength > 0L) {
+            if (position == contentLength) {
+                return isCachedAt(0L, 1L) && isCachedAt((contentLength - 1L).coerceAtLeast(0L), 1L)
+            }
+            if (position > contentLength) return false
+        }
         return if (isOnline) {
             if (contentLength <= 0L) return false
             val required = requiredCacheLength(
@@ -238,11 +243,16 @@ object QualityChangeCachePolicy {
         contentLength: Long,
         chunkLength: Long,
     ): Long {
+        if (contentLength > 0L) {
+            val remaining = (contentLength - position).coerceAtLeast(0L)
+            return if (requestedLength > 0L) {
+                minOf(requestedLength, remaining, chunkLength)
+            } else {
+                minOf(remaining, chunkLength)
+            }
+        }
         if (requestedLength > 0L) {
             return minOf(requestedLength, chunkLength)
-        }
-        if (contentLength > 0L) {
-            return minOf((contentLength - position).coerceAtLeast(0L), chunkLength)
         }
         return 1L
     }

@@ -18,7 +18,9 @@ class PoTokenGenerator {
     private var webViewBadImpl = false // whether the system has a bad WebView implementation
 
     private val webPoTokenGenLock = Mutex()
+    @Volatile
     private var webPoTokenSessionId: String? = null
+    @Volatile
     private var webPoTokenStreamingPot: String? = null
     @Volatile
     private var webPoTokenGenerator: PoTokenWebView? = null
@@ -31,12 +33,22 @@ class PoTokenGenerator {
             return null
         }
 
-        val coldInit = webPoTokenGenerator == null || runCatching { webPoTokenGenerator?.isExpired != false }.getOrDefault(true)
+        val currentGen = webPoTokenGenerator
+        val coldInit = currentGen == null ||
+            currentGen.isClosed ||
+            webPoTokenSessionId != sessionId ||
+            webPoTokenStreamingPot == null ||
+            runCatching { currentGen.isExpired }.getOrDefault(true)
         val timeoutMs = if (coldInit) 15_000L else 8_000L
         return try {
-            withTimeoutOrNull(timeoutMs) {
+            val result = withTimeoutOrNull(timeoutMs) {
                 getWebClientPoToken(videoId, sessionId, forceRecreate = false)
             }
+            if (result == null && !coldInit) {
+                Timber.tag(TAG).w("Warm PoTokenWebView timed out after ${timeoutMs}ms; invalidating generator")
+                invalidate()
+            }
+            result
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -81,6 +93,7 @@ class PoTokenGenerator {
                 val shouldRecreate =
                     forceRecreate ||
                         webPoTokenGenerator == null ||
+                        webPoTokenGenerator!!.isClosed ||
                         webPoTokenGenerator!!.isExpired ||
                         webPoTokenSessionId != sessionId ||
                         webPoTokenStreamingPot == null
@@ -120,9 +133,6 @@ class PoTokenGenerator {
                 val playerPot = try {
                     activeGenerator.generatePoToken(videoId)
                 } catch (e: kotlinx.coroutines.CancellationException) {
-                    if (!shouldRecreate && e.message == "PoTokenWebView closed") {
-                        shouldRetryWithRecreate = true
-                    }
                     throw e
                 } catch (throwable: Throwable) {
                     if (shouldRecreate) {

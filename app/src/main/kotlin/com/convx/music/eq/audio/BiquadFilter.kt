@@ -19,13 +19,17 @@ class BiquadFilter(
     private var q: Double = 1.41,
     private var filterType: FilterType = FilterType.PK
 ) {
-    // Filter coefficients
-    private var a0 = 1.0
-    private var a1 = 0.0
-    private var a2 = 0.0
-    private var b0 = 1.0
-    private var b1 = 0.0
-    private var b2 = 0.0
+    private data class Coeffs(
+        val b0: Double = 1.0,
+        val b1: Double = 0.0,
+        val b2: Double = 0.0,
+        val a1: Double = 0.0,
+        val a2: Double = 0.0,
+    )
+
+    // Atomic coefficient snapshot published on updates and read lock-free on the audio thread.
+    @Volatile
+    private var coeffs = Coeffs()
 
     // State variables for filtering (per channel)
     private var x1L = 0.0
@@ -46,6 +50,7 @@ class BiquadFilter(
      * Updates parameters in-place without resetting delay-line state, avoiding audible clicks
      * while dragging EQ sliders.
      */
+    @Synchronized
     fun updateParameters(
         sampleRate: Int,
         frequency: Double,
@@ -62,12 +67,7 @@ class BiquadFilter(
     }
 
     private fun setPassthrough() {
-        b0 = 1.0
-        b1 = 0.0
-        b2 = 0.0
-        a0 = 1.0
-        a1 = 0.0
-        a2 = 0.0
+        coeffs = Coeffs()
     }
 
     private fun normalize(rawB0: Double, rawB1: Double, rawB2: Double, rawA0: Double, rawA1: Double, rawA2: Double) {
@@ -84,12 +84,7 @@ class BiquadFilter(
             setPassthrough()
             return
         }
-        b0 = nb0
-        b1 = nb1
-        b2 = nb2
-        a1 = na1
-        a2 = na2
-        a0 = 1.0
+        coeffs = Coeffs(b0 = nb0, b1 = nb1, b2 = nb2, a1 = na1, a2 = na2)
     }
 
     /**
@@ -252,7 +247,8 @@ class BiquadFilter(
             resetLeftState()
             return 0.0
         }
-        val output = b0 * input + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
+        val c = coeffs
+        val output = c.b0 * input + c.b1 * x1L + c.b2 * x2L - c.a1 * y1L - c.a2 * y2L
         if (!output.isFinite()) {
             resetLeftState()
             return input
@@ -272,7 +268,8 @@ class BiquadFilter(
             resetRightState()
             return 0.0
         }
-        val output = b0 * input + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R
+        val c = coeffs
+        val output = c.b0 * input + c.b1 * x1R + c.b2 * x2R - c.a1 * y1R - c.a2 * y2R
         if (!output.isFinite()) {
             resetRightState()
             return input

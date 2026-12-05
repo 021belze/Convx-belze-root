@@ -34,8 +34,13 @@ import com.convx.music.R
 import com.convx.music.playback.PlayerConnection
 
 import androidx.compose.runtime.produceState
+import androidx.media3.common.Format
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun AudioQualityBadge(
     playerConnection: PlayerConnection,
@@ -64,9 +69,20 @@ fun AudioQualityBadge(
                 }
             }
         }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                value = format
+            }
+        }
         target.addListener(listener)
+        target.addAnalyticsListener(analyticsListener)
         awaitDispose {
             target.removeListener(listener)
+            target.removeAnalyticsListener(analyticsListener)
         }
     }
 

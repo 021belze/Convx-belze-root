@@ -333,4 +333,42 @@ class QualityChangeCachePolicyTest {
         )
         assertNull(notMatched)
     }
+
+    @Test
+    fun clampsExplicitRequestedLengthToRemainingContentAndAllowsExactEofProbe() {
+        // Explicit DataSpec requestedLength larger than remaining tail bytes is clamped cleanly.
+        assertEquals(
+            2_000L,
+            QualityChangeCachePolicy.requiredCacheLength(
+                position = 8_000L,
+                requestedLength = 5_000L,
+                contentLength = 10_000L,
+                chunkLength = 10_000_000L,
+            )
+        )
+
+        // Exact-EOF probe online when full stream (head + tail) is cached succeeds instead of 416/offline error.
+        assertTrue(
+            QualityChangeCachePolicy.canServeFromPlayerCache(
+                isOnline = true,
+                position = 4_000_000L,
+                requestedLength = -1L,
+                contentLength = 4_000_000L,
+                chunkLength = 10_000_000L,
+                isCachedAt = { pos, len -> pos >= 0L && (pos + len) <= 4_000_000L },
+            )
+        )
+
+        // Exact-EOF probe fails if only partial bytes are cached (tail byte missing).
+        assertFalse(
+            QualityChangeCachePolicy.canServeFromPlayerCache(
+                isOnline = true,
+                position = 4_000_000L,
+                requestedLength = -1L,
+                contentLength = 4_000_000L,
+                chunkLength = 10_000_000L,
+                isCachedAt = { pos, len -> pos >= 0L && (pos + len) <= 2_000_000L },
+            )
+        )
+    }
 }

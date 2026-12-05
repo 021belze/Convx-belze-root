@@ -69,6 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import java.time.LocalDateTime
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import javax.inject.Inject
@@ -107,13 +108,12 @@ constructor(
             val dateDownload: LocalDateTime?,
         ) : DownloadDbOp
 
-        data class ReconcileStartup(
-            val downloadStates: Map<String, Int>,
-        ) : DownloadDbOp
+        data object ReconcileStartup : DownloadDbOp
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val dbUpdateChannel = Channel<DownloadDbOp>(Channel.UNLIMITED)
+    private val downloadsLock = Any()
     private val removedDuringInit = ConcurrentHashMap.newKeySet<String>()
     val downloadsLoaded = CompletableDeferred<Unit>()
 
@@ -249,43 +249,46 @@ constructor(
             val format = playbackData.format
 
             val fallbackThumb = playbackData.videoDetails?.thumbnail?.thumbnails?.lastOrNull()?.url?.resize(1200, 1200)
-            var resolvedThumb: String? = null
-            database.transaction {
-                // Always persist the actual downloaded stream format so offline playback
-                // metadata matches the bytes stored in downloadCache (never keep stale FLAC info).
-                upsert(
-                    FormatEntity(
-                        id = mediaId,
-                        itag = format.itag,
-                        mimeType = format.mimeType.split(";")[0],
-                        codecs = format.mimeType.split("codecs=").getOrNull(1)?.removeSurrounding("\"") ?: "mp4a.40.2",
-                        bitrate = format.bitrate,
-                        sampleRate = format.audioSampleRate,
-                        contentLength = format.contentLength ?: 0L,
-                        loudnessDb = playbackData.audioConfig?.loudnessDb,
-                        perceptualLoudnessDb = playbackData.audioConfig?.perceptualLoudnessDb,
-                        playbackUrl = playbackData.playbackTracking?.videostatsPlaybackUrl?.baseUrl
-                    ),
-                )
-
-                val now = LocalDateTime.now()
-                // Targeted UPDATE avoids read-modify-write races that could clobber `liked` or `totalPlayTime`.
-                val updatedRows = updateDownloadStartInfo(mediaId, now, fallbackThumb)
-                if (updatedRows == 0) {
-                    insert(
-                        SongEntity(
-                            id = mediaId,
-                            title = playbackData.videoDetails?.title ?: "Unknown",
-                            duration = playbackData.videoDetails?.lengthSeconds?.toIntOrNull() ?: 0,
-                            thumbnailUrl = fallbackThumb,
-                            dateDownload = now,
-                            isDownloaded = false,
+            val resolvedThumb: String? = database.delegate.runInTransaction(
+                Callable {
+                    database.run {
+                        // Always persist the actual downloaded stream format so offline playback
+                        // metadata matches the bytes stored in downloadCache (never keep stale FLAC info).
+                        upsert(
+                            FormatEntity(
+                                id = mediaId,
+                                itag = format.itag,
+                                mimeType = format.mimeType.split(";")[0],
+                                codecs = format.mimeType.split("codecs=").getOrNull(1)?.removeSurrounding("\"") ?: "mp4a.40.2",
+                                bitrate = format.bitrate,
+                                sampleRate = format.audioSampleRate,
+                                contentLength = format.contentLength ?: 0L,
+                                loudnessDb = playbackData.audioConfig?.loudnessDb,
+                                perceptualLoudnessDb = playbackData.audioConfig?.perceptualLoudnessDb,
+                                playbackUrl = playbackData.playbackTracking?.videostatsPlaybackUrl?.baseUrl
+                            ),
                         )
-                    )
-                }
 
-                resolvedThumb = getSongByIdBlocking(mediaId)?.song?.thumbnailUrl ?: fallbackThumb
-            }
+                        val now = LocalDateTime.now()
+                        // Targeted UPDATE avoids read-modify-write races that could clobber `liked` or `totalPlayTime`.
+                        val updatedRows = updateDownloadStartInfo(mediaId, now, fallbackThumb)
+                        if (updatedRows == 0) {
+                            insert(
+                                SongEntity(
+                                    id = mediaId,
+                                    title = playbackData.videoDetails?.title ?: "Unknown",
+                                    duration = playbackData.videoDetails?.lengthSeconds?.toIntOrNull() ?: 0,
+                                    thumbnailUrl = fallbackThumb,
+                                    dateDownload = now,
+                                    isDownloaded = false,
+                                )
+                            )
+                        }
+
+                        getSongByIdBlocking(mediaId)?.song?.thumbnailUrl ?: fallbackThumb
+                    }
+                }
+            )
 
             // Enqueue Coil pre-cache outside Room transaction lock so SQLite writes never stall on DiskCache init.
             resolvedThumb?.let { url ->
@@ -362,9 +365,11 @@ constructor(
                         download: Download,
                         finalException: Exception?,
                     ) {
-                        downloads.update { map ->
-                            map.toMutableMap().apply {
-                                set(download.request.id, download)
+                        synchronized(downloadsLock) {
+                            downloads.update { map ->
+                                map.toMutableMap().apply {
+                                    set(download.request.id, download)
+                                }
                             }
                         }
 
@@ -410,11 +415,13 @@ constructor(
                     ) {
                         val id = download.request.id
                         songUrlCache.remove(id)
-                        if (!downloadsLoaded.isCompleted) {
-                            removedDuringInit.add(id)
-                        }
-                        downloads.update { map ->
-                            if (id !in map) map else map.toMutableMap().apply { remove(id) }
+                        synchronized(downloadsLock) {
+                            if (!downloadsLoaded.isCompleted) {
+                                removedDuringInit.add(id)
+                            }
+                            downloads.update { map ->
+                                if (id !in map) map else map.toMutableMap().apply { remove(id) }
+                            }
                         }
                         dbUpdateChannel.trySend(DownloadDbOp.SingleUpdate(id, false, null))
                     }
@@ -433,12 +440,15 @@ constructor(
                             Timber.e(it, "Failed to update download info in DB for %s", op.songId)
                         }
                     }
-                    is DownloadDbOp.ReconcileStartup -> {
+                    DownloadDbOp.ReconcileStartup -> {
                         runCatching {
                             val roomDownloadedIds = database.downloadedSongIdsBlocking().toSet()
+                            val snapshotStates = synchronized(downloadsLock) {
+                                downloads.value.mapValues { it.value.state }
+                            }
                             val reconciliation = computeDownloadDbReconciliation(
                                 roomDownloadedIds = roomDownloadedIds,
-                                downloadStates = op.downloadStates,
+                                downloadStates = snapshotStates,
                             )
                             if (reconciliation.idsToClearInDb.isNotEmpty()) {
                                 database.clearDownloadedInfo(reconciliation.idsToClearInDb)
@@ -461,15 +471,16 @@ constructor(
                         result[cursor.download.request.id] = cursor.download
                     }
                 }
-                downloads.update { existing ->
-                    (result - removedDuringInit) + existing
+                synchronized(downloadsLock) {
+                    downloads.update { existing ->
+                        (result - removedDuringInit) + existing
+                    }
+                    removedDuringInit.clear()
                 }
-                removedDuringInit.clear()
             } finally {
                 downloadsLoaded.complete(Unit)
             }
-            val snapshotStates = downloads.value.mapValues { it.value.state }
-            dbUpdateChannel.trySend(DownloadDbOp.ReconcileStartup(snapshotStates))
+            dbUpdateChannel.trySend(DownloadDbOp.ReconcileStartup)
         }
     }
 

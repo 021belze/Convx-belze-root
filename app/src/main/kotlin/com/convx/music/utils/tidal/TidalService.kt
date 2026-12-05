@@ -116,6 +116,7 @@ private data class TidalTrackResponse(
 @Serializable
 private data class BtsManifest(
     @SerialName("mimeType") val mimeType: String? = null,
+    @SerialName("codecs")   val codecs: String? = null,
     @SerialName("urls")     val urls: List<String> = emptyList(),
 )
 
@@ -199,9 +200,16 @@ object TidalService {
     data class TidalStreamInfo(
         val url: String,
         val mimeType: String? = null,
+        val codecs: String? = null,
         val sampleRate: Int? = null,
         val bitDepth: Int? = null,
         val audioQuality: String? = null,
+    )
+
+    internal data class DecodedBtsManifest(
+        val url: String,
+        val mimeType: String? = null,
+        val codecs: String? = null,
     )
 
     internal fun recordOutcome(hadHttpSuccessResponse: Boolean, hadTransportOrServerError: Boolean) {
@@ -228,7 +236,7 @@ object TidalService {
         explicitNulls     = false
     }
 
-    private val okHttpClient: OkHttpClient by lazy {
+    private val okHttpClientLazy = lazy {
         OkHttpClient.Builder()
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> {
@@ -252,8 +260,13 @@ object TidalService {
             .build()
     }
 
+    private val okHttpClient: OkHttpClient
+        get() = okHttpClientLazy.value
+
     fun evictConnectionPool() {
-        runCatching { okHttpClient.connectionPool.evictAll() }
+        if (okHttpClientLazy.isInitialized()) {
+            runCatching { okHttpClientLazy.value.connectionPool.evictAll() }
+        }
     }
 
     private val client by lazy {
@@ -335,8 +348,8 @@ object TidalService {
                     }
                     emptyList()
                 } else {
-                    hadHttpSuccessResponse = true
                     val body = resp.body<TidalSearchResponse>()
+                    hadHttpSuccessResponse = true
                     val data = body.data
                     if (data == null) {
                         emptyList()
@@ -397,16 +410,17 @@ object TidalService {
                     Timber.tag(TAG).d("track HTTP ${resp.status.value} on $base id=$trackId body=${resp.bodyAsText().take(200)}")
                     null
                 } else {
-                    hadHttpSuccessResponse = true
                     val data = resp.body<TidalTrackResponse>().data
+                    hadHttpSuccessResponse = true
                     if (data?.manifest == null) {
                         Timber.tag(TAG).d("track no manifest on $base id=$trackId mime=${data?.manifestMimeType}")
                         null
                     } else {
-                        decodeManifestInfo(data.manifest, data.manifestMimeType)?.let { (url, manifestMime) ->
+                        decodeManifestInfo(data.manifest, data.manifestMimeType)?.let { decoded ->
                             TidalStreamInfo(
-                                url = url,
-                                mimeType = manifestMime,
+                                url = decoded.url,
+                                mimeType = decoded.mimeType,
+                                codecs = decoded.codecs,
                                 sampleRate = data.sampleRate,
                                 bitDepth = data.bitDepth,
                                 audioQuality = data.audioQuality ?: quality,
@@ -437,7 +451,7 @@ object TidalService {
      * base64 manifest -> (first direct URL, mimeType) only for the "bts" (non-DASH) case.
      * Returns null for hi-res DASH/MPD manifests (not decoded yet).
      */
-    internal fun decodeManifestInfo(manifest: String?, mimeType: String?): Pair<String, String?>? {
+    internal fun decodeManifestInfo(manifest: String?, mimeType: String?): DecodedBtsManifest? {
         if (manifest.isNullOrBlank()) return null
         if (mimeType?.contains("dash", ignoreCase = true) == true) return null
         val decoded = runCatching {
@@ -447,7 +461,11 @@ object TidalService {
         return runCatching {
             val parsed = json.decodeFromString<BtsManifest>(decoded)
             val url = parsed.urls.firstOrNull()?.takeIf { it.isNotBlank() } ?: return@runCatching null
-            url to parsed.mimeType?.takeIf { it.isNotBlank() }
+            DecodedBtsManifest(
+                url = url,
+                mimeType = parsed.mimeType?.takeIf { it.isNotBlank() },
+                codecs = parsed.codecs?.takeIf { it.isNotBlank() },
+            )
         }.getOrNull()
     }
 
@@ -457,5 +475,5 @@ object TidalService {
      * the unit self-check can exercise it without a live server.
      */
     internal fun decodeManifestUrl(manifest: String?, mimeType: String?): String? =
-        decodeManifestInfo(manifest, mimeType)?.first
+        decodeManifestInfo(manifest, mimeType)?.url
 }

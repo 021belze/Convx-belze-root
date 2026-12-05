@@ -199,6 +199,49 @@ class EqualizerDspTest {
         assertTrue(firstSample.isFinite() && abs(firstSample) > 0f)
     }
 
+    @Test
+    fun concurrentBiquadUpdatesYieldFiniteOutputsAndPreampOnlyProfileIsNotBypassed() {
+        val filter = BiquadFilter(48_000, 1_000.0, 6.0, 1.41, FilterType.PK)
+        val errors = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val writer = Thread {
+            runCatching {
+                for (i in 0 until 2_000) {
+                    val freq = 200.0 + (i % 20) * 400.0
+                    val gain = ((i % 13) - 6).toDouble()
+                    filter.updateParameters(48_000, freq, gain, 1.41, FilterType.PK)
+                }
+            }.onFailure { errors.compareAndSet(null, it) }
+        }
+        writer.start()
+        for (i in 0 until 20_000) {
+            val l = filter.processLeft(sin(2.0 * PI * 1_000.0 * i / 48_000.0) * 0.25)
+            val r = filter.processRight(sin(2.0 * PI * 2_000.0 * i / 48_000.0) * 0.25)
+            assertTrue("Non-finite left sample at $i", l.isFinite())
+            assertTrue("Non-finite right sample at $i", r.isFinite())
+        }
+        writer.join(5_000)
+        assertEquals(null, errors.get())
+
+        // Preamp-only profile (0 filter bands, -6 dB preamp) must still attenuate (~0.5x) instead of bypassing.
+        val processor = CustomEqualizerAudioProcessor()
+        processor.applyProfile(ParametricEQ(preamp = -6.0, bands = emptyList()))
+        processor.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
+        val input = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).apply {
+            repeat(8) {
+                putShort(16_000)
+                putShort(-16_000)
+            }
+            flip()
+        }
+        processor.queueInput(input)
+        val out = processor.getOutput().order(ByteOrder.nativeOrder())
+        assertEquals(8 * 4, out.remaining())
+        val firstLeft = abs(out.short.toInt())
+        val firstRight = abs(out.short.toInt())
+        assertTrue("Expected attenuated left (~8000), got $firstLeft", firstLeft in 7_500..8_500)
+        assertTrue("Expected attenuated right (~8000), got $firstRight", firstRight in 7_500..8_500)
+    }
+
     private fun makeStereoPcmBuffer(sampleCount: Int): ByteBuffer =
         ByteBuffer.allocateDirect(sampleCount * 2).order(ByteOrder.nativeOrder()).apply {
             for (i in 0 until sampleCount) {

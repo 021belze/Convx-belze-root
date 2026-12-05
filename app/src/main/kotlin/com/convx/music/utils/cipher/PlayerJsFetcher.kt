@@ -104,6 +104,8 @@ object PlayerJsFetcher {
             writeToCache(hash, playerJs)
 
             Pair(playerJs, hash)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "getPlayerJs exception: ${e.message}")
             null
@@ -176,7 +178,7 @@ object PlayerJsFetcher {
 
                 override fun onResponse(call: Call, response: Response) {
                     if (cont.isActive) {
-                        cont.resume(response)
+                        cont.resume(response) { _, res, _ -> runCatching { res.close() } }
                     } else {
                         response.close()
                     }

@@ -59,7 +59,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
@@ -95,7 +94,6 @@ import android.widget.Toast
 import com.convx.music.utils.ExternalTagEditor
 import com.convx.music.utils.listItemShape
 import com.convx.music.ui.utils.ShowMediaInfo
-import com.convx.music.viewmodels.CachePlaylistViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,6 +107,7 @@ fun SongMenu(
     playlistBrowseId: String? = null,
     onDismiss: () -> Unit,
     isFromCache: Boolean = false,
+    onRemoveFromCache: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val ringtoneViewModel = com.convx.music.LocalRingtoneViewModel.current
@@ -125,8 +124,6 @@ fun SongMenu(
     val listenTogetherManager = LocalListenTogetherManager.current
     val scope = rememberCoroutineScope()
     var refetchIconDegree by remember { mutableFloatStateOf(0f) }
-
-    val cacheViewModel = hiltViewModel<CachePlaylistViewModel>()
 
     val rotationAnimation by animateFloatAsState(
         targetValue = refetchIconDegree,
@@ -648,10 +645,11 @@ fun SongMenu(
                                 },
                                 onClick = {
                                     onDismiss()
-                                    cacheViewModel.removeSongFromCache(
-                                        songId = song.id,
-                                        activeMediaId = playerConnection.mediaMetadata.value?.id,
-                                    )
+                                    if (onRemoveFromCache != null) {
+                                        onRemoveFromCache(song.id)
+                                    } else {
+                                        playerConnection.service.removeSongFromCacheSafely(song.id)
+                                    }
                                 }
                             )
                         )

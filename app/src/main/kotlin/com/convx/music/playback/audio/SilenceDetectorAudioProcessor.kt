@@ -44,6 +44,9 @@ class SilenceDetectorAudioProcessor(
     @Volatile
     private var notifiedThisSilence: Boolean = false
 
+    @Volatile
+    private var resetRequested: Boolean = false
+
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supported = (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
             inputAudioFormat.encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN) &&
@@ -71,6 +74,7 @@ class SilenceDetectorAudioProcessor(
             activeFormat
         }
         promoteFormat(target)
+        resetRequested = false
         clearSilenceState()
     }
 
@@ -81,6 +85,7 @@ class SilenceDetectorAudioProcessor(
         sampleRate = 0
         channelCount = 0
         isBigEndian = false
+        resetRequested = false
         clearSilenceState()
     }
 
@@ -99,6 +104,10 @@ class SilenceDetectorAudioProcessor(
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
+        if (resetRequested) {
+            resetRequested = false
+            clearSilenceState()
+        }
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
@@ -156,7 +165,7 @@ class SilenceDetectorAudioProcessor(
     }
 
     fun resetTracking() {
-        clearSilenceState()
+        resetRequested = true
     }
 
     fun isCurrentlySilent(): Boolean = inSilence

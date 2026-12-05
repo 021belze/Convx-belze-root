@@ -40,6 +40,8 @@ class DynamicLruCacheEvictor(
         persistentProtectedMediaIds = mediaIds.toSet()
     }
 
+    fun isKeyProtected(key: String): Boolean = isProtectedKey(key, persistentProtectedMediaIds)
+
     override fun requiresCacheSpanTouches(): Boolean = true
 
     override fun onCacheInitialized() {

@@ -74,8 +74,6 @@ class DelayAudioProcessor(
         promoteFormat(target)
         delayBuffer = ShortArray(0)
         writeIndex = 0
-        frozen = false
-        wetMix = 0f
     }
 
     override fun onReset() {

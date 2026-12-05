@@ -162,8 +162,11 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.Player
 import androidx.media3.common.Player.STATE_ENDED
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
@@ -573,9 +576,20 @@ fun BottomSheetPlayer(
                 }
             }
         }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                value = format
+            }
+        }
         target.addListener(listener)
+        target.addAnalyticsListener(analyticsListener)
         awaitDispose {
             target.removeListener(listener)
+            target.removeAnalyticsListener(analyticsListener)
         }
     }
 

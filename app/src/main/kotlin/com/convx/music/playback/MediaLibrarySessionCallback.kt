@@ -40,6 +40,7 @@ import com.convx.music.constants.HideVideoSongsKey
 import com.convx.music.constants.DataSaverEnabledKey
 import com.convx.music.constants.LocalOnlyModeKey
 import com.convx.music.constants.MediaSessionConstants
+import com.convx.music.constants.PersistentQueueKey
 import com.convx.music.constants.SongSortType
 import com.convx.music.db.MusicDatabase
 import com.convx.music.db.entities.PlaylistEntity
@@ -125,7 +126,14 @@ constructor(
         controller: MediaSession.ControllerInfo
     ): ListenableFuture<MediaItemsWithStartPosition> =
         scope.future(Dispatchers.IO) {
-            onPlaybackResumptionRequest?.invoke()?.let { return@future it }
+            val handler = onPlaybackResumptionRequest
+            if (handler != null) {
+                return@future handler.invoke()
+                    ?: throw UnsupportedOperationException("No persisted queue to resume")
+            }
+            if (!context.dataStore.get(PersistentQueueKey, true)) {
+                throw UnsupportedOperationException("Persistent queue disabled")
+            }
             val queueFile = context.filesDir.resolve(MusicService.PERSISTENT_QUEUE_FILE)
             val persistQueue = if (queueFile.exists()) {
                 runCatching {

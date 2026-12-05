@@ -414,6 +414,15 @@ fun CachePlaylistScreen(
                                                 navController = navController,
                                                 onDismiss = menuState::dismiss,
                                                 isFromCache = true,
+                                                onRemoveFromCache = { songId ->
+                                                    val protectedIds = runCatching {
+                                                        playerConnection.service.liveProtectedMediaIdsSnapshot()
+                                                    }.getOrElse { setOfNotNull(mediaMetadata?.id) }
+                                                    viewModel.removeSongFromCache(
+                                                        songId = songId,
+                                                        protectedMediaIds = protectedIds,
+                                                    )
+                                                },
                                             )
                                         }
                                     }) {

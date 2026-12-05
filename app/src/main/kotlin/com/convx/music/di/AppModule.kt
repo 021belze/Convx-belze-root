@@ -81,8 +81,9 @@ object AppModule {
     @Singleton
     @Provides
     fun providePlayerCacheEvictor(): com.convx.music.playback.DynamicLruCacheEvictor {
-        // Default 1 GiB until MusicService asynchronously applies persisted MaxSongCacheSizeKey.
-        return com.convx.music.playback.DynamicLruCacheEvictor(1024L * 1024L * 1024L)
+        // Start unlimited (-1L) so cold-start SimpleCache initialization never trims >1 GiB user caches
+        // before MusicService asynchronously applies the persisted MaxSongCacheSizeKey preference.
+        return com.convx.music.playback.DynamicLruCacheEvictor(-1L)
     }
 
     @Singleton
