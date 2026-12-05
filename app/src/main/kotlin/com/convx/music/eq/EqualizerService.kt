@@ -33,15 +33,17 @@ class EqualizerService @Inject constructor() {
      */
     @OptIn(UnstableApi::class)
     fun addAudioProcessor(processor: CustomEqualizerAudioProcessor) {
-        audioProcessors.add(processor)
-        Timber.tag(TAG).d("Audio processor added. Total: ${audioProcessors.size}")
+        val (count, disable, profile) = synchronized(audioProcessors) {
+            audioProcessors.add(processor)
+            Triple(audioProcessors.size, shouldDisable, pendingProfile)
+        }
+        Timber.tag(TAG).d("Audio processor added. Total: $count")
 
         // Apply pending profile if one was set before processor was available
-        if (shouldDisable) {
+        if (disable) {
             processor.disable()
             // Don't clear shouldDisable here, as we might add more processors
-        } else if (pendingProfile != null) {
-            val profile = pendingProfile!!
+        } else if (profile != null) {
             applyProfileToProcessor(processor, profile)
             // Don't clear pendingProfile here
         }
@@ -51,7 +53,9 @@ class EqualizerService @Inject constructor() {
      * Remove an audio processor instance
      */
     fun removeAudioProcessor(processor: CustomEqualizerAudioProcessor) {
-        audioProcessors.remove(processor)
+        synchronized(audioProcessors) {
+            audioProcessors.remove(processor)
+        }
     }
 
     /**
@@ -60,21 +64,21 @@ class EqualizerService @Inject constructor() {
      */
     @OptIn(UnstableApi::class)
     fun applyProfile(profile: SavedEQProfile): Result<Unit> {
-        if (audioProcessors.isEmpty()) {
+        val snapshot = synchronized(audioProcessors) {
+            pendingProfile = profile // Keep it for future processors
+            shouldDisable = false
+            audioProcessors.toList()
+        }
+        if (snapshot.isEmpty()) {
             Timber.tag(TAG)
                 .w("No audio processors set yet. Storing profile as pending: ${profile.name}")
-            pendingProfile = profile
-            shouldDisable = false
             return Result.success(Unit)
         }
-
-        pendingProfile = profile // Keep it for future processors
-        shouldDisable = false
         
         var success = true
         var lastError: Exception? = null
 
-        audioProcessors.forEach { processor ->
+        snapshot.forEach { processor ->
             try {
                 applyProfileToProcessor(processor, profile)
             } catch (e: Exception) {
@@ -100,17 +104,17 @@ class EqualizerService @Inject constructor() {
      */
     @OptIn(UnstableApi::class)
     fun disable() {
-        if (audioProcessors.isEmpty()) {
-            Timber.tag(TAG).w("No audio processors set yet. Storing disable as pending")
-            shouldDisable = true
+        val snapshot = synchronized(audioProcessors) {
+            shouldDisable = true // Keep state
             pendingProfile = null
+            audioProcessors.toList()
+        }
+        if (snapshot.isEmpty()) {
+            Timber.tag(TAG).w("No audio processors set yet. Storing disable as pending")
             return
         }
 
-        shouldDisable = true // Keep state
-        pendingProfile = null
-
-        audioProcessors.forEach { processor ->
+        snapshot.forEach { processor ->
             try {
                 processor.disable()
             } catch (e: Exception) {
@@ -123,16 +127,16 @@ class EqualizerService @Inject constructor() {
     /**
      * Check if audio processor is set
      */
-    fun isInitialized(): Boolean {
-        return audioProcessors.isNotEmpty()
+    fun isInitialized(): Boolean = synchronized(audioProcessors) {
+        audioProcessors.isNotEmpty()
     }
 
     /**
      * Check if equalizer is enabled
      */
     @OptIn(UnstableApi::class)
-    fun isEnabled(): Boolean {
-        return audioProcessors.any { it.isEnabled() }
+    fun isEnabled(): Boolean = synchronized(audioProcessors) {
+        audioProcessors.any { it.isEnabled() } || (!shouldDisable && pendingProfile != null)
     }
 
     /**
@@ -151,7 +155,9 @@ class EqualizerService @Inject constructor() {
      */
     fun release() {
         // AudioProcessor is managed by ExoPlayer, we just clear our reference
-        audioProcessors.clear()
+        synchronized(audioProcessors) {
+            audioProcessors.clear()
+        }
         Timber.tag(TAG).d("Audio processor references cleared")
     }
 }

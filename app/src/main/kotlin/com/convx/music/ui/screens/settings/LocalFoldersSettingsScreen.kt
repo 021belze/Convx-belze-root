@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
@@ -31,14 +33,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import com.convx.music.ui.component.GlassSwitchCompat as Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
+import com.convx.music.ui.component.IconButton
+import com.convx.music.ui.utils.appTopBarWindowInsets
+import com.convx.music.ui.utils.backToMain
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,6 +84,7 @@ import kotlinx.coroutines.launch
  * currently hold music. A folder can also be excluded by hand with the picker, which
  * is the only way to pre-empt one that has no music in it yet.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LocalFoldersSettingsScreen(
     navController: NavController,
@@ -120,11 +129,13 @@ fun LocalFoldersSettingsScreen(
 
     val setExcluded: (String, Boolean) -> Unit = { path, exclude ->
         coroutineScope.launch {
-            // Write and await before rescanning — the scan reads this same key straight
-            // off disk, and racing it against a fire-and-forget write meant the rescan
-            // could still see the pre-toggle set and never drop the folder's songs.
-            val next = if (exclude) excluded + path else excluded - path
-            context.dataStore.edit { it[LocalExcludedFoldersKey] = encodeExcludedFolders(next) }
+            // Compute the updated set atomically inside DataStore's edit block so
+            // rapid toggles never overwrite each other before rescanning.
+            context.dataStore.edit { prefs ->
+                val current = decodeExcludedFolders(prefs[LocalExcludedFoldersKey].orEmpty())
+                val next = if (exclude) current + path else current - path
+                prefs[LocalExcludedFoldersKey] = encodeExcludedFolders(next)
+            }
             viewModel.scanDevice(context)
         }
     }
@@ -135,8 +146,31 @@ fun LocalFoldersSettingsScreen(
         uri?.let { treeUriToScannerPath(it) }?.let { setExcluded(it, true) }
     }
 
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                windowInsets = appTopBarWindowInsets(),
+                title = { Text(stringResource(R.string.excluded_folders)) },
+                navigationIcon = {
+                    IconButton(
+                        onClick = navController::navigateUp,
+                        onLongClick = navController::backToMain,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.arrow_back),
+                            contentDescription = null,
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { innerPadding ->
     Column(
         Modifier
+            .fillMaxSize()
+            .padding(top = innerPadding.calculateTopPadding())
             .windowInsetsPadding(
                 LocalPlayerAwareWindowInsets.current.only(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
@@ -145,11 +179,6 @@ fun LocalFoldersSettingsScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp)
     ) {
-        Spacer(
-            Modifier.windowInsetsPadding(
-                LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Top)
-            )
-        )
 
         Text(
             text = stringResource(R.string.excluded_folders_desc),
@@ -277,6 +306,7 @@ fun LocalFoldersSettingsScreen(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
     }
 }
 

@@ -5,7 +5,10 @@
 package com.convx.music.ui.component.backdrop.backdrops
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -33,6 +36,13 @@ private const val BackdropEntryFreezeWindowNs = 300_000_000L
  */
 class BackdropFreeze {
     private val scrollClockNs = longArrayOf(0L)
+
+    var isScrolling: Boolean by mutableStateOf(false)
+        private set
+
+    internal fun clearScrollingState() {
+        if (isScrolling) isScrolling = false
+    }
 
     /**
      * A screen is always mid-animation the first time it composes: the NavHost slides
@@ -62,6 +72,7 @@ class BackdropFreeze {
     val connection: NestedScrollConnection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             scrollClockNs[0] = System.nanoTime()
+            if (!isScrolling) isScrolling = true
             return Offset.Zero
         }
 
@@ -70,6 +81,7 @@ class BackdropFreeze {
             // screen's chrome redraws and records the fresh capture — no explicit
             // invalidation needed.
             scrollClockNs[0] = 0L
+            if (isScrolling) isScrolling = false
             return Velocity.Zero
         }
     }

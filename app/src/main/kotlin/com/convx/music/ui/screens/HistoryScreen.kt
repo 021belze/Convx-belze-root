@@ -67,6 +67,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.navigation.NavController
 import com.music.innertube.utils.parseCookieString
+import com.convx.music.extensions.hasAuthCookie
 import com.convx.music.ui.utils.bounceClick
 import com.convx.music.ui.utils.combinedBounceClick
 import com.convx.music.LocalDatabase
@@ -88,7 +89,7 @@ import com.convx.music.ui.component.CollapsedTitleBar
 import com.convx.music.ui.component.LargeScreenTitle
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.NavigationTitle
-import com.convx.music.ui.component.rememberTitleCollapseProgress
+import com.convx.music.ui.component.rememberTitleCollapseProgressState
 import com.convx.music.ui.component.SongListItem
 import com.convx.music.ui.component.YouTubeListItem
 import com.convx.music.ui.component.GlassCircleButton
@@ -159,9 +160,9 @@ fun HistoryScreen(
         mutableStateOf(TextFieldValue())
     }
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(isSearching) {
-        if (isSearching) {
-            focusRequester.requestFocus()
+    LaunchedEffect(isSearching, inSelectMode) {
+        if (isSearching && !inSelectMode) {
+            runCatching { focusRequester.requestFocus() }
         }
     }
     if (isSearching) {
@@ -186,7 +187,7 @@ fun HistoryScreen(
 
     val innerTubeCookie by rememberPreference(InnerTubeCookieKey, "")
     val isLoggedIn = remember(innerTubeCookie) {
-        "SAPISID" in parseCookieString(innerTubeCookie)
+        innerTubeCookie.hasAuthCookie()
     }
 
     @SuppressLint("LocalContextGetResourceValueCall")
@@ -210,7 +211,7 @@ fun HistoryScreen(
 
     val lazyListState = rememberLazyListState()
 
-    val heroUrl = remember(filteredRemoteContent, filteredEvents) {
+    val heroUrl = remember(historySource, filteredRemoteContent, filteredEvents) {
         if (historySource == HistorySource.REMOTE) {
             filteredRemoteContent?.firstOrNull()?.songs?.firstOrNull()?.thumbnail
         } else {
@@ -296,8 +297,8 @@ fun HistoryScreen(
                             )
                         }
                     } else {
-                        sections?.forEach { section ->
-                            item(key = "section_${section.title}") {
+                        sections?.forEachIndexed { sectionIndex, section ->
+                            item(key = "section_${sectionIndex}_${section.title}") {
                                 NavigationTitle(
                                     title = section.title,
                                     color = onTint
@@ -309,7 +310,7 @@ fun HistoryScreen(
                                 val seen = HashMap<String, Int>()
                                 section.songs.forEach { song ->
                                     val occurrence = seen.merge(song.id, 1, Int::plus)!! - 1
-                                    add("${section.title}_${song.id}_$occurrence")
+                                    add("${sectionIndex}_${section.title}_${song.id}_$occurrence")
                                 }
                             }
                             itemsIndexed(
@@ -384,8 +385,8 @@ fun HistoryScreen(
                             )
                         }
                     } else {
-                        filteredEvents.forEach { (dateAgo, dateEvents) ->
-                            item(key = "header_${dateAgo.hashCode()}") {
+                        filteredEvents.entries.forEachIndexed { sectionIndex, (dateAgo, dateEvents) ->
+                            item(key = "header_${sectionIndex}_${dateAgo.hashCode()}") {
                                 NavigationTitle(
                                     title = dateAgoToString(dateAgo),
                                     color = onTint
@@ -515,7 +516,7 @@ fun HistoryScreen(
             if (!inSelectMode && !isSearching) {
                 CollapsedTitleBar(
                     title = stringResource(R.string.history),
-                    progress = rememberTitleCollapseProgress(lazyListState),
+                    progressState = rememberTitleCollapseProgressState(lazyListState),
                     color = onTint,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )

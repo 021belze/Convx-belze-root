@@ -57,7 +57,9 @@ fun YouTubeArtistMenu(
     val context = LocalContext.current
     val database = LocalDatabase.current
     val playerConnection = LocalPlayerConnection.current ?: return
-    val libraryArtist by database.artist(artist.id).collectAsState(initial = null)
+    val libraryArtist by androidx.compose.runtime.remember(database, artist.id) {
+        database.artist(artist.id)
+    }.collectAsState(initial = null)
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
     val isPinned by database.speedDialDao.isPinned(artist.id).collectAsState(initial = false)
@@ -118,10 +120,13 @@ fun YouTubeArtistMenu(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             },
-                            text = if (isPinned) "Unpin" else "Pin",
+                            text = stringResource(
+                                if (isPinned) R.string.unpin_from_speed_dial else R.string.pin_to_speed_dial
+                            ),
                             onClick = {
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    if (isPinned) {
+                                val pinnedNow = isPinned
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                                    if (pinnedNow) {
                                         database.speedDialDao.delete(artist.id)
                                     } else {
                                         database.speedDialDao.insert(SpeedDialItem.fromYTItem(artist))

@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -163,48 +164,36 @@ private fun BoxScope.SpotlightReflection(
     thumbnailUrl: String?,
     artworkSize: Dp,
 ) {
-    val saturate = remember {
-        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(ReflectionSaturation) })
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val projectedBlur = ReflectionBlurRadius.value * (screenWidthDp / artworkSize.value.coerceAtLeast(1f))
+    val reflectionMatrix = remember {
+        android.graphics.ColorMatrix().apply {
+            setSaturation(ReflectionSaturation)
+            postConcat(
+                android.graphics.ColorMatrix().apply {
+                    setScale(1f - ReflectionDarken, 1f - ReflectionDarken, 1f - ReflectionDarken, 1f)
+                },
+            )
+        }
     }
-    Box(
+    BlurredBackdropImage(
+        model = thumbnailUrl,
+        screenBlurRadiusDp = projectedBlur,
+        contentScale = ContentScale.FillBounds,
+        finish = {
+            bakeRamp(
+                it,
+                1f,
+                flip = true,
+                matrix = reflectionMatrix,
+                rampStops = floatArrayOf(0f, 1f / 3f, 1f / 3f + 0.3f / 3f, 1f / 3f + 0.75f / 3f, 2f / 3f, 1f),
+                rampAlphas = floatArrayOf(0f, 0f, 0.3f, 0.8f, 1f, 1f),
+            )
+        },
+        finishKey = "spot-refl",
         modifier = Modifier
             .align(Alignment.BottomStart)
             .fillMaxWidth()
-            .height(artworkSize)
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                // Ramp expressed in artwork heights so it tracks the card at any size:
-                // nothing until two thirds down the artwork, fully opaque by its edge.
-                val artworkPx = artworkSize.toPx()
-                val rampEnd = size.height - artworkPx / 3f
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.3f to Color.White.copy(alpha = 0.3f),
-                        0.75f to Color.White.copy(alpha = 0.8f),
-                        1f to Color.White,
-                        startY = (rampEnd - artworkPx / 3f).coerceAtLeast(0f),
-                        endY = rampEnd,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            },
-    ) {
-        AsyncImage(
-            model = thumbnailUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            colorFilter = saturate,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { scaleY = -1f }
-                .blur(ReflectionBlurRadius),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = ReflectionDarken)),
-        )
-    }
+            .height(artworkSize),
+    )
 }

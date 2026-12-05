@@ -73,6 +73,9 @@ class WidgetConfigActivity : ComponentActivity() {
             return
         }
 
+        val providerClass = AppWidgetManager.getInstance(this).getAppWidgetInfo(widgetId)?.provider?.className
+        val isLyricsWidget = providerClass == LyricsWidgetReceiver::class.java.name
+
         setContent {
             vivimusicTheme {
                 Surface(
@@ -81,6 +84,7 @@ class WidgetConfigActivity : ComponentActivity() {
                 ) {
                     WidgetConfigScreen(
                         initial = WidgetConfig.load(this, widgetId),
+                        isLyricsWidget = isLyricsWidget,
                         onConfirm = ::confirm,
                     )
                 }
@@ -104,6 +108,7 @@ class WidgetConfigActivity : ComponentActivity() {
 @Composable
 private fun WidgetConfigScreen(
     initial: WidgetConfig,
+    isLyricsWidget: Boolean,
     onConfirm: (WidgetConfig) -> Unit,
 ) {
     val context = LocalContext.current
@@ -165,20 +170,17 @@ private fun WidgetConfigScreen(
 
         PreferenceGroupTitle(title = stringResource(R.string.widget_cfg_content))
 
-        SwitchPreference(
-            title = { Text(stringResource(R.string.widget_cfg_show_artwork)) },
-            checked = config.showArtwork,
-            onCheckedChange = { config = config.copy(showArtwork = it) },
-        )
+        if (!isLyricsWidget) {
+            SwitchPreference(
+                title = { Text(stringResource(R.string.widget_cfg_show_artwork)) },
+                checked = config.showArtwork,
+                onCheckedChange = { config = config.copy(showArtwork = it) },
+            )
+        }
         SwitchPreference(
             title = { Text(stringResource(R.string.widget_cfg_show_prev_next)) },
             checked = config.showPrevNext,
             onCheckedChange = { config = config.copy(showPrevNext = it) },
-        )
-        SwitchPreference(
-            title = { Text(stringResource(R.string.widget_cfg_show_like)) },
-            checked = config.showLike,
-            onCheckedChange = { config = config.copy(showLike = it) },
         )
 
         Button(

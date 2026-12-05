@@ -85,6 +85,7 @@ constructor(
                                     suggestions =
                                         result
                                             ?.queries
+                                            ?.distinct()
                                             ?.filter { suggestionQuery ->
                                                 history.none { it.query == suggestionQuery }
                                             }.orEmpty(),
@@ -116,6 +117,10 @@ constructor(
 
                 is YouTubeUrlParser.ParsedUrl.Artist -> {
                     YouTube.artist(parsedUrl.id).getOrNull()?.artist
+                }
+
+                is YouTubeUrlParser.ParsedUrl.Album -> {
+                    YouTube.album(parsedUrl.id).getOrNull()?.album
                 }
             }
             Timber.d("Fetch successful: ${item?.id} (${item?.javaClass?.simpleName})")

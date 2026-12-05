@@ -216,15 +216,16 @@ fun BoxScope.HomeImageBackground(
     )
     if (withGradient) {
         val primary = MaterialTheme.colorScheme.primary
+        val bottomBrush = remember(primary) {
+            Brush.verticalGradient(
+                0.55f to Color.Transparent,
+                1f to primary.copy(alpha = 0.55f),
+            )
+        }
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.55f to Color.Transparent,
-                        1f to primary.copy(alpha = 0.55f),
-                    ),
-                ),
+                .background(bottomBrush),
         )
     }
 }

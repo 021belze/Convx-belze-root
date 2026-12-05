@@ -32,6 +32,14 @@ fun decodeGradientStops(encoded: String): List<Color> {
     return if (colors.size >= 2) colors else DefaultGradientStops
 }
 
+fun computeGradientAverageLuminance(colors: List<Color>): Float {
+    if (colors.isEmpty()) return 0f
+    return colors.map { 0.2126f * it.red + 0.7152f * it.green + 0.0722f * it.blue }.average().toFloat()
+}
+
+fun isGradientLight(colors: List<Color>, threshold: Float = 0.45f): Boolean =
+    computeGradientAverageLuminance(colors) > threshold
+
 /**
  * Paints a multi-stop linear gradient tilted by [angleDeg] (0 = left-to-right,
  * 90 = top-to-bottom). Drawn in [drawBehind] because the start/end offsets can

@@ -36,8 +36,7 @@ fun rememberScreenCornerRadius(): Dp {
     val density = androidx.compose.ui.platform.LocalDensity.current
 
     // Keyed on the view: a configuration change that could alter any of this (rotation,
-    // entering split screen) recreates it, and nothing else can change these values
-    // underneath us mid-composition.
+    // entering split screen) recreates it, and nothing else can change the device's bezel.
     return remember(view, context) {
         val activity = context.findActivity()
         val metrics = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activity != null) {

@@ -56,6 +56,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import com.convx.music.R
 import com.convx.music.constants.SearchSource
 import com.convx.music.ui.component.backdrop.catalog.utils.InteractiveHighlight
+import com.convx.music.ui.component.backdrop.isRenderEffectSupported
 import com.convx.music.ui.player.FloatingMiniPlayer
 import com.convx.music.ui.screens.Screens
 import com.convx.music.ui.screens.search.DynamicSearchPlaceholder
@@ -77,6 +80,7 @@ import com.convx.music.ui.component.floatingtabbar.FloatingTabBar
 import com.convx.music.ui.component.floatingtabbar.LocalTabBarBackdropFrozen
 import com.convx.music.ui.component.floatingtabbar.FloatingTabBarDefaults
 import com.convx.music.ui.component.floatingtabbar.FloatingTabBarScrollConnection
+import com.convx.music.ui.component.floatingtabbar.clipWhilePressed
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
 import com.convx.music.ui.utils.bounceClick
 import kotlinx.coroutines.delay
@@ -227,31 +231,38 @@ private fun AppFloatingNavBarChrome(
 
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
+    val useMiniPlayerGlass = glassConfig.isEnabledFor(GlassComponent.MINI_PLAYER) && isGlassAllowed()
     val appleMusicUi = LocalAppleMusicUi.current
 
     val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
     val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
-    val backgroundColor = when {
-        useGlass -> Color.Transparent
+    val solidPillBackgroundColor = when {
         pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt)
+        appBackgroundColorInt != 0 -> {
+            val bg = Color(appBackgroundColorInt)
+            lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+        }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    // Both derive from the glass content colour, which adapts to what the pill
-    // composites to. Unselected used to be hardcoded white, which vanished on a
-    // light-tinted bar; dimming the adaptive colour keeps the selected/unselected
-    // distinction at any tint instead of only on dark ones.
-    //
-    // The app-wide AppTextColorKey override (Theme screen) wins whenever the
-    // user set one, glass on or off — glassConfig.textColor is only the
-    // fallback for "no explicit override chosen".
-    // Animated: this used to snap instantly whenever the source changed --
-    // switching tabs into a screen with a different hero tint, or the app-wide
-    // override being toggled -- which on a bar that is otherwise all springs and
-    // glass reads as a glitch rather than a colour change. Motion.appear() rather
-    // than the puck's own morph/select curves: a colour isn't travelling anywhere,
-    // it's arriving, which is what appear() is for.
-    val rawTabTextColor = if (appTextColorInt != 0) Color(appTextColorInt) else glassConfig.textColor
+    val backgroundColor = if (useGlass) Color.Transparent else solidPillBackgroundColor
+    val solidPillTextColor = when {
+        appTextColorInt != 0 -> Color(appTextColorInt)
+        pureBlack -> Color.White
+        appBackgroundColorInt != 0 -> {
+            if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+        }
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val resolvedBarTextColor = if (appTextColorInt == 0 && useGlass) glassConfig.textColor else solidPillTextColor
+    val miniPlayerContentColor = if (appTextColorInt == 0 && useMiniPlayerGlass) glassConfig.textColor else solidPillTextColor
+    val rawTabTextColor = resolvedTabTextColor(
+        appTextColorInt = appTextColorInt,
+        useGlass = useGlass,
+        glassTextColor = glassConfig.textColor,
+        pureBlack = pureBlack,
+        appBackgroundColorInt = appBackgroundColorInt,
+        fallback = MaterialTheme.colorScheme.onSurface,
+    )
     val tabTextColor by animateColorAsState(
         targetValue = rawTabTextColor,
         animationSpec = Motion.appear(),
@@ -260,84 +271,55 @@ private fun AppFloatingNavBarChrome(
     val selectedContentColor = tabTextColor
     val unselectedContentColor = tabTextColor.copy(alpha = 0.6f)
 
+    val tabBarFrozen = LocalTabBarBackdropFrozen.current
+    val appBackdropFrozen = LocalAppBackdropFrozen.current
+    val combinedFrozen = remember(tabBarFrozen, appBackdropFrozen) {
+        { tabBarFrozen() || appBackdropFrozen() || com.convx.music.ui.player.PlayerMorph.glassFrozen }
+    }
     val tabBarContentModifier = if (useGlass) {
         Modifier.liquidGlass(
             config = glassConfig,
             shape = NavBarShape,
             highlightAlpha = 0.3f,
-            // The bar's own surface is the largest of its glass layers, and its
-            // bounds animate across the whole inline/expanded/search transition —
-            // freezing its capture for those frames is most of the win.
-            frozen = LocalTabBarBackdropFrozen.current,
+            frozen = combinedFrozen,
         )
     } else {
         Modifier
+    }
+    val miniPlayerContentModifier = if (useMiniPlayerGlass) {
+        Modifier.liquidGlass(
+            config = glassConfig,
+            shape = NavBarShape,
+            highlightAlpha = 0.3f,
+            frozen = combinedFrozen,
+        )
+    } else {
+        Modifier
+            .clip(NavBarShape)
+            .background(solidPillBackgroundColor)
     }
 
     val searchScreen = navigationItems.firstOrNull { it == Screens.Search }
     val tabScreens = remember(navigationItems) { navigationItems.filter { it != Screens.Search } }
 
-    // Puck/indicator: sticky, so a non-tab destination (a drilled-in detail,
-    // settings sub-page) holds the last tab instead of snapping the puck to Home.
-    // Matched against tabScreens (not navigationItems) — Search is one of the
-    // navigationItems too, so matching against the full list would let
-    // search_input match itself instead of falling back to the last real tab,
-    // leaving the search-expanded row's shrunk icon with nothing to show.
     val selectedTabKey = rememberStickySelectedRoute(currentRoute, tabScreens)
 
-    val accessoryContentColor = when {
-        appTextColorInt != 0 -> Color(appTextColorInt)
-        useGlass -> glassConfig.textColor
-        pureBlack -> Color.White
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    val inlineAccessory: (@Composable SharedTransitionScope.(Modifier, AnimatedVisibilityScope) -> Unit)? =
+    val sharedAccessory: (@Composable (Modifier, Boolean) -> Unit)? =
         if (showPlayerAccessory) {
-            { accessoryModifier, animatedVisibilityScope ->
+            { accessoryModifier, isInline ->
                 FloatingMiniPlayer(
-                    isInline = true,
-                    contentColor = accessoryContentColor,
-                    onClick = onAccessoryClick,
-                    // Same lyrics/queue icons render in inline mode as expanded
-                    // (FloatingMiniPlayer doesn't gate them on isInline), but this
-                    // call site never passed the click handlers — tapping queue
-                    // while the bar was in its scrolled/collapsed state silently
-                    // fell back to a plain expand instead of opening the queue.
-                    onLyricsClick = onAccessoryLyricsClick,
-                    onQueueClick = onAccessoryQueueClick,
-                    sharedTransitionScope = this,
-                    tabBarVisibilityScope = animatedVisibilityScope,
-                    modifier = accessoryModifier.then(tabBarContentModifier),
-                )
-            }
-        } else {
-            null
-        }
-    val expandedAccessory: (@Composable SharedTransitionScope.(Modifier, AnimatedVisibilityScope) -> Unit)? =
-        if (showPlayerAccessory) {
-            { accessoryModifier, animatedVisibilityScope ->
-                FloatingMiniPlayer(
-                    isInline = false,
-                    contentColor = accessoryContentColor,
+                    isInline = isInline,
+                    contentColor = miniPlayerContentColor,
                     onClick = onAccessoryClick,
                     onLyricsClick = onAccessoryLyricsClick,
                     onQueueClick = onAccessoryQueueClick,
-                    sharedTransitionScope = this,
-                    tabBarVisibilityScope = animatedVisibilityScope,
-                    modifier = accessoryModifier.fillMaxWidth().then(tabBarContentModifier),
+                    modifier = accessoryModifier.then(miniPlayerContentModifier),
                 )
             }
         } else {
             null
         }
 
-    // Tab slots are a fixed width so the drag puck can map an offset to an index
-    // (see FloatingTabBarSizes.tabWidth), and at the design's 88dp the pill plus
-    // the search circle overruns anything narrower than ~410dp. The Row measures
-    // the pill first and hands the circle whatever width is left, so on a slim
-    // phone the bar read as oversized with a shrunken search icon beside it.
-    // Fitting the tabs to the width actually available fixes both at once, and
-    // the ceiling keeps wider phones pixel-identical to what they render today.
     BoxWithConstraints(modifier) {
         val tabWidth = if (tabScreens.isEmpty()) {
             FloatingTabBarDefaults.TabWidth
@@ -352,8 +334,7 @@ private fun AppFloatingNavBarChrome(
             scrollConnection = scrollConnection,
             modifier = Modifier.fillMaxWidth(),
             tabBarContentModifier = tabBarContentModifier,
-            inlineAccessory = inlineAccessory,
-            expandedAccessory = expandedAccessory,
+            sharedAccessory = sharedAccessory,
             colors = FloatingTabBarDefaults.colors(
                 backgroundColor = backgroundColor,
                 accessoryBackgroundColor = backgroundColor,
@@ -366,7 +347,11 @@ private fun AppFloatingNavBarChrome(
             ),
             // The selection puck's lens/accent-tint effects only make sense when the
             // bar itself is sampling the app backdrop through liquid glass.
-            backdrop = if (useGlass) LocalAppBackdrop.current else null,
+            backdrop = if (useGlass && !shouldUseTranslucentGlassFallback(glassConfig.style, isRenderEffectSupported())) {
+                LocalAppBackdrop.current
+            } else {
+                null
+            },
             // The puck tints its whole sampled icon row with this one colour, and a
             // second crisp copy of the icon (below, "the selected icon drawn a second
             // time") is redrawn on top in tabTextColor as the drag settles. The two
@@ -382,7 +367,7 @@ private fun AppFloatingNavBarChrome(
                 { contentModifier ->
                     SearchBarPlaceholder(
                         state = navSearch,
-                        contentColor = accessoryContentColor,
+                        contentColor = resolvedBarTextColor,
                         modifier = contentModifier,
                     )
                 }
@@ -453,10 +438,10 @@ private fun AppFloatingNavBarChrome(
                         )
                     },
                     onClick = {
-                        if (searchModeActive) {
-                            navSearch.onTapBar()
-                        } else {
-                            navSearch.onTapSearchIcon()
+                        when {
+                            !searchModeActive -> navSearch.onTapSearchIcon()
+                            scrollConnection.isInline -> scrollConnection.expand()
+                            else -> navSearch.onTapBar()
                         }
                     },
                 )
@@ -543,6 +528,22 @@ private fun SearchBarPlaceholder(
  * bottomBar pill — same markup, now driven by hoisted [NavSearchState].
  */
 @Composable
+private fun resolvedTabTextColor(
+    appTextColorInt: Int,
+    useGlass: Boolean,
+    glassTextColor: Color,
+    pureBlack: Boolean,
+    appBackgroundColorInt: Int,
+    fallback: Color,
+): Color = when {
+    appTextColorInt != 0 -> Color(appTextColorInt)
+    useGlass -> glassTextColor
+    pureBlack -> Color.White
+    appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+    else -> fallback
+}
+
+@Composable
 fun NavBarSearchInputBar(
     state: NavSearchState,
     pureBlack: Boolean,
@@ -550,13 +551,18 @@ fun NavBarSearchInputBar(
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
+    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
+    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
     // On glass, take the adaptive glass content colour rather than a flat white —
     // the search field is the one piece of chrome the user is actively reading.
-    val onTint = when {
-        useGlass -> glassConfig.textColor
-        pureBlack -> Color.White
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    val onTint = resolvedTabTextColor(
+        appTextColorInt = appTextColorInt,
+        useGlass = useGlass,
+        glassTextColor = glassConfig.textColor,
+        pureBlack = pureBlack,
+        appBackgroundColorInt = appBackgroundColorInt,
+        fallback = MaterialTheme.colorScheme.onSurface,
+    )
     val pillShape = ContinuousRoundedRectangle(percent = 50)
     val coroutineScope = rememberCoroutineScope()
     // Finger-tracking glow, same as the nav bar puck's InteractiveHighlight: a
@@ -565,7 +571,7 @@ fun NavBarSearchInputBar(
 
     // Keyboard's own back press just closes the keyboard (back to search-expanded)
     // rather than exiting search entirely — the visible back arrow does that.
-    BackHandler(onBack = state.onCloseKeyboard)
+    BackHandler(enabled = state.keyboardActive, onBack = state.onCloseKeyboard)
 
     // Let the mini player/icon finish sliding down and out (the AnimatedContent
     // transition in AppFloatingNavBar) before pulling the keyboard up — opening
@@ -586,7 +592,6 @@ fun NavBarSearchInputBar(
             .padding(horizontal = 16.dp)
             .padding(top = 6.dp, bottom = 2.dp)
             .height(NavBarSearchBarHeight)
-            .clip(pillShape)
             .then(
                 if (useGlass) {
                     Modifier.liquidGlass(
@@ -596,10 +601,13 @@ fun NavBarSearchInputBar(
                         frozen = { state.query.text.isNotEmpty() },
                     )
                 } else {
-                    Modifier.background(onTint.copy(alpha = 0.15f))
+                    Modifier
+                        .clip(pillShape)
+                        .background(onTint.copy(alpha = 0.15f))
                 }
             )
             .then(pillGlow.gestureModifier)
+            .clipWhilePressed(pillGlow, pillShape)
             .then(pillGlow.modifier)
             .padding(horizontal = 4.dp)
     ) {

@@ -2,12 +2,19 @@ package com.convx.music.utils.cipher
 
 import android.content.Context
 import android.net.Uri
+import com.convx.music.utils.sabr.EjsNTransformSolver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
 object CipherDeobfuscator {
     private const val TAG = "vivimusic_CipherDeobfusc"
+    private val webViewMutex = Mutex()
 
     lateinit var appContext: Context
         private set
@@ -17,15 +24,25 @@ object CipherDeobfuscator {
     }
 
     /**
-     * Build the cipher WebView before the first stream needs it, so the
+     * Build the EJS AST solver before the first stream needs it, so the
      * player-JS download + WebView spin-up never sits on the first-play path.
      * Best-effort: any failure just means the lazy path takes over later.
      */
     suspend fun prewarm() {
         try {
-            getOrCreateWebView(forceRefresh = false)
+            EjsNTransformSolver.prewarm()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Cipher WebView prewarm failed: ${e.message}")
+            Timber.tag(TAG).e(e, "Cipher solver prewarm failed: ${e.message}")
+        }
+    }
+
+    suspend fun invalidate(clearOta: Boolean = false) {
+        PlayerJsFetcher.invalidateCache()
+        EjsNTransformSolver.invalidate(clearOta = clearOta)
+        webViewMutex.withLock {
+            closeWebView()
         }
     }
 
@@ -33,18 +50,32 @@ object CipherDeobfuscator {
     private var currentPlayerHash: String? = null
 
     suspend fun deobfuscateStreamUrl(signatureCipher: String, videoId: String): String? {
-        return try {
-            deobfuscateInternal(signatureCipher, videoId, isRetry = false)
-        } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Cipher deobfuscation failed, retrying with fresh JS: ${e.message}")
-            // Invalidate cache and retry once with fresh player JS
+        val ejsResult = com.convx.music.utils.sabr.EjsNTransformSolver.deobfuscateStreamUrl(signatureCipher, videoId)
+        if (ejsResult != null) return ejsResult
+
+        Timber.tag(TAG).w("EJS AST deobfuscation returned null for $videoId; trying legacy CipherWebView fallback")
+        return webViewMutex.withLock {
             try {
-                PlayerJsFetcher.invalidateCache()
-                closeWebView()
-                deobfuscateInternal(signatureCipher, videoId, isRetry = true)
-            } catch (retryE: Exception) {
-                Timber.tag(TAG).e(retryE, "Cipher deobfuscation retry also failed: ${retryE.message}")
-                null
+                withTimeoutOrNull(8_000L) {
+                    deobfuscateInternal(signatureCipher, videoId, isRetry = false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "Cipher deobfuscation failed, retrying with fresh JS: ${e.message}")
+                // Invalidate cache and retry once with fresh player JS
+                try {
+                    withTimeoutOrNull(8_000L) {
+                        PlayerJsFetcher.invalidateCache()
+                        closeWebView()
+                        deobfuscateInternal(signatureCipher, videoId, isRetry = true)
+                    }
+                } catch (retryE: CancellationException) {
+                    throw retryE
+                } catch (retryE: Exception) {
+                    Timber.tag(TAG).e(retryE, "Cipher deobfuscation retry also failed: ${retryE.message}")
+                    null
+                }
             }
         }
     }
@@ -83,11 +114,17 @@ object CipherDeobfuscator {
      * Returns the URL with the transformed 'n' value, or the original URL if transform fails.
      */
     suspend fun transformNParamInUrl(url: String): String {
-        return try {
-            transformNInternal(url)
-        } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "N-transform failed, returning original URL: ${e.message}")
-            url
+        return webViewMutex.withLock {
+            try {
+                withTimeoutOrNull(8_000L) {
+                    transformNInternal(url)
+                } ?: url
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "N-transform failed, returning original URL: ${e.message}")
+                url
+            }
         }
     }
 
@@ -166,11 +203,14 @@ object CipherDeobfuscator {
     }
 
     private suspend fun closeWebView() {
-        withContext(Dispatchers.Main) {
-            cipherWebView?.close()
-        }
+        val existing = cipherWebView
         cipherWebView = null
         currentPlayerHash = null
+        if (existing != null) {
+            withContext(NonCancellable + Dispatchers.Main) {
+                existing.close()
+            }
+        }
     }
 
     private fun parseQueryParams(query: String): Map<String, String> {

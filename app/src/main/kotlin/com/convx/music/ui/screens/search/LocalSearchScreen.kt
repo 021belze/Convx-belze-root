@@ -135,7 +135,7 @@ fun LocalSearchScreen(
     // the app (online SearchScreen included) actually painted. Same token online
     // search uses, with pureBlack forcing flat black same as every other
     // hero-tinted screen already does (see rememberHeroTint's PureBlack override).
-    val tint = if (pureBlack) Color.Black else rememberAppBackgroundColor(AppleTokens.BgElevated)
+    val tint = if (pureBlack) Color.Black else rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
     val onTint = AppleTokens.onColor(tint)
 
     val glassConfig = LocalGlassEffectConfig.current
@@ -220,7 +220,7 @@ fun LocalSearchScreen(
             // O(n²) per frame — and re-derive the distinct list on each recomposition.
             itemsIndexed(
                 items = distinctItems,
-                key = { _, it -> it.id },
+                key = { _, it -> "${filter.name}_${it.id}" },
                 contentType = { _, _ -> CONTENT_TYPE_LIST },
             ) { itemIndex, item ->
                 when (item) {

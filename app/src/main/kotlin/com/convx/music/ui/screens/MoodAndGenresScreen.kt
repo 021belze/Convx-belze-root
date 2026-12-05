@@ -177,7 +177,13 @@ fun MoodAndGenresScreen(
                                             title = item.title,
                                             stripeColor = item.stripeColor,
                                             onClick = {
-                                                navController.navigate("youtube_browse/${item.endpoint.browseId}?params=${item.endpoint.params}")
+                                                val encodedId = android.net.Uri.encode(item.endpoint.browseId)
+                                                val route = if (!item.endpoint.params.isNullOrBlank()) {
+                                                    "youtube_browse/$encodedId?params=${android.net.Uri.encode(item.endpoint.params)}"
+                                                } else {
+                                                    "youtube_browse/$encodedId"
+                                                }
+                                                navController.navigate(route)
                                             },
                                             modifier =
                                             Modifier

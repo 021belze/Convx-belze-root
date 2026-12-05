@@ -1,15 +1,21 @@
 package com.convx.music.utils.cipher
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -21,9 +27,11 @@ class CipherWebView private constructor(
     private val nFuncInfo: FunctionNameExtractor.NFunctionInfo?,
     private val initContinuation: Continuation<CipherWebView>,
 ) {
+    private val initResumed = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
     private val webView = WebView(context)
-    private var sigContinuation: Continuation<String>? = null
-    private var nContinuation: Continuation<String>? = null
+    private val sigContinuation = AtomicReference<CancellableContinuation<String>?>(null)
+    private val nContinuation = AtomicReference<CancellableContinuation<String>?>(null)
 
     @Volatile
     var nFunctionAvailable: Boolean = false
@@ -54,36 +62,11 @@ class CipherWebView private constructor(
         }
     }
 
-    private fun loadPlayerJsFromFile() {
+    private fun loadPlayerJsFromFile(cacheDir: File) {
         val sigFuncName = sigInfo?.name
         val nFuncName = nFuncInfo?.name
         val nArrayIdx = nFuncInfo?.arrayIndex
         Timber.tag(TAG).d("Loading player JS from file (${playerJs.length} chars), exporting sig=$sigFuncName, nFunc=$nFuncName[$nArrayIdx]")
-
-        val exports = buildList {
-            if (sigFuncName != null) {
-                add("window._cipherSigFunc = typeof $sigFuncName !== 'undefined' ? $sigFuncName : null;")
-            }
-            if (nFuncName != null) {
-                val nExpr = if (nArrayIdx != null) {
-                    "$nFuncName[$nArrayIdx]"
-                } else {
-                    nFuncName
-                }
-                add("window._nTransformFunc = typeof $nFuncName !== 'undefined' ? $nExpr : null;")
-            }
-        }
-
-        val modifiedJs = if (exports.isNotEmpty()) {
-            val exportCode = "; " + exports.joinToString(" ")
-            playerJs.replace("})(_yt_player);", "$exportCode })(_yt_player);")
-        } else {
-            playerJs
-        }
-
-        val cacheDir = File(webView.context.cacheDir, "cipher")
-        cacheDir.mkdirs()
-        File(cacheDir, "player.js").writeText(modifiedJs)
 
         val html = """<!DOCTYPE html>
 <html><head><script>
@@ -210,13 +193,17 @@ function discoverAndInit() {
     @JavascriptInterface
     fun onPlayerJsLoaded() {
         Timber.tag(TAG).d("Player JS loaded, n-func=${discoveredNFuncName ?: "none"}")
-        initContinuation.resume(this)
+        if (initResumed.compareAndSet(false, true)) {
+            initContinuation.resume(this)
+        }
     }
 
     @JavascriptInterface
     fun onPlayerJsError(error: String) {
         Timber.tag(TAG).e("Player JS load error: $error")
-        initContinuation.resumeWithException(CipherException("Player JS load failed: $error"))
+        if (initResumed.compareAndSet(false, true)) {
+            initContinuation.resumeWithException(CipherException("Player JS load failed: $error"))
+        }
     }
 
     suspend fun deobfuscateSignature(obfuscatedSig: String): String {
@@ -226,7 +213,14 @@ function discoverAndInit() {
 
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
-                sigContinuation = cont
+                sigContinuation.getAndSet(cont)?.let { prev ->
+                    if (prev.isActive) {
+                        prev.resumeWithException(CancellationException("Superseded by newer deobfuscateSignature call"))
+                    }
+                }
+                cont.invokeOnCancellation {
+                    sigContinuation.compareAndSet(cont, null)
+                }
                 val constArgJs = if (sigInfo.constantArg != null) "${sigInfo.constantArg}" else "null"
                 webView.evaluateJavascript(
                     "deobfuscateSig('${sigInfo.name}', $constArgJs, '${escapeJsString(obfuscatedSig)}')",
@@ -239,15 +233,17 @@ function discoverAndInit() {
     @JavascriptInterface
     fun onSigResult(result: String) {
         Timber.tag(TAG).d("Signature deobfuscated: ${result.take(30)}...")
-        sigContinuation?.resume(result)
-        sigContinuation = null
+        sigContinuation.getAndSet(null)?.let { cont ->
+            if (cont.isActive) cont.resume(result)
+        }
     }
 
     @JavascriptInterface
     fun onSigError(error: String) {
         Timber.tag(TAG).e("Signature deobfuscation error: $error")
-        sigContinuation?.resumeWithException(CipherException("Sig deobfuscation failed: $error"))
-        sigContinuation = null
+        sigContinuation.getAndSet(null)?.let { cont ->
+            if (cont.isActive) cont.resumeWithException(CipherException("Sig deobfuscation failed: $error"))
+        }
     }
 
     suspend fun transformN(nValue: String): String {
@@ -257,7 +253,14 @@ function discoverAndInit() {
 
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
-                nContinuation = cont
+                nContinuation.getAndSet(cont)?.let { prev ->
+                    if (prev.isActive) {
+                        prev.resumeWithException(CancellationException("Superseded by newer transformN call"))
+                    }
+                }
+                cont.invokeOnCancellation {
+                    nContinuation.compareAndSet(cont, null)
+                }
                 webView.evaluateJavascript(
                     "transformN('${escapeJsString(nValue)}')",
                     null
@@ -269,24 +272,36 @@ function discoverAndInit() {
     @JavascriptInterface
     fun onNResult(result: String) {
         Timber.tag(TAG).d("N-transform result: ${result.take(50)}...")
-        nContinuation?.resume(result)
-        nContinuation = null
+        nContinuation.getAndSet(null)?.let { cont ->
+            if (cont.isActive) cont.resume(result)
+        }
     }
 
     @JavascriptInterface
     fun onNError(error: String) {
         Timber.tag(TAG).e("N-transform error: $error")
-        nContinuation?.resumeWithException(CipherException("N-transform failed: $error"))
-        nContinuation = null
+        nContinuation.getAndSet(null)?.let { cont ->
+            if (cont.isActive) cont.resumeWithException(CipherException("N-transform failed: $error"))
+        }
     }
 
     fun close() {
-        webView.clearHistory()
-        webView.clearCache(true)
-        webView.loadUrl("about:blank")
-        webView.onPause()
-        webView.removeAllViews()
-        webView.destroy()
+        if (!closed.compareAndSet(false, true)) return
+        sigContinuation.getAndSet(null)?.let { cont ->
+            if (cont.isActive) cont.resumeWithException(CancellationException("CipherWebView closed"))
+        }
+        nContinuation.getAndSet(null)?.let { cont ->
+            if (cont.isActive) cont.resumeWithException(CancellationException("CipherWebView closed"))
+        }
+        runCatching {
+            webView.stopLoading()
+            webView.removeJavascriptInterface(JS_INTERFACE)
+            webView.clearHistory()
+            webView.loadUrl("about:blank")
+            webView.onPause()
+            webView.removeAllViews()
+            webView.destroy()
+        }
         Timber.tag(TAG).d("CipherWebView closed")
     }
 
@@ -301,16 +316,57 @@ function discoverAndInit() {
         private const val TAG = "vivimusic_CipherWebView"
         private const val JS_INTERFACE = "CipherBridge"
 
+        private suspend fun preparePlayerJsDir(
+            context: Context,
+            playerJs: String,
+            sigInfo: FunctionNameExtractor.SigFunctionInfo?,
+            nFuncInfo: FunctionNameExtractor.NFunctionInfo?,
+        ): File = withContext(Dispatchers.IO) {
+            val sigFuncName = sigInfo?.name
+            val nFuncName = nFuncInfo?.name
+            val nArrayIdx = nFuncInfo?.arrayIndex
+            val exports = buildList {
+                if (sigFuncName != null) {
+                    add("window._cipherSigFunc = typeof $sigFuncName !== 'undefined' ? $sigFuncName : null;")
+                }
+                if (nFuncName != null) {
+                    val nExpr = if (nArrayIdx != null) {
+                        "$nFuncName[$nArrayIdx]"
+                    } else {
+                        nFuncName
+                    }
+                    add("window._nTransformFunc = typeof $nFuncName !== 'undefined' ? $nExpr : null;")
+                }
+            }
+
+            val modifiedJs = if (exports.isNotEmpty()) {
+                val exportCode = "; " + exports.joinToString(" ")
+                playerJs.replace("})(_yt_player);", "$exportCode })(_yt_player);")
+            } else {
+                playerJs
+            }
+
+            val cacheDir = File(context.cacheDir, "cipher")
+            cacheDir.mkdirs()
+            File(cacheDir, "player.js").writeText(modifiedJs)
+            cacheDir
+        }
+
         suspend fun create(
             context: Context,
             playerJs: String,
             sigInfo: FunctionNameExtractor.SigFunctionInfo?,
             nFuncInfo: FunctionNameExtractor.NFunctionInfo? = null,
         ): CipherWebView {
+            val cacheDir = preparePlayerJsDir(context, playerJs, sigInfo, nFuncInfo)
             return withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
                     val wv = CipherWebView(context, playerJs, sigInfo, nFuncInfo, cont)
-                    wv.loadPlayerJsFromFile()
+                    cont.invokeOnCancellation {
+                        wv.initResumed.set(true)
+                        Handler(Looper.getMainLooper()).post { wv.close() }
+                    }
+                    wv.loadPlayerJsFromFile(cacheDir)
                 }
             }
         }

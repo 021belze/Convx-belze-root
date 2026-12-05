@@ -54,6 +54,9 @@ constructor(
             if (album?.description != null) {
                 description.value = album.description
             }
+            if (album?.album?.isLocal == true) {
+                return@launch
+            }
             YouTube
                 .album(albumId)
                 .onSuccess {
@@ -121,7 +124,7 @@ constructor(
                     reportException(it)
                     if (it.message?.contains("NOT_FOUND") == true) {
                         val albumToDelete = album?.album
-                        if (albumToDelete != null) {
+                        if (albumToDelete != null && !albumToDelete.isLocal) {
                             database.query {
                                 delete(albumToDelete)
                             }

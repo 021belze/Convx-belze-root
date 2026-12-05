@@ -321,24 +321,31 @@ fun LocalSongsScreen(
             }
         }
 
+        val rawSectionMap = when (sortType) {
+            SongSortType.NAME ->
+                remember(sortedSongs) {
+                    buildAlphabetSectionIndex(sortedSongs) { it.title }
+                }
+
+            SongSortType.ARTIST ->
+                remember(sortedSongs) {
+                    buildAlphabetSectionIndex(sortedSongs) { song ->
+                        song.artists.firstOrNull()?.name.orEmpty()
+                    }
+                }
+
+            else -> null
+        }
+        val railSectionMap = remember(rawSectionMap, isTablet) {
+            rawSectionMap?.let {
+                if (isTablet) com.convx.music.ui.component.mapSectionIndexForColumns(it, 2) else it
+            }
+        }
         ListScrollRail(
             lazyListState = lazyListState,
-            itemCount = sortedSongs.size,
-            sectionIndexMap = when (sortType) {
-                SongSortType.NAME ->
-                    remember(sortedSongs) {
-                        buildAlphabetSectionIndex(sortedSongs) { it.title }
-                    }
-
-                SongSortType.ARTIST ->
-                    remember(sortedSongs) {
-                        buildAlphabetSectionIndex(sortedSongs) { song ->
-                            song.artists.firstOrNull()?.name.orEmpty()
-                        }
-                    }
-
-                else -> null
-            },
+            itemCount = if (isTablet) songPairs.size else sortedSongs.size,
+            sectionIndexMap = railSectionMap,
+            headerCount = 2 + if (songs.isEmpty()) 1 else 0,
         )
 
         HideOnScrollFAB(

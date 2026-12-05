@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -160,7 +161,8 @@ sealed class ListenTogetherEvent {
  */
 @Singleton
 class ListenTogetherClient @Inject constructor(
-    private val context: Context
+    private val context: Context,
+    private val connectivityObserver: NetworkConnectivityObserver? = null,
 ) {
     companion object {
         private const val TAG = "ListenTogether"
@@ -254,11 +256,20 @@ class ListenTogetherClient @Inject constructor(
     private val _events = MutableSharedFlow<ListenTogetherEvent>()
     val events: SharedFlow<ListenTogetherEvent> = _events.asSharedFlow()
     
+    private val started = java.util.concurrent.atomic.AtomicBoolean(false)
+
     init {
         setInstance(this)
+    }
+
+    /**
+     * Lazily initializes notification channel, persisted session restoration, and network
+     * observer only when Listen Together is actually enabled/used.
+     */
+    fun ensureStarted() {
+        if (!started.compareAndSet(false, true)) return
         ensureNotificationChannel()
-        // Load persisted session info asynchronously after construction to avoid calling log() before flows are initialized
-        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+        scope.launch {
             loadPersistedSession()
             observeNetworkChanges()
         }
@@ -412,6 +423,7 @@ class ListenTogetherClient @Inject constructor(
 
     private var webSocket: WebSocket? = null
     private var pingJob: Job? = null
+    private var reconnectJob: Job? = null
     private var reconnectAttempts = 0
     
     // Session info for reconnection
@@ -437,19 +449,10 @@ class ListenTogetherClient @Inject constructor(
     // Track notification IDs for suggestions to dismiss them similarly
     private val suggestionNotifications = mutableMapOf<String, Int>()
 
-    // Network connectivity monitoring - use lazy to avoid initialization order issues
-    private val connectivityObserver: NetworkConnectivityObserver? by lazy {
-        try {
-            NetworkConnectivityObserver(context)
-        } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Failed to create NetworkConnectivityObserver")
-            null
-        }
-    }
-    private var isNetworkAvailable = try { 
-        connectivityObserver?.isCurrentlyConnected() ?: true 
-    } catch (e: Exception) { 
-        true 
+    private var isNetworkAvailable = try {
+        connectivityObserver?.isCurrentlyConnected() ?: true
+    } catch (e: Exception) {
+        true
     }
 
     private val client = OkHttpClient.Builder()
@@ -520,6 +523,9 @@ class ListenTogetherClient @Inject constructor(
             return
         }
 
+        reconnectJob?.cancel()
+        reconnectJob = null
+
         // The room has to be in the URL. Cloudflare routes the socket to the
         // Durable Object that owns the room, and it picks that object at
         // upgrade time — by the time a create_room/join_room frame arrives it
@@ -549,6 +555,7 @@ class ListenTogetherClient @Inject constructor(
 
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== this@ListenTogetherClient.webSocket) return
                 log(LogLevel.INFO, "Connected to server")
                 _connectionState.value = ConnectionState.CONNECTED
                 reconnectAttempts = 0
@@ -565,26 +572,31 @@ class ListenTogetherClient @Inject constructor(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== this@ListenTogetherClient.webSocket) return
                 // Handle text messages (JSON - DEPRECATED)
                 handleMessage(text.toByteArray())
             }
             
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                if (webSocket !== this@ListenTogetherClient.webSocket) return
                 // Handle binary messages (Protobuf)
                 handleMessage(bytes.toByteArray())
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== this@ListenTogetherClient.webSocket) return
                 log(LogLevel.INFO, "Server closing connection", "Code: $code, Reason: $reason")
                 webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== this@ListenTogetherClient.webSocket) return
                 log(LogLevel.INFO, "Connection closed", "Code: $code, Reason: $reason")
                 handleDisconnect()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== this@ListenTogetherClient.webSocket) return
                 log(LogLevel.ERROR, "Connection failure", t.message)
                 handleConnectionFailure(t)
             }
@@ -607,6 +619,25 @@ class ListenTogetherClient @Inject constructor(
         }
     }
 
+    private fun resetRoomState() {
+        sessionToken = null
+        storedRoomCode = null
+        connectedRoomCode = null
+        storedUsername = null
+        pendingAction = null
+        wasHost = false
+        _roomState.value = null
+        _role.value = RoomRole.NONE
+        _userId.value = null
+        _pendingJoinRequests.value = emptyList()
+        _bufferingUsers.value = emptyList()
+        _roomExpiring.value = false
+        _roomExpiresAt.value = 0L
+        _extensionsLeft.value = 0
+        clearPersistedSession()
+        reconnectAttempts = 0
+    }
+
     /**
      * Disconnect from the server
      */
@@ -615,24 +646,15 @@ class ListenTogetherClient @Inject constructor(
         releaseWakeLock() // Release wake lock when disconnecting
         pingJob?.cancel()
         pingJob = null
-        webSocket?.close(1000, "User disconnected")
+        reconnectJob?.cancel()
+        reconnectJob = null
+        val socket = webSocket
         webSocket = null
+        socket?.close(1000, "User disconnected")
         _connectionState.value = ConnectionState.DISCONNECTED
         
         // Clear session and state on explicit disconnect
-        sessionToken = null
-        storedRoomCode = null
-        storedUsername = null
-        pendingAction = null
-        _roomState.value = null
-        _role.value = RoomRole.NONE
-        _userId.value = null
-        _pendingJoinRequests.value = emptyList()
-        _bufferingUsers.value = emptyList()
-        
-        // Clear from persistent storage
-        clearPersistedSession()
-        reconnectAttempts = 0
+        resetRoomState()
         
         scope.launch { _events.emit(ListenTogetherEvent.Disconnected) }
     }
@@ -653,7 +675,7 @@ class ListenTogetherClient @Inject constructor(
             val powerManager = context.getSystemService<PowerManager>()
             wakeLock = powerManager?.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
-                "vivimusic:ListenTogether"
+                "convx:ListenTogether"
             )
         }
         if (wakeLock?.isHeld == false) {
@@ -805,12 +827,15 @@ class ListenTogetherClient @Inject constructor(
             log(LogLevel.INFO, "Attempting reconnect", 
                 "Attempt $reconnectAttempts/$MAX_RECONNECT_ATTEMPTS, waiting ${delaySeconds}s, reason: ${t.message}")
             
-            scope.launch {
+            reconnectJob?.cancel()
+            reconnectJob = scope.launch {
                 _events.emit(ListenTogetherEvent.Reconnecting(reconnectAttempts, MAX_RECONNECT_ATTEMPTS))
                 delay(delayMs)
                 
-                // Check if we're still supposed to be reconnecting
-                if (_connectionState.value == ConnectionState.RECONNECTING || _connectionState.value == ConnectionState.DISCONNECTED) {
+                // Only auto-reconnect while still in RECONNECTING with an active session; explicit disconnect clears both.
+                if (_connectionState.value == ConnectionState.RECONNECTING &&
+                    (sessionToken != null || _roomState.value != null || pendingAction != null)
+                ) {
                     log(LogLevel.INFO, "Reconnecting after backoff", "Delay was ${delaySeconds}s")
                     connect()
                 }
@@ -959,9 +984,9 @@ class ListenTogetherClient @Inject constructor(
                 
                 MessageTypes.USER_JOINED -> {
                     val payload = codec.decodePayload(msgType, payloadBytes, detectedFormat) as? UserJoinedPayload ?: return
-                    _roomState.value = _roomState.value?.copy(
-                        users = _roomState.value!!.users + UserInfo(payload.userId, payload.username, false)
-                    )
+                    _roomState.update { state ->
+                        state?.copy(users = state.users + UserInfo(payload.userId, payload.username, false))
+                    }
                     _pendingJoinRequests.value = _pendingJoinRequests.value.filter { it.userId != payload.userId }
                     
                     // Dismiss notification if it exists
@@ -975,21 +1000,21 @@ class ListenTogetherClient @Inject constructor(
                 
                 MessageTypes.USER_LEFT -> {
                     val payload = codec.decodePayload(msgType, payloadBytes, detectedFormat) as? UserLeftPayload ?: return
-                    _roomState.value = _roomState.value?.copy(
-                        users = _roomState.value!!.users.filter { it.userId != payload.userId }
-                    )
+                    _roomState.update { state ->
+                        state?.copy(users = state.users.filter { it.userId != payload.userId })
+                    }
                     log(LogLevel.INFO, "User left", payload.username)
                     scope.launch { _events.emit(ListenTogetherEvent.UserLeft(payload.userId, payload.username)) }
                 }
                 
                 MessageTypes.HOST_CHANGED -> {
                     val payload = codec.decodePayload(msgType, payloadBytes, detectedFormat) as? HostChangedPayload ?: return
-                    _roomState.value = _roomState.value?.copy(
-                        hostId = payload.newHostId,
-                        users = _roomState.value!!.users.map { 
-                            it.copy(isHost = it.userId == payload.newHostId)
-                        }
-                    )
+                    _roomState.update { state ->
+                        state?.copy(
+                            hostId = payload.newHostId,
+                            users = state.users.map { it.copy(isHost = it.userId == payload.newHostId) },
+                        )
+                    }
                     if (payload.newHostId == _userId.value) {
                         _role.value = RoomRole.HOST
                     } else if (_role.value == RoomRole.HOST) {
@@ -1004,9 +1029,7 @@ class ListenTogetherClient @Inject constructor(
                     val payload = codec.decodePayload(msgType, payloadBytes, detectedFormat) as? KickedPayload ?: return
                     log(LogLevel.WARNING, "Kicked from room", payload.reason)
                     releaseWakeLock() // Release wake lock when kicked
-                    sessionToken = null
-                    _roomState.value = null
-                    _role.value = RoomRole.NONE
+                    resetRoomState()
                     scope.launch { _events.emit(ListenTogetherEvent.Kicked(payload.reason)) }
                 }
                 
@@ -1019,21 +1042,25 @@ class ListenTogetherClient @Inject constructor(
                     // Update room state based on action
                     when (payload.action) {
                         PlaybackActions.PLAY -> {
-                            _roomState.value = _roomState.value?.copy(
-                                isPlaying = true,
-                                position = payload.position ?: _roomState.value!!.position
-                            )
+                            _roomState.update { state ->
+                                state?.copy(
+                                    isPlaying = true,
+                                    position = payload.position ?: state.position,
+                                )
+                            }
                         }
                         PlaybackActions.PAUSE -> {
-                            _roomState.value = _roomState.value?.copy(
-                                isPlaying = false,
-                                position = payload.position ?: _roomState.value!!.position
-                            )
+                            _roomState.update { state ->
+                                state?.copy(
+                                    isPlaying = false,
+                                    position = payload.position ?: state.position,
+                                )
+                            }
                         }
                         PlaybackActions.SEEK -> {
-                            _roomState.value = _roomState.value?.copy(
-                                position = payload.position ?: _roomState.value!!.position
-                            )
+                            _roomState.update { state ->
+                                state?.copy(position = payload.position ?: state.position)
+                            }
                         }
                         PlaybackActions.CHANGE_TRACK -> {
                             _roomState.value = _roomState.value?.copy(
@@ -1118,12 +1145,7 @@ class ListenTogetherClient @Inject constructor(
                     log(LogLevel.INFO, "Room closed", payload?.reason)
                     // Terminal: clear the session so the auto-reconnect loop does
                     // not spend 15 attempts dialling a room that no longer exists.
-                    clearPersistedSession()
-                    sessionToken = null
-                    storedRoomCode = null
-                    connectedRoomCode = null
-                    _roomState.value = null
-                    _roomExpiring.value = false
+                    resetRoomState()
                     scope.launch { _events.emit(ListenTogetherEvent.RoomClosed(payload?.reason)) }
                     disconnect()
                 }
@@ -1282,11 +1304,13 @@ class ListenTogetherClient @Inject constructor(
                 MessageTypes.USER_RECONNECTED -> {
                     val payload = codec.decodePayload(msgType, payloadBytes, detectedFormat) as? UserReconnectedPayload ?: return
                     // Mark user as connected in the room state
-                    _roomState.value = _roomState.value?.copy(
-                        users = _roomState.value!!.users.map { user ->
-                            if (user.userId == payload.userId) user.copy(isConnected = true) else user
-                        }
-                    )
+                    _roomState.update { state ->
+                        state?.copy(
+                            users = state.users.map { user ->
+                                if (user.userId == payload.userId) user.copy(isConnected = true) else user
+                            }
+                        )
+                    }
                     log(LogLevel.INFO, "User reconnected", payload.username)
                     scope.launch { _events.emit(ListenTogetherEvent.UserReconnected(payload.userId, payload.username)) }
                 }
@@ -1294,11 +1318,13 @@ class ListenTogetherClient @Inject constructor(
                 MessageTypes.USER_DISCONNECTED -> {
                     val payload = codec.decodePayload(msgType, payloadBytes, detectedFormat) as? UserDisconnectedPayload ?: return
                     // Mark user as disconnected in the room state
-                    _roomState.value = _roomState.value?.copy(
-                        users = _roomState.value!!.users.map { user ->
-                            if (user.userId == payload.userId) user.copy(isConnected = false) else user
-                        }
-                    )
+                    _roomState.update { state ->
+                        state?.copy(
+                            users = state.users.map { user ->
+                                if (user.userId == payload.userId) user.copy(isConnected = false) else user
+                            }
+                        )
+                    }
                     log(LogLevel.INFO, "User temporarily disconnected", payload.username)
                     scope.launch { _events.emit(ListenTogetherEvent.UserDisconnected(payload.userId, payload.username)) }
                 }
@@ -1363,6 +1389,11 @@ class ListenTogetherClient @Inject constructor(
      * If not connected, will queue the action and connect first.
      */
     fun createRoom(username: String) {
+        ensureStarted()
+        // Close any existing socket before allocating/connecting a fresh room.
+        if (webSocket != null) {
+            disconnect()
+        }
         // Clear any existing session to ensure we create a new room instead of reconnecting
         clearPersistedSession()
         sessionToken = null
@@ -1418,6 +1449,7 @@ class ListenTogetherClient @Inject constructor(
      * If not connected, will queue the action and connect first.
      */
     fun joinRoom(roomCode: String, username: String) {
+        ensureStarted()
         // Clear any existing session to ensure we join the new room instead of reconnecting
         clearPersistedSession()
         sessionToken = null
@@ -1432,10 +1464,14 @@ class ListenTogetherClient @Inject constructor(
         if (_connectionState.value == ConnectionState.CONNECTED && connectedRoomCode == code) {
             sendMessage(MessageTypes.JOIN_ROOM, JoinRoomPayload(code, username))
         } else {
-            pendingAction = PendingAction.JoinRoom(code, username)
-            if (_connectionState.value == ConnectionState.CONNECTED) {
+            if (_connectionState.value == ConnectionState.CONNECTED ||
+                _connectionState.value == ConnectionState.CONNECTING ||
+                webSocket != null
+            ) {
                 disconnect()
             }
+            storedUsername = username
+            pendingAction = PendingAction.JoinRoom(code, username)
             connect(code)
         }
     }
@@ -1444,22 +1480,10 @@ class ListenTogetherClient @Inject constructor(
      * Leave the current room
      */
     fun leaveRoom() {
+        reconnectJob?.cancel()
+        reconnectJob = null
         sendMessageNoPayload(MessageTypes.LEAVE_ROOM)
-        
-        // Clear session info on intentional leave
-        sessionToken = null
-        storedRoomCode = null
-        storedUsername = null
-        pendingAction = null
-        _roomState.value = null
-        _role.value = RoomRole.NONE
-        _userId.value = null
-        _pendingJoinRequests.value = emptyList()
-        _bufferingUsers.value = emptyList()
-        
-        // Clear from persistent storage
-        clearPersistedSession()
-        
+        resetRoomState()
         releaseWakeLock()
     }
 
@@ -1738,20 +1762,23 @@ class ListenTogetherClient @Inject constructor(
     fun forceReconnect() {
         log(LogLevel.INFO, "Forcing reconnection to server")
         reconnectAttempts = 0  // Reset attempts to retry from start
+        reconnectJob?.cancel()
+        reconnectJob = null
         
-        if (webSocket != null) {
+        val socket = webSocket
+        webSocket = null
+        if (socket != null) {
             try {
-                webSocket?.close(1000, "Forcing reconnection")
+                socket.close(1000, "Forcing reconnection")
             } catch (e: Exception) {
                 log(LogLevel.DEBUG, "Error closing WebSocket", e.message)
             }
-            webSocket = null
         }
         
         _connectionState.value = ConnectionState.DISCONNECTED
         
         // Attempt connection with reset backoff
-        scope.launch {
+        reconnectJob = scope.launch {
             delay(500)
             connect()
         }

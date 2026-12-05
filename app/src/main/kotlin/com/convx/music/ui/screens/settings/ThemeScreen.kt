@@ -1,180 +1,94 @@
 package com.convx.music.ui.screens.settings
 
 import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.content.res.Configuration
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.os.Build
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.AnimatedVisibility
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.core.Spring
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.core.animateDpAsState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.core.animateFloatAsState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.core.spring
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.core.tween
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.fadeIn
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.fadeOut
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.scaleIn
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.scaleOut
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.BorderStroke
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.Canvas
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.background
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.bounceClick
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.combinedBounceClick
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.isSystemInDarkTheme
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Arrangement
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Box
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Column
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Row
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Spacer
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.aspectRatio
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.height
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.heightIn
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.padding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.size
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.width
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.lazy.LazyRow
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.lazy.items
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.rememberScrollState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.shape.CircleShape
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.shape.RoundedCornerShape
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.verticalScroll
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Card
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.CardDefaults
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ExperimentalMaterial3Api
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Icon
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.IconButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.MaterialTheme
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Text
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TextButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBar
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.dynamicDarkColorScheme
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.dynamicLightColorScheme
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ripple
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.Composable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.getValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.remember
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.setValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.ColorPickerDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Alignment
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Modifier
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.draw.clip
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.geometry.Offset
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.geometry.Size
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.graphics.Color
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.graphics.graphicsLayer
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.graphics.toArgb
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.platform.LocalConfiguration
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.platform.LocalContext
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.painterResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.stringResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.semantics.contentDescription
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.semantics.semantics
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.navigation.NavController
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.materialkolor.PaletteStyle
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.materialkolor.rememberDynamicColorScheme
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.R
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.DarkModeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.DynamicThemeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.PureBlackKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.PureBlackMiniPlayerKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SelectedThemeColorKey
 import com.convx.music.constants.AppBackgroundColorKey
 import com.convx.music.constants.AppTextColorKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.theme.AppleTokens
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.theme.DefaultThemeColor
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.theme.vivimusicTheme
 import com.convx.music.ui.theme.ConvxThemePresets
 import androidx.compose.foundation.layout.FlowRow
@@ -182,9 +96,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.ui.text.font.FontWeight
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberEnumPreference
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberPreference
 import androidx.compose.foundation.layout.windowInsetsPadding
 import com.convx.music.LocalPlayerAwareWindowInsets
@@ -228,45 +140,13 @@ fun ThemeScreen(
     val onThemeModeSelect: (DarkMode, Boolean) -> Unit = { newMode, newPureBlack ->
         onDarkModeChange(newMode)
         onPureBlackChange(newPureBlack)
-        when {
-            newMode == DarkMode.AUTO -> {
-                onBackgroundColorChange(0)
-                onTextColorChange(0)
-            }
-            newMode == DarkMode.OFF -> {
-                onBackgroundColorChange(ConvxThemePresets.LightBackground.toArgb())
-                onTextColorChange(ConvxThemePresets.LightText.toArgb())
-            }
-            newMode == DarkMode.ON && !newPureBlack -> {
-                onBackgroundColorChange(ConvxThemePresets.DarkBackground.toArgb())
-                onTextColorChange(ConvxThemePresets.DarkText.toArgb())
-            }
-            newMode == DarkMode.ON && newPureBlack -> {
-                onBackgroundColorChange(ConvxThemePresets.PureBlackBackground.toArgb())
-                onTextColorChange(ConvxThemePresets.PureBlackText.toArgb())
-            }
-        }
+        onBackgroundColorChange(0)
+        onTextColorChange(0)
     }
 
     val onResetToConvxDefault: () -> Unit = {
-        when {
-            darkMode == DarkMode.AUTO -> {
-                onBackgroundColorChange(0)
-                onTextColorChange(0)
-            }
-            darkMode == DarkMode.OFF -> {
-                onBackgroundColorChange(ConvxThemePresets.LightBackground.toArgb())
-                onTextColorChange(ConvxThemePresets.LightText.toArgb())
-            }
-            darkMode == DarkMode.ON && !pureBlack -> {
-                onBackgroundColorChange(ConvxThemePresets.DarkBackground.toArgb())
-                onTextColorChange(ConvxThemePresets.DarkText.toArgb())
-            }
-            darkMode == DarkMode.ON && pureBlack -> {
-                onBackgroundColorChange(ConvxThemePresets.PureBlackBackground.toArgb())
-                onTextColorChange(ConvxThemePresets.PureBlackText.toArgb())
-            }
-        }
+        onBackgroundColorChange(0)
+        onTextColorChange(0)
     }
 
     val onReset: () -> Unit = {
@@ -578,11 +458,12 @@ private fun AppBackgroundTextColorSection(
     onTextColorChange: (Int) -> Unit,
     onResetToConvxDefault: () -> Unit,
 ) {
+    val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val isDarkEffective = darkMode == DarkMode.ON || (darkMode == DarkMode.AUTO && isSystemDark)
     val convxPreset = when {
-        darkMode == DarkMode.OFF -> ConvxThemePresets.LightBackground to ConvxThemePresets.LightText
-        darkMode == DarkMode.ON && pureBlack -> ConvxThemePresets.PureBlackBackground to ConvxThemePresets.PureBlackText
-        darkMode == DarkMode.ON -> ConvxThemePresets.DarkBackground to ConvxThemePresets.DarkText
-        else -> MaterialTheme.colorScheme.surface to MaterialTheme.colorScheme.onSurface
+        !isDarkEffective -> ConvxThemePresets.LightBackground to ConvxThemePresets.LightText
+        pureBlack -> ConvxThemePresets.PureBlackBackground to ConvxThemePresets.PureBlackText
+        else -> ConvxThemePresets.DarkBackground to ConvxThemePresets.DarkText
     }
 
     val backgroundColor = if (backgroundColorInt == 0) convxPreset.first else Color(backgroundColorInt)
@@ -678,7 +559,7 @@ private fun AppBackgroundTextColorSection(
                 }
             )
 
-            if (darkMode == DarkMode.OFF) {
+            if (!isDarkEffective) {
                 ThemePresetChip(
                     name = "Clean Frost",
                     bg = Color(0xFFF6F7F9),
@@ -761,7 +642,7 @@ private fun AppBackgroundTextColorSection(
                 showBackgroundPicker = false
             },
             onReset = {
-                onBackgroundColorChange(convxPreset.first.toArgb())
+                onBackgroundColorChange(0)
                 showBackgroundPicker = false
             }
         )
@@ -778,7 +659,7 @@ private fun AppBackgroundTextColorSection(
                 showTextPicker = false
             },
             onReset = {
-                onTextColorChange(convxPreset.second.toArgb())
+                onTextColorChange(0)
                 showTextPicker = false
             }
         )

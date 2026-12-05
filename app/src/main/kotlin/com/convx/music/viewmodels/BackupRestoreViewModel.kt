@@ -10,6 +10,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.convx.music.MainActivity
 import com.convx.music.R
 import com.convx.music.db.InternalDatabase
@@ -22,14 +23,17 @@ import com.convx.music.extensions.tryOrNull
 import com.convx.music.extensions.zipInputStream
 import com.convx.music.extensions.zipOutputStream
 import com.convx.music.playback.MusicService
+import com.convx.music.playback.MusicService.Companion.PERSISTENT_AUTOMIX_FILE
+import com.convx.music.playback.MusicService.Companion.PERSISTENT_PLAYER_STATE_FILE
 import com.convx.music.playback.MusicService.Companion.PERSISTENT_QUEUE_FILE
 import com.convx.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
+import java.io.File
 import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import javax.inject.Inject
 import kotlin.system.exitProcess
@@ -52,106 +56,175 @@ class BackupRestoreViewModel @Inject constructor(
     val database: MusicDatabase,
 ) : ViewModel() {
     fun backup(context: Context, uri: Uri) {
-        runCatching {
-            context.applicationContext.contentResolver.openOutputStream(uri)?.use {
-                it.buffered().zipOutputStream().use { outputStream ->
-                    (context.filesDir / "datastore" / SETTINGS_FILENAME).inputStream().buffered()
-                        .use { inputStream ->
-                            outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
-                            inputStream.copyTo(outputStream)
-                        }
-                    runBlocking(Dispatchers.IO) {
-                        database.checkpoint()
-                    }
-                    FileInputStream(database.openHelper.writableDatabase.path).use { inputStream ->
-                        outputStream.putNextEntry(ZipEntry(InternalDatabase.DB_NAME))
-                        inputStream.copyTo(outputStream)
-                    }
-                    // The Home background image/video itself is a plain file in
-                    // filesDir, not a DataStore value — settings.preferences_pb
-                    // above only carries the *path string* pointing at it. Without
-                    // this, a restore on a fresh install left HomeBackgroundPathKey
-                    // pointing at a file that no longer exists, so the background
-                    // (and whatever color customization was derived from it)
-                    // silently failed to show even though every other setting
-                    // came back correctly.
-                    context.filesDir.listFiles { file -> file.name.startsWith(HOME_BACKGROUND_FILE_PREFIX) }
-                        ?.forEach { bgFile ->
-                            bgFile.inputStream().use { inputStream ->
-                                outputStream.putNextEntry(ZipEntry("$HOME_BACKGROUND_ZIP_DIR/${bgFile.name}"))
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val out = appContext.contentResolver.openOutputStream(uri)
+                    ?: error("Could not open output stream")
+                out.use {
+                    it.buffered().zipOutputStream().use { outputStream ->
+                        (appContext.filesDir / "datastore" / SETTINGS_FILENAME).inputStream().buffered()
+                            .use { inputStream ->
+                                outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
                                 inputStream.copyTo(outputStream)
                             }
+                        database.checkpoint()
+                        FileInputStream(database.openHelper.writableDatabase.path).use { inputStream ->
+                            outputStream.putNextEntry(ZipEntry(InternalDatabase.DB_NAME))
+                            inputStream.copyTo(outputStream)
                         }
+                        // The Home background image/video itself is a plain file in
+                        // filesDir, not a DataStore value — settings.preferences_pb
+                        // above only carries the *path string* pointing at it. Without
+                        // this, a restore on a fresh install left HomeBackgroundPathKey
+                        // pointing at a file that no longer exists, so the background
+                        // (and whatever color customization was derived from it)
+                        // silently failed to show even though every other setting
+                        // came back correctly.
+                        appContext.filesDir.listFiles { file -> file.name.startsWith(HOME_BACKGROUND_FILE_PREFIX) }
+                            ?.forEach { bgFile ->
+                                bgFile.inputStream().use { inputStream ->
+                                    outputStream.putNextEntry(ZipEntry("$HOME_BACKGROUND_ZIP_DIR/${bgFile.name}"))
+                                    inputStream.copyTo(outputStream)
+                                }
+                            }
+                    }
+                }
+            }.onSuccess {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(appContext, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure {
+                reportException(it)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(appContext, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
                 }
             }
-        }.onSuccess {
-            Toast.makeText(context, R.string.backup_create_success, Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            reportException(it)
-            Toast.makeText(context, R.string.backup_create_failed, Toast.LENGTH_SHORT).show()
         }
     }
 
     fun restore(context: Context, uri: Uri) {
-        runCatching {
-            Timber.tag("RESTORE").i("Starting restore from URI: $uri")
-            context.applicationContext.contentResolver.openInputStream(uri)?.use { raw ->
-                raw.zipInputStream().use { inputStream ->
-                    var entry = tryOrNull { inputStream.nextEntry } // prevent ZipException
-                    var foundAny = false
-                    while (entry != null) {
-                        Timber.tag("RESTORE").i("Found zip entry: ${entry.name}")
-                        when (entry.name) {
-                            SETTINGS_FILENAME -> {
-                                Timber.tag("RESTORE").i("Restoring settings to datastore")
-                                foundAny = true
-                                (context.filesDir / "datastore" / SETTINGS_FILENAME).outputStream()
-                                    .use { outputStream ->
-                                        inputStream.copyTo(outputStream)
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            val stagingDir = File(appContext.cacheDir, "restore_staging_${System.currentTimeMillis()}")
+            try {
+                stagingDir.mkdirs()
+                Timber.tag("RESTORE").i("Starting restore from URI: $uri")
+                val stagedSettings = File(stagingDir, SETTINGS_FILENAME)
+                val stagedDb = File(stagingDir, InternalDatabase.DB_NAME)
+                val stagedBgFiles = mutableListOf<File>()
+                var hasSettings = false
+                var hasDb = false
+
+                val raw = appContext.contentResolver.openInputStream(uri)
+                    ?: error("Could not open input stream for uri: $uri")
+                raw.use { stream ->
+                    stream.zipInputStream().use { inputStream ->
+                        var entry = tryOrNull { inputStream.nextEntry } // prevent ZipException
+                        while (entry != null) {
+                            if (!entry.isDirectory) {
+                                Timber.tag("RESTORE").i("Found zip entry: ${entry.name}")
+                                when (entry.name) {
+                                    SETTINGS_FILENAME -> {
+                                        hasSettings = true
+                                        stagedSettings.outputStream().use { outputStream ->
+                                            inputStream.copyTo(outputStream)
+                                        }
                                     }
-                            }
-                            InternalDatabase.DB_NAME -> {
-                                Timber.tag("RESTORE").i("Restoring DB (entry = ${entry.name})")
-                                foundAny = true
-                                // capture path before closing DB to avoid reopening race
-                                val dbPath = database.openHelper.writableDatabase.path
-                                runBlocking(Dispatchers.IO) { database.checkpoint() }
-                                database.close()
-                                Timber.tag("RESTORE").i("Overwriting DB at path: $dbPath")
-                                FileOutputStream(dbPath).use { outputStream ->
-                                    inputStream.copyTo(outputStream)
+                                    InternalDatabase.DB_NAME -> {
+                                        hasDb = true
+                                        stagedDb.outputStream().use { outputStream ->
+                                            inputStream.copyTo(outputStream)
+                                        }
+                                    }
+                                    else -> if (entry.name.startsWith("$HOME_BACKGROUND_ZIP_DIR/")) {
+                                        val relative = entry.name.removePrefix("$HOME_BACKGROUND_ZIP_DIR/")
+                                        val rootCanonical = appContext.filesDir.canonicalPath + File.separator
+                                        val resolvedTarget = File(appContext.filesDir, relative)
+                                        if (relative.isNotBlank() &&
+                                            !relative.contains("..") &&
+                                            resolvedTarget.canonicalPath.startsWith(rootCanonical)
+                                        ) {
+                                            val stagedBg = File(stagingDir, resolvedTarget.name)
+                                            stagedBg.outputStream().use { outputStream ->
+                                                inputStream.copyTo(outputStream)
+                                            }
+                                            stagedBgFiles.add(stagedBg)
+                                        } else {
+                                            Timber.tag("RESTORE").w("Blocked invalid zip entry path: ${entry.name}")
+                                        }
+                                    } else {
+                                        Timber.tag("RESTORE").i("Skipping unexpected entry: ${entry.name}")
+                                    }
                                 }
-                                Timber.tag("RESTORE").i("DB overwrite complete")
                             }
-                            else -> if (entry.name.startsWith("$HOME_BACKGROUND_ZIP_DIR/")) {
-                                Timber.tag("RESTORE").i("Restoring home background file: ${entry.name}")
-                                foundAny = true
-                                val fileName = entry.name.removePrefix("$HOME_BACKGROUND_ZIP_DIR/")
-                                context.filesDir.resolve(fileName).outputStream().use { outputStream ->
-                                    inputStream.copyTo(outputStream)
-                                }
-                            } else {
-                                Timber.tag("RESTORE").i("Skipping unexpected entry: ${entry.name}")
-                            }
+                            entry = tryOrNull { inputStream.nextEntry } // prevent ZipException
                         }
-                        entry = tryOrNull { inputStream.nextEntry } // prevent ZipException
-                    }
-                    if (!foundAny) {
-                        Timber.tag("RESTORE").w("No expected entries found in archive")
                     }
                 }
-            } ?: run {
-                Timber.tag("RESTORE").e("Could not open input stream for uri: $uri")
-            }
 
-            context.stopService(Intent(context, MusicService::class.java))
-            context.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
-            context.startActivity(Intent(context, MainActivity::class.java))
-            exitProcess(0)
-        }.onFailure {
-            reportException(it)
-            Timber.tag("RESTORE").e(it, "Restore failed")
-            Toast.makeText(context, R.string.restore_failed, Toast.LENGTH_SHORT).show()
+                if (!hasSettings && !hasDb && stagedBgFiles.isEmpty()) {
+                    Timber.tag("RESTORE").w("No expected entries found in archive")
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(appContext, R.string.restore_failed, Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                }
+
+                if (hasDb && !isValidSqliteFile(stagedDb)) {
+                    Timber.tag("RESTORE").w("Staged database failed SQLite header validation")
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(appContext, R.string.restore_failed, Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                }
+
+                // Stop playback service before replacing DataStore/SQLite files.
+                appContext.stopService(Intent(appContext, MusicService::class.java))
+
+                if (hasSettings) {
+                    Timber.tag("RESTORE").i("Restoring settings to datastore")
+                    val targetSettings = appContext.filesDir / "datastore" / SETTINGS_FILENAME
+                    targetSettings.parentFile?.mkdirs()
+                    stagedSettings.copyTo(targetSettings, overwrite = true)
+                }
+
+                if (hasDb) {
+                    Timber.tag("RESTORE").i("Restoring DB")
+                    val dbPath = database.openHelper.writableDatabase.path
+                    runCatching { database.checkpoint() }
+                    database.close()
+                    com.convx.music.db.clearArtistIdCache()
+                    if (dbPath != null) {
+                        File("$dbPath-wal").delete()
+                        File("$dbPath-shm").delete()
+                        stagedDb.copyTo(File(dbPath), overwrite = true)
+                    }
+                }
+
+                stagedBgFiles.forEach { stagedBg ->
+                    stagedBg.copyTo(appContext.filesDir.resolve(stagedBg.name), overwrite = true)
+                }
+
+                appContext.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
+                appContext.filesDir.resolve(PERSISTENT_AUTOMIX_FILE).delete()
+                appContext.filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).delete()
+                runCatching { stagingDir.deleteRecursively() }
+                withContext(Dispatchers.Main) {
+                    context.startActivity(
+                        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    exitProcess(0)
+                }
+            } catch (e: Exception) {
+                reportException(e)
+                Timber.tag("RESTORE").e(e, "Restore failed")
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(appContext, R.string.restore_failed, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                stagingDir.deleteRecursively()
+            }
         }
     }
 
@@ -173,7 +246,9 @@ class BackupRestoreViewModel @Inject constructor(
             }
         }.onFailure {
             reportException(it)
-            Toast.makeText(context, "Failed to preview CSV file", Toast.LENGTH_SHORT).show()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Toast.makeText(context.applicationContext, "Failed to preview CSV file", Toast.LENGTH_SHORT).show()
+            }
         }
         return CsvImportState()
     }
@@ -243,19 +318,23 @@ class BackupRestoreViewModel @Inject constructor(
         }.onFailure {
             reportException(it)
             Timber.tag("CSV_IMPORT").e(it, "CSV import failed")
-            Toast.makeText(
-                context,
-                "Failed to import CSV file",
-                Toast.LENGTH_SHORT
-            ).show()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Toast.makeText(
+                    context.applicationContext,
+                    "Failed to import CSV file",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
 
         if (songs.isEmpty()) {
-            Toast.makeText(
-                context,
-                "No songs found. Invalid file, or perhaps no song matches were found.",
-                Toast.LENGTH_SHORT
-            ).show()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Toast.makeText(
+                    context.applicationContext,
+                    "No songs found. Invalid file, or perhaps no song matches were found.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
         return songs
     }
@@ -317,13 +396,22 @@ class BackupRestoreViewModel @Inject constructor(
         }
 
         if (songs.isEmpty()) {
-            Toast.makeText(
-                context,
-                "No songs found. Invalid file, or perhaps no song matches were found.",
-                Toast.LENGTH_SHORT
-            ).show()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                Toast.makeText(
+                    context.applicationContext,
+                    "No songs found. Invalid file, or perhaps no song matches were found.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
         return songs
+    }
+
+    private fun isValidSqliteFile(file: File): Boolean {
+        if (!file.isFile || file.length() < 16L) return false
+        val header = ByteArray(16)
+        val read = file.inputStream().use { it.read(header) }
+        return read == 16 && header.contentEquals("SQLite format 3\u0000".toByteArray(Charsets.US_ASCII))
     }
 
     companion object {

@@ -29,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -37,7 +36,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.R
-import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.convx.music.ui.utils.isScrollingUp
 
 private val FabEnterTransition =
@@ -51,6 +49,42 @@ private val FabExitTransition =
         scaleOut(spring(dampingRatio = 1.0f, stiffness = 400f), targetScale = 0.8f)
 
 @Composable
+private fun FabColumn(
+    @DrawableRes icon: Int,
+    onClick: () -> Unit,
+    onRecognitionClick: (() -> Unit)?,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.padding(16.dp)
+    ) {
+        if (onRecognitionClick != null) {
+            GlassCircleButton(
+                onClick = onRecognitionClick,
+                forceFlat = true,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.mic),
+                    contentDescription = stringResource(R.string.recognize_music),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+        GlassCircleButton(
+            onClick = onClick,
+            size = 56.dp,
+            forceFlat = true,
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+            )
+        }
+    }
+}
+
+@Composable
 fun BoxScope.HideOnScrollFAB(
     visible: Boolean = true,
     lazyListState: LazyListState,
@@ -62,51 +96,14 @@ fun BoxScope.HideOnScrollFAB(
         visible = visible && lazyListState.isScrollingUp(),
         enter = FabEnterTransition,
         exit = FabExitTransition,
-        modifier =
-        Modifier
+        modifier = Modifier
             .align(Alignment.BottomEnd)
             .windowInsetsPadding(
                 LocalPlayerAwareWindowInsets.current
                     .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
             ),
     ) {
-        // Unattached backdrop, scoped to just these two buttons: never
-        // .layerBackdrop'd, so liquidGlass early-returns to its translucent
-        // frosted fallback instead of sampling the live NavHost-wide
-        // appBackdrop, which — since this composable is used on ordinary
-        // NavHost screens with no hero backdrop of their own to borrow —
-        // would be a RenderNode self-reference cycle. Same style as the nav
-        // bar's glass (liquidGlass + GlassCircleButton), just without real
-        // blur-through here.
-        val fabBackdrop = rememberLayerBackdrop()
-        CompositionLocalProvider(LocalAppBackdrop provides fabBackdrop) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(16.dp)
-        ) {
-            if (onRecognitionClick != null) {
-                GlassCircleButton(
-                    onClick = onRecognitionClick,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.mic),
-                        contentDescription = stringResource(R.string.recognize_music),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            GlassCircleButton(
-                onClick = onClick,
-                size = 56.dp,
-            ) {
-                Icon(
-                    painter = painterResource(icon),
-                    contentDescription = null,
-                )
-            }
-        }
-        }
+        FabColumn(icon = icon, onClick = onClick, onRecognitionClick = onRecognitionClick)
     }
 }
 
@@ -122,51 +119,14 @@ fun BoxScope.HideOnScrollFAB(
         visible = visible && lazyListState.isScrollingUp(),
         enter = FabEnterTransition,
         exit = FabExitTransition,
-        modifier =
-        Modifier
+        modifier = Modifier
             .align(Alignment.BottomEnd)
             .windowInsetsPadding(
                 LocalPlayerAwareWindowInsets.current
                     .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
             ),
     ) {
-        // Unattached backdrop, scoped to just these two buttons: never
-        // .layerBackdrop'd, so liquidGlass early-returns to its translucent
-        // frosted fallback instead of sampling the live NavHost-wide
-        // appBackdrop, which — since this composable is used on ordinary
-        // NavHost screens with no hero backdrop of their own to borrow —
-        // would be a RenderNode self-reference cycle. Same style as the nav
-        // bar's glass (liquidGlass + GlassCircleButton), just without real
-        // blur-through here.
-        val fabBackdrop = rememberLayerBackdrop()
-        CompositionLocalProvider(LocalAppBackdrop provides fabBackdrop) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(16.dp)
-        ) {
-            if (onRecognitionClick != null) {
-                GlassCircleButton(
-                    onClick = onRecognitionClick,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.mic),
-                        contentDescription = stringResource(R.string.recognize_music),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            GlassCircleButton(
-                onClick = onClick,
-                size = 56.dp,
-            ) {
-                Icon(
-                    painter = painterResource(icon),
-                    contentDescription = null,
-                )
-            }
-        }
-        }
+        FabColumn(icon = icon, onClick = onClick, onRecognitionClick = onRecognitionClick)
     }
 }
 
@@ -182,50 +142,13 @@ fun BoxScope.HideOnScrollFAB(
         visible = visible && scrollState.isScrollingUp(),
         enter = FabEnterTransition,
         exit = FabExitTransition,
-        modifier =
-        Modifier
+        modifier = Modifier
             .align(Alignment.BottomEnd)
             .windowInsetsPadding(
                 LocalPlayerAwareWindowInsets.current
                     .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
             ),
     ) {
-        // Unattached backdrop, scoped to just these two buttons: never
-        // .layerBackdrop'd, so liquidGlass early-returns to its translucent
-        // frosted fallback instead of sampling the live NavHost-wide
-        // appBackdrop, which — since this composable is used on ordinary
-        // NavHost screens with no hero backdrop of their own to borrow —
-        // would be a RenderNode self-reference cycle. Same style as the nav
-        // bar's glass (liquidGlass + GlassCircleButton), just without real
-        // blur-through here.
-        val fabBackdrop = rememberLayerBackdrop()
-        CompositionLocalProvider(LocalAppBackdrop provides fabBackdrop) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(16.dp)
-        ) {
-            if (onRecognitionClick != null) {
-                GlassCircleButton(
-                    onClick = onRecognitionClick,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.mic),
-                        contentDescription = stringResource(R.string.recognize_music),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            GlassCircleButton(
-                onClick = onClick,
-                size = 56.dp,
-            ) {
-                Icon(
-                    painter = painterResource(icon),
-                    contentDescription = null,
-                )
-            }
-        }
-        }
+        FabColumn(icon = icon, onClick = onClick, onRecognitionClick = onRecognitionClick)
     }
 }

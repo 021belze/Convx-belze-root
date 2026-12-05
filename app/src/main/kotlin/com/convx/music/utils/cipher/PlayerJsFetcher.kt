@@ -1,12 +1,29 @@
 package com.convx.music.utils.cipher
 
 import com.music.innertube.YouTube
+import com.music.innertube.models.IpVersion
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import timber.log.Timber
 import java.io.File
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 object PlayerJsFetcher {
     private const val TAG = "vivimusic_CipherFetcher"
@@ -15,8 +32,34 @@ object PlayerJsFetcher {
     private const val CACHE_TTL_MS = 6 * 60 * 60 * 1000L // 6 hours
 
     private val httpClient = OkHttpClient.Builder()
-        .proxy(YouTube.proxy)
+        .dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val addresses = Dns.SYSTEM.lookup(hostname)
+                return when (YouTube.ipVersion) {
+                    IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
+                    IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
+                    IpVersion.AUTO -> addresses
+                }
+            }
+        })
+        .proxySelector(object : ProxySelector() {
+            override fun select(uri: URI?): List<Proxy> = listOf(YouTube.proxy ?: Proxy.NO_PROXY)
+            override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {}
+        })
+        .proxyAuthenticator { _, response ->
+            val proxyAuth = YouTube.proxyAuth ?: return@proxyAuthenticator null
+            if (response.request.header("Proxy-Authorization") != null) return@proxyAuthenticator null
+            response.request.newBuilder()
+                .header("Proxy-Authorization", proxyAuth)
+                .build()
+        }
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
+
+    fun evictConnectionPool() {
+        runCatching { httpClient.connectionPool.evictAll() }
+    }
 
     // Regex to extract player hash from iframe_api response
     private val PLAYER_HASH_REGEX = Regex("""\\?/s\\?/player\\?/([a-zA-Z0-9_-]+)\\?/""")
@@ -122,36 +165,58 @@ object PlayerJsFetcher {
         }
     }
 
-    private fun fetchPlayerHash(): String? {
+    private suspend fun awaitResponse(request: Request): Response {
+        val call = httpClient.newCall(request)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
+    }
+
+    private suspend fun fetchPlayerHash(): String? {
         val request = Request.Builder()
             .url(IFRAME_API_URL)
             .header("User-Agent", "Mozilla/5.0")
             .build()
 
-        val response = httpClient.newCall(request).execute()
-        if (!response.isSuccessful) {
-            Timber.tag(TAG).e("iframe_api HTTP ${response.code}")
-            return null
-        }
+        return awaitResponse(request).use { response ->
+            if (!response.isSuccessful) {
+                Timber.tag(TAG).e("iframe_api HTTP ${response.code}")
+                return@use null
+            }
 
-        val body = response.body?.string() ?: return null
-        val match = PLAYER_HASH_REGEX.find(body)
-        return match?.groupValues?.get(1)
+            val body = response.body?.string() ?: return@use null
+            val match = PLAYER_HASH_REGEX.find(body)
+            match?.groupValues?.get(1)
+        }
     }
 
-    private fun downloadPlayerJs(hash: String): String? {
+    private suspend fun downloadPlayerJs(hash: String): String? {
         val url = PLAYER_JS_URL_TEMPLATE.format(hash)
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0")
             .build()
 
-        val response = httpClient.newCall(request).execute()
-        if (!response.isSuccessful) {
-            Timber.tag(TAG).e("player JS download HTTP ${response.code}")
-            return null
-        }
+        return awaitResponse(request).use { response ->
+            if (!response.isSuccessful) {
+                Timber.tag(TAG).e("player JS download HTTP ${response.code}")
+                return@use null
+            }
 
-        return response.body?.string()
+            response.body?.string()
+        }
     }
 }

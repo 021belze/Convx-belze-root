@@ -136,7 +136,7 @@
     <string name="vivimusic_canvas_desc">Replaces the static album artwork in the player with a looping animated video when one is available for the current song</string>
     <string name="canvas_source">Canvas source</string>
     <string name="canvas_source_auto">Auto</string>
-    <string name="canvas_source_auto_desc">Tries Echo Music first, then falls back to Apple Music, Convx, and Tidal. Picks the best match for the current song automatically</string>
+    <string name="canvas_source_auto_desc">Tries Apple Music first, then falls back to Tidal. Picks the best match for the current song automatically</string>
     <string name="canvas_source_echo_music">Echo Music</string>
     <string name="canvas_source_echo_music_desc">Uses the community-run Echo Music canvas database exclusively. Only shows a canvas if one has been contributed for the playing song</string>
     <string name="canvas_source_apple_music">Apple Music</string>
@@ -196,7 +196,7 @@
     <string name="v2_player_icon_more">V2 More</string>
     <string name="v2_player_icon_lyrics">V2 Lyrics</string>
     <string name="v2_player_icon_queue">V2 Queue</string>
-    <string name="v2_player_icon_volume">V2 Volume</string>
+    <string name="v2_player_icon_volume">V2 Audio Output</string>
     <string name="player_thumbnail_shadow">Thumbnail shadow</string>
     <string name="player_thumbnail_shadow_elevation">Shadow elevation</string>
     <string name="player_background_solid">Solid</string>
@@ -595,8 +595,8 @@
     <string name="error_title">Error</string>
     <string name="error_eq_apply_failed">Failed to apply EQ profile: %1$s</string>
 
-    <!-- ViviEqualizer Strings -->
-    <string name="vivi_equalizer">ViviEqualizer</string>
+    <!-- Convx Equalizer Strings -->
+    <string name="vivi_equalizer">Convx Equalizer</string>
     <string name="vivi_equalizer_desc">Pro-grade acoustic tuning &amp; effects</string>
     <string name="eq_simple">Simple</string>
     <string name="eq_advanced">Advanced</string>
@@ -604,7 +604,7 @@
     <string name="eq_label_mid">Mids</string>
     <string name="eq_label_treble">Treble</string>
     <string name="eq_preset_flat">Flat</string>
-    <string name="eq_preset_vivi_signature">Vivi Signature</string>
+    <string name="eq_preset_vivi_signature">Convx Signature</string>
     <string name="eq_preset_acoustic">Acoustic</string>
     <string name="eq_preset_spatial">3D Stage</string>
     <string name="eq_preset_bass_boost">Bass Boost</string>
@@ -621,9 +621,11 @@
     <string name="eq_preset_dirac_music">Dirac Music</string>
     <string name="eq_preset_dirac_movie">Dirac Movie</string>
     <string name="eq_preset_dirac_game">Dirac Game</string>
-    <string name="eq_enable_title">ViviEqualizer</string>
+    <string name="eq_enable_title">Convx Equalizer</string>
     <string name="eq_enable_summary">Toggle professional audio processing</string>
-    <string name="eq_label_vivi">Vivi Signature</string>
+    <string name="eq_label_vivi">Convx Signature</string>
+    <string name="lyrics_not_found_title">This song has no lyrics</string>
+    <string name="lyrics_not_found_subtitle">Enjoy this instrumental track without lyrics</string>
     <string name="eq_label_dolby">Dolby Atmos</string>
     <string name="eq_label_dirac">Dirac Audio</string>
     <string name="eq_reset">Reset</string>
@@ -919,6 +921,7 @@
     <string name="recognition_history">Recognition History</string>
     <string name="clear_recognition_history">Clear recognition history</string>
     <string name="clear_recognition_history_confirm">Are you sure you want to clear all recognition history?</string>
+    <string name="delete_recognition_history_confirm">Are you sure you want to delete \"%s\" from recognition history?</string>
     <string name="delete_from_history">Delete from history</string>
     <string name="re_listen">Re-listen</string>
     <string name="hold_to_recognize">Hold search icon to recognize music</string>
@@ -1169,7 +1172,7 @@
     <string name="home_background_animate">Blur on load</string>
     <string name="home_background_animate_desc">Start sharp, then ease into blur once the image loads</string>
     <string name="home_background_quality">Background quality</string>
-    <string name="home_background_quality_desc">How sharp a newly picked background is stored, relative to your screen\'s own resolution</string>
+    <string name="home_background_quality_desc">How sharp a newly picked static image is stored, relative to your screen\'s own resolution (does not affect video or GIF)</string>
     <string name="home_background_quality_reapply_hint">Applies to the next image or video you pick — re-pick your current background to apply a new quality to it</string>
     <string name="library_background">Library background</string>
     <string name="library_background_plain">Plain</string>
@@ -1229,7 +1232,7 @@
     <string name="saavn_fallback_to_youtube">Retry on YouTube if Saavn fails</string>
     <string name="saavn_fallback_to_youtube_desc">On: if no matching track or stream is found on JioSaavn, plays from YouTube instead. Off: playback fails instead of silently swapping to YouTube audio.</string>
     <string name="force_selected_quality">Force this quality</string>
-    <string name="force_selected_quality_desc">On: always use the quality selected above, even if a lossless module or Tidal would otherwise upgrade it to FLAC.</string>
+    <string name="force_selected_quality_desc">On: always use the quality selected above instead of auto-upgrading streams.</string>
     <string name="login_validation_failed_retrying">Couldn\'t confirm sign-in, retrying…</string>
     <string name="login_validation_failed_final">Sign-in failed. Go back and try again.</string>
     <string name="support_section">Support</string>
@@ -1304,4 +1307,48 @@
     <string name="sort_by_recent">Recently added</string>
     <string name="stats_local_counts">%1$d songs · %2$d albums · %3$d artists</string>
     <string name="btn_shuffle">Shuffle</string>
+    <string name="welcome_join_our">Join our</string>
+    <string name="welcome_community">Community</string>
+    <string name="welcome_community_desc">Convx is open-source and depends on community support to grow. Your help makes a difference!</string>
+    <string name="welcome_star_github">Star on GitHub</string>
+    <string name="welcome_star_github_desc">Help us reach more people by starring our repository.</string>
+    <string name="welcome_join_discord">Join Discord</string>
+    <string name="welcome_join_discord_desc">Get the latest updates and chat with the community.</string>
+    <string name="lyrics_badge_karaoke">Karaoke</string>
+    <string name="lyrics_badge_synced">Synced</string>
+    <string name="lyrics_badge_plain">Plain</string>
+    <string name="lyrics_badge_auto_tempo">Auto-Tempo</string>
+    <string name="lyrics_duration_exact">Exact</string>
+    <string name="standard_lyrics_blur_desc">Gradually blur distant lines on standard, fade, glow, slide, and karaoke lyrics (Android 12+)</string>
+    <string name="glass_device_unsupported_note">Liquid Glass shader effects require Android 12+ and sufficient RAM. A translucent tint fallback is used on this device.</string>
+    <string name="suggestions_region">Suggestions Region</string>
+    <string name="import_from_local_file">Import from local file</string>
+    <string name="test_api_key">Test API Key</string>
+    <string name="global_charts">Global Charts</string>
+    <string name="choose_suggestions_region">Choose Suggestions Region</string>
+    <string name="search_regions">Search regions…</string>
+    <string name="system_label">System</string>
+    <string name="system_default_region">System Default</string>
+    <string name="countries_and_regions">Countries &amp; Regions</string>
+    <string name="view_more_apple_music">View more on Apple Music</string>
+    <string name="trending_artists">Trending Artists</string>
+    <string name="trending_albums">Trending Albums</string>
+    <string name="trending_music_videos">Trending Music Videos</string>
+    <string name="previous_page">Previous</string>
+    <string name="next_page">Next</string>
+    <string name="in_app_browser">In-App Browser</string>
+    <string name="manual_cookie">Manual Cookie</string>
+    <string name="manual_cookie_desc">If in-app login is blocked by your network or browser security, you can log in once to open.spotify.com in your normal browser, copy the \'sp_dc\' cookie, and paste it below.</string>
+    <string name="sp_dc_cookie_label">sp_dc Cookie Value</string>
+    <string name="sp_dc_cookie_placeholder">AQ… or similar cookie value</string>
+    <string name="paste_from_clipboard">Paste from Clipboard</string>
+    <string name="connect_label">Connect</string>
+    <string name="anonymous_user">Anonymous</string>
+    <string name="logged_in_label">Logged In</string>
+    <string name="not_signed_in">Not signed in</string>
+    <string name="manage_account">Manage Account</string>
+    <string name="corner_radius_custom">Custom</string>
+    <string name="corner_radius_value">Value</string>
+    <string name="corner_radius_adjust">Or adjust Radius</string>
+    <string name="corner_radius_label">Corner Radius: %1$ddp</string>
 </resources>

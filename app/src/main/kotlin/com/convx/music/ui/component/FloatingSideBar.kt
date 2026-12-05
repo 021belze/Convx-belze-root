@@ -58,6 +58,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import com.convx.music.constants.AppBackgroundColorKey
+import com.convx.music.constants.AppTextColorKey
+import com.convx.music.utils.rememberPreference
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.layout.ContentScale
@@ -73,6 +77,7 @@ import coil3.compose.AsyncImage
 import com.convx.music.R
 import com.convx.music.ui.component.backdrop.catalog.utils.InteractiveHighlight
 import com.convx.music.ui.component.backdrop.drawBackdrop
+import com.convx.music.ui.component.backdrop.isRenderEffectSupported
 import com.convx.music.ui.component.backdrop.effects.blur
 import com.convx.music.ui.component.backdrop.effects.lens
 import com.convx.music.ui.component.backdrop.highlight.Highlight
@@ -223,10 +228,23 @@ fun AppFloatingSideBar(
         InteractiveHighlight(animationScope = animationScope, radiusScale = 0.3f)
     }
 
+    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
+    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
     val backgroundColor = when {
         useGlass -> Color.Transparent
         pureBlack -> Color.Black
+        appBackgroundColorInt != 0 -> {
+            val bg = Color(appBackgroundColorInt)
+            lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+        }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val panelContentColor = when {
+        appTextColorInt != 0 -> Color(appTextColorInt)
+        useGlass -> glassConfig.forSidePanel().textColor
+        pureBlack -> Color.White
+        appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+        else -> MaterialTheme.colorScheme.onSurface
     }
     // Collapsed rail is narrow and tall — a full capsule (same shape as the
     // tab rows/puck) reads as a pill, where the expanded panel's fixed 28dp
@@ -287,7 +305,7 @@ fun AppFloatingSideBar(
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 22.sp,
                     letterSpacing = 1.5.sp,
-                    color = glassConfig.textColor,
+                    color = panelContentColor,
                 )
             }
             Icon(
@@ -295,7 +313,7 @@ fun AppFloatingSideBar(
                 contentDescription = stringResource(
                     if (collapsed) R.string.expand_side_panel else R.string.collapse_side_panel
                 ),
-                tint = glassConfig.textColor.copy(alpha = 0.7f),
+                tint = panelContentColor.copy(alpha = 0.7f),
                 modifier = Modifier
                     .padding(end = if (collapsed) 0.dp else 16.dp)
                     .size(22.dp)
@@ -312,6 +330,7 @@ fun AppFloatingSideBar(
             onItemClick = onItemClick,
             useGlass = useGlass,
             backgroundColor = backgroundColor,
+            contentColor = panelContentColor,
             collapsed = collapsed,
             frozen = backdropFrozen,
             modifier = Modifier.padding(horizontal = 6.dp),
@@ -336,7 +355,7 @@ fun AppFloatingSideBar(
             ) {
                 Column {
                     sections.forEach { section ->
-                        SideBarSectionView(section = section, contentColor = glassConfig.textColor)
+                        SideBarSectionView(section = section, contentColor = panelContentColor)
                     }
                 }
             }
@@ -362,6 +381,7 @@ private fun SideNavTabs(
     onItemClick: (Screens, Boolean) -> Unit,
     useGlass: Boolean,
     backgroundColor: Color,
+    contentColor: Color,
     collapsed: Boolean,
     frozen: () -> Boolean,
     modifier: Modifier = Modifier,
@@ -373,8 +393,8 @@ private fun SideNavTabs(
     val glassConfig = LocalGlassEffectConfig.current
     val appleMusicUi = LocalAppleMusicUi.current
 
-    val selectedContentColor = glassConfig.textColor
-    val unselectedContentColor = glassConfig.textColor.copy(alpha = 0.75f)
+    val selectedContentColor = contentColor
+    val unselectedContentColor = contentColor.copy(alpha = 0.75f)
 
     // Same wash the phone puck uses: the configured colour, or one that follows
     // the theme rather than assuming a dark bar.
@@ -402,7 +422,13 @@ private fun SideNavTabs(
     if (tabsCount == 0) return
 
     val density = LocalDensity.current
-    val backdrop = if (useGlass) LocalAppBackdrop.current else null
+    val backdrop = if (useGlass && !shouldUseTranslucentGlassFallback(glassConfig.style, isRenderEffectSupported())) {
+        LocalAppBackdrop.current
+    } else {
+        null
+    }
+    val plainBlur = glassConfig.style == GlassStyle.BLUR
+    val puckScale = glassResolutionScale(glassConfig.sidePanelBlurRadius)
     val tabHeightPx = with(density) { SideTabHeight.toPx() }
 
     val hasSelection = tabs.any { it.selected }
@@ -454,24 +480,29 @@ private fun SideNavTabs(
                                 // is cut from the panel it sits in, and reading the
                                 // shared radius made it a window onto sharper content
                                 // than the frost around it.
-                                blur(glassConfig.sidePanelBlurRadius.dp.toPx())
-                                lens(
-                                    32f.dp.toPx(),
-                                    28f.dp.toPx(),
-                                    chromaticAberration = true,
-                                )
+                                blur(glassConfig.sidePanelBlurRadius.dp.toPx() * puckScale)
+                                if (!plainBlur) {
+                                    lens(
+                                        32f.dp.toPx() * puckScale,
+                                        28f.dp.toPx() * puckScale,
+                                        chromaticAberration = glassConfig.chromaticAberration,
+                                    )
+                                }
                             },
-                            highlight = {
-                                Highlight.Default.copy(alpha = PuckRestHighlightAlpha)
+                            highlight = if (!plainBlur) {
+                                { Highlight.Default.copy(alpha = PuckRestHighlightAlpha) }
+                            } else {
+                                null
                             },
                             shadow = { Shadow(alpha = PuckRestShadowAlpha) },
                             onDrawSurface = { drawRect(puckWash.copy(alpha = puckRestAlpha)) },
+                            backdropScale = puckScale,
                             frozen = frozen,
                         )
                     } else {
                         Modifier
                             .shadow(shape = SideRowShape, elevation = 3.dp)
-                            .background(backgroundColor.copy(alpha = 0.5f), SideRowShape)
+                            .background(contentColor.copy(alpha = 0.14f), SideRowShape)
                             .clip(SideRowShape)
                     }
                 )
@@ -518,10 +549,15 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
     onQueueClick: (() -> Unit)? = null,
 ) {
     val glassConfig = LocalGlassEffectConfig.current
-    val useGlass = glassConfig.isEnabledFor(GlassComponent.SIDE_PANEL) && isGlassAllowed()
+    val useGlass = glassConfig.isEnabledFor(GlassComponent.MINI_PLAYER) && isGlassAllowed()
+    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
     val pillShape = ContinuousRoundedRectangle(percent = 50)
 
-    val width = maxWidth * FloatingMiniPlayerWidthFraction
+    val width = if (maxWidth < 420.dp) {
+        (maxWidth - 16.dp).coerceAtLeast(0.dp)
+    } else {
+        maxWidth * FloatingMiniPlayerWidthFraction
+    }
     val height = (width * FloatingMiniPlayerAspect)
         .coerceIn(FloatingMiniPlayerMinHeight, FloatingMiniPlayerMaxHeight)
 
@@ -542,8 +578,12 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
 
     FloatingMiniPlayer(
         isInline = false,
-        // See AppNavigation: hardcoded white disappeared on light themes.
-        contentColor = if (useGlass) glassConfig.textColor else MaterialTheme.colorScheme.onSurface,
+        contentColor = when {
+            appTextColorInt != 0 -> Color(appTextColorInt)
+            useGlass -> glassConfig.textColor
+            pureBlack -> Color.White
+            else -> MaterialTheme.colorScheme.onSurface
+        },
         onClick = onClick,
         onLyricsClick = onLyricsClick,
         onQueueClick = onQueueClick,
@@ -566,8 +606,19 @@ fun SideBarAccountRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     collapsed: Boolean = false,
+    pureBlack: Boolean = false,
 ) {
-    val contentColor = LocalGlassEffectConfig.current.textColor
+    val glassConfig = LocalGlassEffectConfig.current
+    val useGlass = glassConfig.isEnabledFor(GlassComponent.SIDE_PANEL) && isGlassAllowed()
+    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
+    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
+    val contentColor = when {
+        appTextColorInt != 0 -> Color(appTextColorInt)
+        useGlass -> glassConfig.forSidePanel().textColor
+        pureBlack -> Color.White
+        appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -802,3 +853,6 @@ private fun Modifier.tapClickable(onClick: () -> Unit): Modifier {
         interactionSource = interactionSource,
     )
 }
+
+internal fun effectiveSideBarCollapsed(userCollapsed: Boolean, containerWidthDp: Float): Boolean =
+    userCollapsed || containerWidthDp < 600f

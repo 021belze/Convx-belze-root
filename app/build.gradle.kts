@@ -21,11 +21,23 @@ val appVersionRevision = (versionProps.getProperty("VERSION_REVISION") ?: "0").t
 val ciRunNumber = (project.findProperty("nightlyRun") as String?)?.toIntOrNull() ?: 0
 val effectiveRevision = if (ciRunNumber > 0) ciRunNumber else appVersionRevision
 
-// Stable releases always receive a higher tier modifier (999) so they cleanly upgrade over any beta/nightly run
+// 10,000-slot patch buckets:
+// - Pre-release CI betas (VERSION_REVISION=0) use 1..8,999 (below stable X.Y.Z at 9,000)
+// - Stable X.Y.Z uses 9,000
+// - Post-release hotfix/revision betas (VERSION_REVISION>0) use 9,001..9,999 (strictly above stable X.Y.Z and below X.Y.(Z+1))
 val isStable = ciRunNumber == 0 && appVersionRevision == 0
-val buildModifier = if (isStable) 999 else minOf(effectiveRevision, 899)
-val appVersionCode = (appVersionMajor * 10_000_000) + (appVersionMinor * 100_000) + (appVersionPatch * 1_000) + buildModifier
-val appVersionName = if (effectiveRevision > 0) "$appVersionMajor.$appVersionMinor.$appVersionPatch-beta-r$effectiveRevision" else "$appVersionMajor.$appVersionMinor.$appVersionPatch"
+val buildModifier = when {
+    isStable -> 9_000
+    ciRunNumber > 0 && appVersionRevision > 0 -> 9_000 + minOf(ciRunNumber, 999)
+    ciRunNumber > 0 -> minOf(ciRunNumber, 8_999)
+    else -> 9_000 + minOf(appVersionRevision, 999)
+}
+val appVersionCode = (appVersionMajor * 100_000_000) + (appVersionMinor * 1_000_000) + (appVersionPatch * 10_000) + buildModifier
+val appVersionName = when {
+    ciRunNumber > 0 -> "$appVersionMajor.$appVersionMinor.$appVersionPatch-beta-r$ciRunNumber"
+    appVersionRevision > 0 -> "$appVersionMajor.$appVersionMinor.$appVersionPatch.$appVersionRevision-beta"
+    else -> "$appVersionMajor.$appVersionMinor.$appVersionPatch"
+}
 
 plugins {
     id("com.android.application")
@@ -143,14 +155,15 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            buildConfigField("String", "ARCHITECTURE", "\"release\"")
         }
         debug {
             applicationIdSuffix = ".debug"
             isMinifyEnabled = true
             isShrinkResources = true
             isCrunchPngs = false
-            isDebuggable = false
+            // Keep debug non-debuggable by default so R8 full optimizations and ART fast path stay active
+            // (pass -Pdebuggable=true when attaching a debugger).
+            isDebuggable = (project.findProperty("debuggable") as String?)?.toBooleanStrictOrNull() == true
             signingConfig = if (file("persistent-debug.keystore").exists()) {
                 signingConfigs.getByName("persistentDebug")
             } else {
@@ -160,7 +173,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            buildConfigField("String", "ARCHITECTURE", "\"release\"")
         }
     }
 
@@ -258,7 +270,6 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 }
 
 dependencies {
-    implementation(libs.androidx.material3)
     implementation(libs.guava)
     implementation(libs.coroutines.guava)
     implementation(libs.concurrent.futures)
@@ -272,7 +283,7 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.util)
-    implementation(libs.compose.ui.tooling)
+    debugImplementation(libs.compose.ui.tooling)
     implementation(libs.compose.animation)
     implementation(libs.compose.reorderable)
 
@@ -322,23 +333,13 @@ dependencies {
     ksp(libs.hilt.compiler)
 
     implementation(project(":innertube"))
-    implementation(project(":kugou"))
     implementation(project(":lrclib"))
     implementation(project(":kizzy"))
     implementation(project(":lastfm"))
-    implementation(project(":betterlyrics"))
-    implementation(project(":simpmusic"))
-    implementation(project(":youlyplus"))
     implementation(project(":canvas"))
     implementation(project(":shazamkit"))
-    implementation(project(":artistvideo"))
     implementation(project(":applecanvas"))
-    implementation(project(":vivimusiccanvas"))
-    implementation(project(":paxsenixlyrics"))
-    implementation(project(":musixmatchlyrics"))
-    implementation(project(":jiosaavn"))
     implementation(project(":spotify"))
-    implementation(project(":spine"))
 
 
     implementation(libs.ktor.client.core)
@@ -394,7 +395,7 @@ tasks.register("bumpVersion") {
         )
 
         val newVersionName = "$major.$minor.$patch"
-        val newVersionCode = major * 10_000_000 + minor * 100_000 + patch * 1_000 + 999
+        val newVersionCode = major * 100_000_000 + minor * 1_000_000 + patch * 10_000 + 9_000
         println("Bumped $part: $appVersionName ($appVersionCode) -> $newVersionName ($newVersionCode)")
         println()
         println("Next steps:")

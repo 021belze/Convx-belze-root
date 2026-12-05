@@ -13,23 +13,29 @@ import com.convx.music.constants.InnerTubeCookieKey
 import com.convx.music.constants.YtmSyncKey
 import com.convx.music.utils.dataStore
 import com.convx.music.utils.get
-import kotlinx.coroutines.runBlocking
 
-fun Context.isSyncEnabled(): Boolean {
-    return runBlocking {
-        dataStore.get(YtmSyncKey, true) && isUserLoggedIn()
-    }
+fun String?.hasAuthCookie(): Boolean {
+    if (this.isNullOrBlank()) return false
+    val parsed = parseCookieString(this)
+    return "SAPISID" in parsed || "__Secure-1PAPISID" in parsed || "__Secure-3PAPISID" in parsed
 }
 
+fun Context.isSyncEnabled(): Boolean =
+    dataStore.get(YtmSyncKey, true) && isUserLoggedIn()
+
 fun Context.isUserLoggedIn(): Boolean {
-    return runBlocking {
-        val cookie = dataStore[InnerTubeCookieKey] ?: ""
-        "SAPISID" in parseCookieString(cookie) && isInternetConnected()
-    }
+    val cookie = dataStore[InnerTubeCookieKey] ?: ""
+    return cookie.hasAuthCookie() && isInternetConnected()
 }
 
 fun Context.isInternetConnected(): Boolean {
-    val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    val networkCapabilities = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
-    return networkCapabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: false
+    return try {
+        val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val networkCapabilities = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork)
+        networkCapabilities != null &&
+            networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    } catch (_: Exception) {
+        false
+    }
 }

@@ -10,6 +10,7 @@ import android.content.Intent
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -23,6 +24,98 @@ import com.convx.music.db.entities.Playlist
 import com.convx.music.db.entities.PlaylistSong
 import com.convx.music.ui.component.Material3MenuGroup
 import com.convx.music.ui.component.Material3MenuItemData
+
+@Composable
+private fun buildDownloadMenuItems(
+    downloadState: Int,
+    showDownloadItem: Boolean,
+    hasCompletedDownloads: Boolean,
+    onDownload: () -> Unit,
+    onRemoveDownload: (() -> Unit)?,
+    onDismiss: () -> Unit,
+): List<Material3MenuItemData> = buildList {
+    if (showDownloadItem) {
+        add(
+            when (downloadState) {
+                Download.STATE_COMPLETED -> Material3MenuItemData(
+                    title = { Text(stringResource(R.string.remove_download)) },
+                    description = { Text(stringResource(R.string.remove_download_playlist_desc)) },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.offline),
+                            contentDescription = null
+                        )
+                    },
+                    onClick = {
+                        (onRemoveDownload ?: onDownload)()
+                        onDismiss()
+                    }
+                )
+                Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> Material3MenuItemData(
+                    title = { Text(stringResource(R.string.downloading)) },
+                    description = { Text(stringResource(R.string.download_in_progress_desc)) },
+                    icon = {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.dp
+                        )
+                    },
+                    onClick = {
+                        onDownload()
+                        onDismiss()
+                    }
+                )
+                Download.STATE_FAILED -> Material3MenuItemData(
+                    title = { Text(stringResource(R.string.download_failed)) },
+                    description = { Text(stringResource(R.string.download_playlist_desc)) },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.error),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                    onClick = {
+                        onDownload()
+                        onDismiss()
+                    }
+                )
+                else -> Material3MenuItemData(
+                    title = { Text(stringResource(R.string.action_download)) },
+                    description = { Text(stringResource(R.string.download_playlist_desc)) },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.download),
+                            contentDescription = null
+                        )
+                    },
+                    onClick = {
+                        onDownload()
+                        onDismiss()
+                    }
+                )
+            }
+        )
+    }
+    if (downloadState != Download.STATE_COMPLETED && hasCompletedDownloads && onRemoveDownload != null) {
+        add(
+            Material3MenuItemData(
+                title = { Text(stringResource(R.string.remove_download)) },
+                description = { Text(stringResource(R.string.remove_download_playlist_desc)) },
+                icon = {
+                    Icon(
+                        painter = painterResource(R.drawable.offline),
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    onRemoveDownload()
+                    onDismiss()
+                }
+            )
+        )
+    }
+}
 
 /**
  * Menu for Local Playlist Screen
@@ -39,55 +132,22 @@ fun LocalPlaylistMenu(
     onDownload: () -> Unit,
     onModifyWithAi: () -> Unit,
     onQueue: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
+    onRemoveDownload: (() -> Unit)? = null,
 ) {
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
 
-    val downloadMenuItem = when (downloadState) {
-        Download.STATE_COMPLETED -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.remove_download)) },
-            description = { Text(stringResource(R.string.remove_download_playlist_desc)) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.offline),
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-        Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.downloading)) },
-            description = { Text(stringResource(R.string.download_in_progress_desc)) },
-            icon = {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-        else -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.action_download)) },
-            description = { Text(stringResource(R.string.download_playlist_desc)) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.download),
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-    }
+    val downloadMenuItems = buildDownloadMenuItems(
+        downloadState = downloadState,
+        showDownloadItem = showDownloadItem,
+        hasCompletedDownloads = hasCompletedDownloads,
+        onDownload = onDownload,
+        onRemoveDownload = onRemoveDownload,
+        onDismiss = onDismiss,
+    )
 
     val isYouTubePlaylist = playlist.playlist.browseId != null
 
@@ -148,7 +208,7 @@ fun LocalPlaylistMenu(
             )
         }
 
-        add(downloadMenuItem)
+        addAll(downloadMenuItems)
 
         if (playlist.playlist.isEditable) {
             add(
@@ -226,76 +286,45 @@ fun AutoPlaylistMenu(
     downloadState: Int,
     onQueue: () -> Unit,
     onDownload: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
+    onRemoveDownload: (() -> Unit)? = null,
 ) {
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
 
-    val downloadMenuItem = when (downloadState) {
-        Download.STATE_COMPLETED -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.remove_download)) },
-            description = { Text(stringResource(R.string.remove_download_playlist_desc)) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.offline),
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-        Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.downloading)) },
-            description = { Text(stringResource(R.string.download_in_progress_desc)) },
-            icon = {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-        else -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.action_download)) },
-            description = { Text(stringResource(R.string.download_playlist_desc)) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.download),
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-    }
+    val downloadMenuItems = buildDownloadMenuItems(
+        downloadState = downloadState,
+        showDownloadItem = showDownloadItem,
+        hasCompletedDownloads = hasCompletedDownloads,
+        onDownload = onDownload,
+        onRemoveDownload = onRemoveDownload,
+        onDismiss = onDismiss,
+    )
 
     Material3MenuGroup(
-        items = listOfNotNull(
+        items = buildList {
             if (!isGuest) {
-                Material3MenuItemData(
-                    title = { Text(stringResource(R.string.add_to_queue)) },
-                    description = { Text(stringResource(R.string.add_to_queue_desc)) },
-                    icon = {
-                        Icon(
-                            painter = painterResource(R.drawable.queue_music),
-                            contentDescription = null
-                        )
-                    },
-                    onClick = {
-                        onQueue()
-                        onDismiss()
-                    }
+                add(
+                    Material3MenuItemData(
+                        title = { Text(stringResource(R.string.add_to_queue)) },
+                        description = { Text(stringResource(R.string.add_to_queue_desc)) },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.queue_music),
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            onQueue()
+                            onDismiss()
+                        }
+                    )
                 )
-            } else null,
-            downloadMenuItem
-        )
+            }
+            addAll(downloadMenuItems)
+        }
     )
 }
 
@@ -307,76 +336,45 @@ fun TopPlaylistMenu(
     downloadState: Int,
     onQueue: () -> Unit,
     onDownload: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
+    onRemoveDownload: (() -> Unit)? = null,
 ) {
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
 
-    val downloadMenuItem = when (downloadState) {
-        Download.STATE_COMPLETED -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.remove_download)) },
-            description = { Text(stringResource(R.string.remove_download_playlist_desc)) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.offline),
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-        Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.downloading)) },
-            description = { Text(stringResource(R.string.download_in_progress_desc)) },
-            icon = {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-        else -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.action_download)) },
-            description = { Text(stringResource(R.string.download_playlist_desc)) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.download),
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-    }
+    val downloadMenuItems = buildDownloadMenuItems(
+        downloadState = downloadState,
+        showDownloadItem = showDownloadItem,
+        hasCompletedDownloads = hasCompletedDownloads,
+        onDownload = onDownload,
+        onRemoveDownload = onRemoveDownload,
+        onDismiss = onDismiss,
+    )
 
     Material3MenuGroup(
-        items = listOfNotNull(
+        items = buildList {
             if (!isGuest) {
-                Material3MenuItemData(
-                    title = { Text(stringResource(R.string.add_to_queue)) },
-                    description = { Text(stringResource(R.string.add_to_queue_desc)) },
-                    icon = {
-                        Icon(
-                            painter = painterResource(R.drawable.queue_music),
-                            contentDescription = null
-                        )
-                    },
-                    onClick = {
-                        onQueue()
-                        onDismiss()
-                    }
+                add(
+                    Material3MenuItemData(
+                        title = { Text(stringResource(R.string.add_to_queue)) },
+                        description = { Text(stringResource(R.string.add_to_queue_desc)) },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.queue_music),
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            onQueue()
+                            onDismiss()
+                        }
+                    )
                 )
-            } else null,
-            downloadMenuItem
-        )
+            }
+            addAll(downloadMenuItems)
+        }
     )
 }
 
@@ -388,75 +386,44 @@ fun CachePlaylistMenu(
     downloadState: Int,
     onQueue: () -> Unit,
     onDownload: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
+    onRemoveDownload: (() -> Unit)? = null,
 ) {
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
 
-    val downloadMenuItem = when (downloadState) {
-        Download.STATE_COMPLETED -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.remove_download)) },
-            description = { Text(stringResource(R.string.remove_download_playlist_desc)) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.offline),
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-        Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.downloading)) },
-            description = { Text(stringResource(R.string.download_in_progress_desc)) },
-            icon = {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-        else -> Material3MenuItemData(
-            title = { Text(stringResource(R.string.action_download)) },
-            description = { Text(stringResource(R.string.download_playlist_desc)) },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.download),
-                    contentDescription = null
-                )
-            },
-            onClick = {
-                onDownload()
-                onDismiss()
-            }
-        )
-    }
+    val downloadMenuItems = buildDownloadMenuItems(
+        downloadState = downloadState,
+        showDownloadItem = showDownloadItem,
+        hasCompletedDownloads = hasCompletedDownloads,
+        onDownload = onDownload,
+        onRemoveDownload = onRemoveDownload,
+        onDismiss = onDismiss,
+    )
 
     Material3MenuGroup(
-        items = listOfNotNull(
+        items = buildList {
             if (!isGuest) {
-                Material3MenuItemData(
-                    title = { Text(stringResource(R.string.add_to_queue)) },
-                    description = { Text(stringResource(R.string.add_to_queue_desc)) },
-                    icon = {
-                        Icon(
-                            painter = painterResource(R.drawable.queue_music),
-                            contentDescription = null
-                        )
-                    },
-                    onClick = {
-                        onQueue()
-                        onDismiss()
-                    }
+                add(
+                    Material3MenuItemData(
+                        title = { Text(stringResource(R.string.add_to_queue)) },
+                        description = { Text(stringResource(R.string.add_to_queue_desc)) },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.queue_music),
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            onQueue()
+                            onDismiss()
+                        }
+                    )
                 )
-            } else null,
-            downloadMenuItem
-        )
+            }
+            addAll(downloadMenuItems)
+        }
     )
 }

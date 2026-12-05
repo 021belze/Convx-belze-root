@@ -1,55 +1,31 @@
 package com.dpi
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentCallbacks
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import timber.log.Timber
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Manages activity lifecycle events and associated logic.
- * Provides hooks for monitoring and responding to activity lifecycle changes.
+ * Manages activity lifecycle events and associated logic without private API reflection
+ * or background timer loops.
  */
 abstract class ActivityLifecycleManager : BaseLifecycleContentProvider() {
 
-    private val activeActivities: MutableSet<Activity> =
-        Collections.newSetFromMap(ConcurrentHashMap())
+    private var isRegistered = false
 
-    private val handler = Handler(Looper.getMainLooper())
-
-    private val activityTimerRunnable: Runnable = object : Runnable {
-        override fun run() {
-            try {
-                activeActivities.forEach { activity ->
-                    try {
-                        onActivityTimer(activity)
-                    } catch (e: Exception) {
-                        Timber.tag(TAG).w(e, "Error in activity timer")
-                    }
-                }
-                handler.postDelayed(this, activityTimerDelayMillis.toLong())
-            } catch (e: Exception) {
-                Timber.tag(TAG).w(e, "Error in activity timer runnable")
+    fun registerWith(context: Context) {
+        if (isRegistered) return
+        val application = context.applicationContext as? Application ?: return
+        isRegistered = true
+        application.registerComponentCallbacks(object : ComponentCallbacks {
+            override fun onConfigurationChanged(newConfig: Configuration) {
+                this@ActivityLifecycleManager.onAppConfigurationChanged(application, newConfig)
             }
-        }
-    }
 
-    protected open val activityTimerDelayMillis: Int
-        get() = 3000
-
-    protected open fun onActivityTimer(activity: Activity) {}
-
-    override fun onCreate(): Boolean {
-        val application = getApplication() ?: return true
-
-        if (!onInit(application)) {
-            return true
-        }
-
+            override fun onLowMemory() {}
+        })
         application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 this@ActivityLifecycleManager.onActivityCreated(activity)
@@ -60,14 +36,10 @@ abstract class ActivityLifecycleManager : BaseLifecycleContentProvider() {
             }
 
             override fun onActivityResumed(activity: Activity) {
-                activeActivities.add(activity)
-                handler.removeCallbacksAndMessages(null)
-                handler.post(activityTimerRunnable)
                 this@ActivityLifecycleManager.onActivityResumed(activity)
             }
 
             override fun onActivityPaused(activity: Activity) {
-                activeActivities.remove(activity)
                 this@ActivityLifecycleManager.onActivityPaused(activity)
             }
 
@@ -81,36 +53,15 @@ abstract class ActivityLifecycleManager : BaseLifecycleContentProvider() {
                 this@ActivityLifecycleManager.onActivityDestroyed(activity)
             }
         })
-
-        return true
     }
 
-    protected open fun onInit(application: Application): Boolean = true
+    override fun onCreate(): Boolean = true
 
+    protected open fun onAppConfigurationChanged(application: Application, newConfig: Configuration) {}
     protected open fun onActivityCreated(activity: Activity) {}
     protected open fun onActivityStarted(activity: Activity) {}
     protected open fun onActivityResumed(activity: Activity) {}
     protected open fun onActivityPaused(activity: Activity) {}
     protected open fun onActivityStopped(activity: Activity) {}
     protected open fun onActivityDestroyed(activity: Activity) {}
-
-    companion object {
-        private val TAG = ActivityLifecycleManager::class.java.simpleName
-
-        @SuppressLint("PrivateApi")
-        private fun getApplication(): Application? {
-            return try {
-                val activityThreadClass = Class.forName("android.app.ActivityThread")
-                val activityThread = activityThreadClass
-                    .getMethod("currentActivityThread")
-                    .invoke(null)
-                activityThreadClass
-                    .getMethod("getApplication")
-                    .invoke(activityThread) as? Application
-            } catch (e: Exception) {
-                Timber.tag("AppUtils").w(e, "Failed to get Application instance")
-                null
-            }
-        }
-    }
 }

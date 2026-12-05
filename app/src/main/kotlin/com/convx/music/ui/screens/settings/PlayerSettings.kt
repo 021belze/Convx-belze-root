@@ -6,93 +6,47 @@
 package com.convx.music.ui.screens.settings
 
 import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Column
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Spacer
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.height
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.only
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.padding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.size
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.windowInsetsPadding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.rememberScrollState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.verticalScroll
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ExperimentalMaterial3Api
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Icon
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Slider
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.GlassSwitchCompat as Switch
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.SwitchDefaults
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Text
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TextButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBar
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBarScrollBehavior
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.getValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.remember
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.setValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Modifier
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.painterResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.pluralStringResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.stringResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.navigation.NavController
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.BuildConfig
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.LocalPlayerAwareWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.R
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AudioNormalizationKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AudioOffload
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AudioQuality
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AudioQualityKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.EnableSaavnStreamingKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.SaavnAudioQuality
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.SaavnAudioQualityKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
+import com.convx.music.constants.DownloadQualityKey
 import com.convx.music.constants.AutoDownloadOnLikeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.CrossfadeDurationKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AutoDjMixingEnabledKey
 import com.convx.music.constants.CreativeTransitionsEnabledKey
 import com.convx.music.constants.CompactPlayerInTabViewKey
@@ -100,61 +54,33 @@ import com.convx.music.constants.HideVolumeBarKey
 import com.convx.music.constants.LocalAlbumsByYearKey
 import com.convx.music.constants.LocalOnlyModeKey
 import com.convx.music.constants.CrossfadeEnabledKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.CrossfadeGaplessKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AutoLoadMoreKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AutoSkipNextOnErrorKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.DisableLoadMoreWhenRepeatAllKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.EnableGoogleCastKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.HistoryDuration
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.KeepScreenOn
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.PauseOnMute
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.PersistentQueueKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.PersistentShuffleAcrossQueuesKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.PreventDuplicateTracksInQueueKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.RememberShuffleAndRepeatKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ResumeOnBluetoothConnectKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SeekExtraSeconds
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShufflePlaylistFirstKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SimilarContent
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SkipSilenceInstantKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SkipSilenceKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.StopMusicOnTaskClearKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.DefaultDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.EnumDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.IconButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsGroup
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsItem
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberEnumPreference
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberPreference
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -166,6 +92,10 @@ fun PlayerSettings(
     val (audioQuality, onAudioQualityChange) = rememberEnumPreference(
         AudioQualityKey,
         defaultValue = AudioQuality.AUTO
+    )
+    val (downloadQuality, onDownloadQualityChange) = rememberEnumPreference(
+        DownloadQualityKey,
+        defaultValue = AudioQuality.HIGH
     )
     val (crossfadeEnabled, onCrossfadeEnabledChange) = rememberPreference(
         CrossfadeEnabledKey,
@@ -291,16 +221,11 @@ fun PlayerSettings(
         HistoryDuration,
         defaultValue = 30f
     )
-    val (saavnEnabled, _) = rememberPreference(
-        EnableSaavnStreamingKey,
-        defaultValue = false
-    )
-    val (saavnQuality, _) = rememberEnumPreference(
-        SaavnAudioQualityKey,
-        defaultValue = SaavnAudioQuality.QUALITY_320
-    )
 
     var showAudioQualityDialog by remember {
+        mutableStateOf(false)
+    }
+    var showDownloadQualityDialog by remember {
         mutableStateOf(false)
     }
 
@@ -313,6 +238,26 @@ fun PlayerSettings(
             },
             title = stringResource(R.string.audio_quality),
             current = audioQuality,
+            values = AudioQuality.values().toList(),
+            valueText = {
+                when (it) {
+                    AudioQuality.AUTO -> stringResource(R.string.audio_quality_auto)
+                    AudioQuality.HIGH -> stringResource(R.string.audio_quality_high)
+                    AudioQuality.LOW -> stringResource(R.string.audio_quality_low)
+                }
+            }
+        )
+    }
+
+    if (showDownloadQualityDialog) {
+        EnumDialog(
+            onDismiss = { showDownloadQualityDialog = false },
+            onSelect = {
+                onDownloadQualityChange(it)
+                showDownloadQualityDialog = false
+            },
+            title = stringResource(R.string.download_quality),
+            current = downloadQuality,
             values = AudioQuality.values().toList(),
             valueText = {
                 when (it) {
@@ -389,20 +334,19 @@ fun PlayerSettings(
                     },
                     onClick = { showAudioQualityDialog = true }
                 ))
-                // JioSaavn settings navigation
                 add(Material3SettingsItem(
-                    icon = painterResource(R.drawable.graphic_eq),
-                    title = { Text(stringResource(R.string.jiosaavn_settings)) },
+                    icon = painterResource(R.drawable.download),
+                    title = { Text(stringResource(R.string.download_quality)) },
                     description = {
                         Text(
-                            if (saavnEnabled) {
-                                saavnQuality.toLabel()
-                            } else {
-                                stringResource(R.string.jiosaavn_streaming_disabled)
+                            when (downloadQuality) {
+                                AudioQuality.AUTO -> stringResource(R.string.audio_quality_auto)
+                                AudioQuality.HIGH -> stringResource(R.string.audio_quality_high)
+                                AudioQuality.LOW -> stringResource(R.string.audio_quality_low)
                             }
                         )
                     },
-                    onClick = { navController.navigate("settings/player/jio") }
+                    onClick = { showDownloadQualityDialog = true }
                 ))
                 add(Material3SettingsItem(
                     icon = painterResource(R.drawable.linear_scale),
@@ -449,7 +393,7 @@ fun PlayerSettings(
                                     value = crossfadeDuration,
                                     onValueChange = onCrossfadeDurationChange,
                                     valueRange = 1f..15f,
-                                    steps = 14
+                                    steps = 13
                                 )
                             }
                         }
@@ -587,7 +531,7 @@ fun PlayerSettings(
                     onClick = { onCompactPlayerInTabViewChange(!compactPlayerInTabView) }
                 ))
                 add(Material3SettingsItem(
-                    icon = painterResource(R.drawable.local_songs),
+                    icon = painterResource(R.drawable.music_note),
                     title = { Text(stringResource(R.string.local_only_mode)) },
                     description = { Text(stringResource(R.string.local_only_mode_desc)) },
                     trailingContent = {
@@ -629,7 +573,7 @@ fun PlayerSettings(
                     onClick = { onLocalAlbumsByYearChange(!localAlbumsByYear) }
                 ))
                 add(Material3SettingsItem(
-                    icon = painterResource(R.drawable.local_songs),
+                    icon = painterResource(R.drawable.music_note),
                     title = { Text(stringResource(R.string.scan_local_files)) },
                     description = { Text(stringResource(R.string.scan_local_files_desc)) },
                     onClick = { navController.navigate("settings/scan_music") }

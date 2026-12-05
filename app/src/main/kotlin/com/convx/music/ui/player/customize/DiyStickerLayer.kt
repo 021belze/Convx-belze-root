@@ -93,7 +93,7 @@ fun DiyStickerContent(
     val offsetX = with(density) { (bounds.width * transform.x - sizeDp / 2).toPx() }
     val offsetY = with(density) { (bounds.height * transform.y - sizeDp / 2).toPx() }
 
-    val base = modifier
+    val base = Modifier
         .size(sizeDp)
         .graphicsLayer {
             translationX = offsetX
@@ -102,6 +102,7 @@ fun DiyStickerContent(
             alpha = sticker.opacity
             if (sticker.flipHorizontal) scaleX = -1f
         }
+        .then(modifier)
 
     when (sticker.kind) {
         DiyStickerKind.EMOJI -> Box(base) {

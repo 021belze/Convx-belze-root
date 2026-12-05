@@ -29,29 +29,39 @@ class LocalAlbumRadio(
     private var continuation: String? = null
     private var firstTimeLoaded: Boolean = false
 
+    private val isLocalOnly: Boolean
+        get() = albumWithSongs.album.isLocal || albumWithSongs.songs.any { it.song.isLocal }
+
     override suspend fun getInitialStatus(): Queue.Status = withContext(IO) {
+        val safeStartIndex = if (albumWithSongs.songs.isEmpty()) 0 else startIndex.coerceIn(0, albumWithSongs.songs.lastIndex)
         Queue.Status(
             title = albumWithSongs.album.title,
             items = albumWithSongs.songs.map { it.toMediaItem() },
-            mediaItemIndex = startIndex
+            mediaItemIndex = safeStartIndex
         )
     }
 
-    override fun hasNextPage(): Boolean = !firstTimeLoaded || continuation != null
+    override fun hasNextPage(): Boolean = !isLocalOnly && (!firstTimeLoaded || continuation != null)
 
     override suspend fun nextPage(): List<MediaItem> = withContext(IO) {
+        if (isLocalOnly) return@withContext emptyList()
         if (!firstTimeLoaded) {
             playlistId = YouTube.album(albumWithSongs.album.id).getOrThrow().album.playlistId
             val nextResult = YouTube.next(endpoint, continuation).getOrThrow()
             continuation = nextResult.continuation
             firstTimeLoaded = true
-            return@withContext nextResult.items.subList(
-                albumWithSongs.songs.size,
-                nextResult.items.size
-            ).map { it.toMediaItem() }
+            return@withContext sliceTailAfterAlbum(nextResult.items, albumWithSongs.songs.size)
+                .map { it.toMediaItem() }
         }
         val nextResult = YouTube.next(endpoint, continuation).getOrThrow()
         continuation = nextResult.continuation
         nextResult.items.map { it.toMediaItem() }
+    }
+
+    companion object {
+        internal fun <T> sliceTailAfterAlbum(items: List<T>, albumSongCount: Int): List<T> {
+            val fromIndex = albumSongCount.coerceAtLeast(0)
+            return if (fromIndex < items.size) items.subList(fromIndex, items.size) else emptyList()
+        }
     }
 }

@@ -12,6 +12,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.convx.music.db.MusicDatabase
 import com.convx.music.db.entities.SongAnalysisEntity
+import com.convx.music.extensions.setOffloadEnabled
 import com.convx.music.playback.audio.DelayAudioProcessor
 import com.convx.music.playback.audio.DjFilterAudioProcessor
 import com.convx.music.playback.audio.DjTailAudioProcessor
@@ -215,9 +216,38 @@ class DjEngine(
 
     /** A player moved to a new track: flush whatever the old one accumulated
      *  first, then restart analysis. */
-    fun onTrackChanged(player: Player, newMediaId: String?) {
+    fun onTrackChanged(player: Player, newMediaId: String?, startPositionMs: Long = 0L) {
         analyzingMediaId[player]?.let { captureEnergyProfile(player, it) }
-        analyzers[player]?.resetForTrack()
+        analyzers[player]?.resetForTrack(mediaId = newMediaId, startPositionMs = startPositionMs)
+        if (newMediaId != null) {
+            analyzingMediaId[player] = newMediaId
+        } else {
+            analyzingMediaId.remove(player)
+        }
+        publishState(newMediaId, nextMediaId = null)
+    }
+
+    /** Updates analyzer anchor if the user seeks or restores mid-track before
+     *  the initial analysis window has finished. */
+    fun onTrackSeeked(player: Player, positionMs: Long, mediaId: String? = player.currentMediaItem?.mediaId) {
+        val id = mediaId ?: return
+        if (hasAnalysis(id)) return
+        analyzingMediaId[player] = id
+        analyzers[player]?.resetForTrack(mediaId = id, startPositionMs = positionMs.coerceAtLeast(0L))
+    }
+
+    /** Prepare a non-active (e.g. crossfade incoming) player's analyzer with its
+     *  exact track id & start offset before setMediaItems/prepare(). */
+    fun prepareIncomingAnalysis(player: Player, mediaId: String?, startPositionMs: Long) {
+        if (mediaId != null) {
+            analyzingMediaId[player] = mediaId
+        }
+        analyzers[player]?.resetForTrack(mediaId = mediaId, startPositionMs = startPositionMs.coerceAtLeast(0L))
+    }
+
+    /** Update only [analyzingMediaId] on crossfade swap without resetting the
+     *  already-running incoming analyzer. */
+    fun onCrossfadeSwapped(player: Player, newMediaId: String?) {
         if (newMediaId != null) {
             analyzingMediaId[player] = newMediaId
         } else {
@@ -242,26 +272,38 @@ class DjEngine(
         )
     }
 
-    /** Fired from the audio renderer thread once a track has had enough audio
-     *  to analyze. Resolved against whichever player owns this analyzer's
-     *  CURRENT media item — looked up at call time, not capture time, since the
-     *  estimate belongs to whatever is playing when it completes. */
-    fun onAnalysisReady(analyzer: TrackAnalyzerAudioProcessor) {
+    fun onAnalysisReady(
+        analyzer: TrackAnalyzerAudioProcessor,
+        snapshot: TrackAnalyzerAudioProcessor.AnalysisSnapshot,
+    ) {
         scope.launch {
+            if (snapshot.generation != analyzer.currentGeneration) return@launch
             val owner = analyzers.entries.find { it.value === analyzer }?.key ?: return@launch
-            val mediaId = owner.currentMediaItem?.mediaId ?: return@launch
-            // Off the main thread as well as off the audio thread: the tempo
-            // search is heavy enough to drop a frame if it ran on either.
-            val (grid, key) = withContext(Dispatchers.Default) { analyzer.computeAnalysis() }
-            if (grid.bpm <= 0f && key.pitchClass < 0) return@launch
-            val analysis = TrackAnalysis(grid, key.takeIf { it.pitchClass >= 0 }, analyzer.energyProfile)
+            val mediaId = snapshot.mediaId ?: analyzingMediaId[owner] ?: owner.currentMediaItem?.mediaId ?: return@launch
+            val (grid, key) = withContext(Dispatchers.Default) {
+                BeatTracker.estimate(snapshot.beatSnapshot) to KeyDetector.estimate(snapshot.keySnapshot)
+            }
+            if (snapshot.generation != analyzer.currentGeneration) {
+                if (owner === probePlayer) releaseProbe()
+                return@launch
+            }
+            if (grid.bpm <= 0f && key.pitchClass < 0) {
+                if (owner === probePlayer) releaseProbe()
+                return@launch
+            }
+            val analysis = TrackAnalysis(grid, key.takeIf { it.pitchClass >= 0 }, snapshot.beatSnapshot.energyProfile)
             analyses[mediaId] = analysis
             persist(mediaId, analysis)
-            // Seeds the map for a player that never fired a transition event —
-            // the crossfade's secondary player is started before it is listened
-            // to, so this is its first chance to be recorded.
-            analyzingMediaId[owner] = mediaId
-            if (owner.currentMediaItem?.mediaId == mediaId) publishState(mediaId, null)
+            if (owner === probePlayer) {
+                releaseProbe()
+            } else if (analyzers.containsKey(owner)) {
+                // Only update active readout if this player is STILL tracking the same track.
+                if (analyzingMediaId[owner] == mediaId &&
+                    runCatching { owner.currentMediaItem?.mediaId }.getOrNull() == mediaId
+                ) {
+                    publishState(mediaId, null)
+                }
+            }
             Timber.tag(TAG).d(
                 "ANALYSED $mediaId | %.1f BPM conf=%.2f | anchor=%.0fms | key=%s | profile=%ds"
                     .format(
@@ -282,6 +324,7 @@ class DjEngine(
      * how to mix out — only exists once the track has actually got there.
      */
     fun captureEnergyProfile(player: Player, mediaId: String) {
+        if (analyzingMediaId[player] != mediaId) return
         val analyzer = analyzers[player] ?: return
         val profile = analyzer.energyProfile
         if (profile.isEmpty()) return
@@ -305,7 +348,7 @@ class DjEngine(
                 database.songAnalyses(missing, SongAnalysisEntity.CURRENT_ANALYSIS_VERSION)
             }.onSuccess { rows ->
                 for (row in rows) {
-                    analyses[row.id] = TrackAnalysis(
+                    val hydrated = TrackAnalysis(
                         grid = BeatGrid(row.bpm, row.anchorBeatMs, row.bpmConfidence),
                         key = if (row.keyIndex >= 0) {
                             MusicalKey(row.keyIndex, row.keyIsMinor, row.keyConfidence)
@@ -314,6 +357,10 @@ class DjEngine(
                         },
                         energyProfile = row.energyProfile,
                     )
+                    val existing = analyses[row.id]
+                    if (existing == null || hydrated.energyProfile.size > existing.energyProfile.size) {
+                        analyses[row.id] = hydrated
+                    }
                 }
                 if (rows.isNotEmpty()) Timber.tag(TAG).d("Hydrated ${rows.size} cached analyses")
             }.onFailure { Timber.tag(TAG).w(it, "Analysis hydrate failed") }
@@ -345,19 +392,12 @@ class DjEngine(
 
     fun analysisFor(mediaId: String?): TrackAnalysis? = mediaId?.let { analyses[it] }
 
+    fun currentProbeMediaId(): String? = probePlayer?.let { analyzingMediaId[it] }
+
     /**
      * Silently pre-plays [item] through a throwaway muted player at
      * [PROBE_SPEED]x so the analyzer can cache a grid for it well before the
      * real crossfade needs one.
-     *
-     * The probe rides the normal ResolvingDataSource chain, so YouTube
-     * resolution, lossless namespacing, Spine modules and the cache all work
-     * exactly as they do for real playback — which is why this exists instead
-     * of a separate MediaExtractor decode path.
-     *
-     * [guardMediaId] is the track that was playing when this was scheduled; if
-     * it has changed by the time the probe fires, the transition it was for is
-     * no longer happening.
      */
     fun schedulePreAnalysis(
         item: MediaItem,
@@ -365,26 +405,60 @@ class DjEngine(
         guardMediaId: String?,
         currentMediaId: () -> String?,
     ) {
-        if (afterMs <= 0L || hasAnalysis(item.mediaId)) return
+        releaseProbe()
+        if (hasAnalysis(item.mediaId)) return
+        val delayMs = afterMs.coerceAtLeast(0L)
         probeJob = scope.launch {
-            delay(afterMs)
+            if (delayMs > 0L) delay(delayMs)
             if (!isActive || currentMediaId() != guardMediaId) return@launch
             if (hasAnalysis(item.mediaId)) {
                 Timber.tag(TAG).d("PROBE skipped, ${item.mediaId} already analysed")
                 return@launch
             }
-            runCatching {
+            var createdProbe: Player? = null
+            try {
                 val probe = createProbePlayer()
+                createdProbe = probe
                 probePlayer = probe
+                analyzingMediaId[probe] = item.mediaId
+                analyzers[probe]?.resetForTrack(mediaId = item.mediaId, startPositionMs = 0L)
+                probe.addListener(object : Player.Listener {
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_ENDED && probePlayer === probe) {
+                            releaseProbe()
+                        }
+                    }
+
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        if (probePlayer === probe) {
+                            releaseProbe()
+                        }
+                    }
+                })
+                // Never offload the probe player: TrackAnalyzerAudioProcessor must see decoded PCM.
+                (probe as? androidx.media3.exoplayer.ExoPlayer)?.setOffloadEnabled(false)
                 probe.setMediaItem(item)
                 probe.volume = 0f
                 probe.playbackParameters = PlaybackParameters(PROBE_SPEED, 1f)
                 probe.prepare()
                 probe.playWhenReady = true
                 Timber.tag(TAG).d("Pre-analysing ${item.mediaId} at ${PROBE_SPEED}x")
-            }.onFailure {
-                Timber.tag(TAG).w(it, "DJ pre-analysis probe failed to start")
-                releaseProbe()
+                // Watchdog so a stalled network probe never leaks a decoder/player.
+                delay(25_000L)
+                if (probePlayer === probe) {
+                    Timber.tag(TAG).w("DJ pre-analysis probe timed out for ${item.mediaId}; releasing")
+                    releaseProbe()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                if (createdProbe != null && probePlayer === createdProbe) {
+                    releaseProbe()
+                }
+                throw e
+            } catch (t: Throwable) {
+                Timber.tag(TAG).w(t, "DJ pre-analysis probe failed to start")
+                if (createdProbe == null || probePlayer === createdProbe) {
+                    releaseProbe()
+                }
             }
         }
     }
@@ -449,13 +523,11 @@ class DjEngine(
      * the crossfade. All three effects are things a DJ does to the track that is
      * *leaving* — the incoming one is supposed to arrive clean.
      */
-    fun startTailEffect(outgoing: Player?, crossfadeMs: Long) {
+    fun startTailEffect(outgoing: Player?, incoming: Player?, crossfadeMs: Long) {
         tailJob?.cancel()
         tailJob = null
         if (!creativeEnabled || outgoing == null) return
 
-        // No measured beat, no effect. Guessing a tempo here means looping or
-        // freezing on a grid that has nothing to do with the music.
         val beatMs = analysisFor(outgoing.currentMediaItem?.mediaId)?.grid?.beatMs
             ?.takeIf { it > 0f } ?: return
 
@@ -463,28 +535,49 @@ class DjEngine(
             TransitionStyle.TRANSPARENT -> Unit
 
             TransitionStyle.TAPE_STOP -> {
-                Timber.tag(TAG).d("Tape stop over ${(beatMs * TAPE_STOP_BEATS).toLong()}ms")
-                tails[outgoing]?.startTapeStop((beatMs * TAPE_STOP_BEATS).toLong())
+                tailJob = scope.launch {
+                    awaitIncomingReady(incoming)
+                    if (!isActive || outgoing !== fadingOrNull(outgoing)) return@launch
+                    Timber.tag(TAG).d("Tape stop over ${(beatMs * TAPE_STOP_BEATS).toLong()}ms")
+                    tails[outgoing]?.startTapeStop((beatMs * TAPE_STOP_BEATS).toLong())
+                }
             }
 
             TransitionStyle.ECHO_FREEZE -> {
                 val echo = delays[outgoing] ?: return
-                Timber.tag(TAG).d("Echo freeze at ${(crossfadeMs * ECHO_FREEZE_AT).toLong()}ms into the fade")
-                // Two stages, and the timing matters as much as the order.
-                // Freezing an empty delay line produces silence, so the line is
-                // fed first; and freezing kills the dry signal outright, so it
-                // has to happen late in the fade. Freezing a beat in — as this
-                // first did — removed the outgoing track four seconds before
-                // the crossfade had finished handing over, leaving a hole.
+                val targetMs = (crossfadeMs * ECHO_FREEZE_AT).toLong().coerceAtLeast(beatMs.toLong())
+                Timber.tag(TAG).d("Echo freeze scheduled at ${targetMs}ms active playback into fade")
                 echo.frozen = false
                 echo.wetMix = ECHO_WET_MIX
                 tailJob = scope.launch {
-                    delay((crossfadeMs * ECHO_FREEZE_AT).toLong().coerceAtLeast(beatMs.toLong()))
-                    echo.frozen = true
+                    awaitIncomingReady(incoming)
+                    var elapsedActiveMs = 0L
+                    while (isActive && elapsedActiveMs < targetMs) {
+                        delay(50L)
+                        if (runCatching { outgoing.isPlaying }.getOrDefault(false)) {
+                            elapsedActiveMs += 50L
+                        }
+                    }
+                    if (isActive) {
+                        echo.frozen = true
+                    }
                 }
             }
         }
     }
+
+    private suspend fun awaitIncomingReady(incoming: Player?, maxWaitMs: Long = 3_000L) {
+        if (incoming == null) return
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < maxWaitMs) {
+            val state = runCatching { incoming.playbackState }.getOrNull() ?: return
+            if (state == Player.STATE_READY || state == Player.STATE_ENDED) return
+            delay(40L)
+        }
+    }
+
+    private fun fadingOrNull(player: Player): Player? =
+        if (analyzers.containsKey(player) || tails.containsKey(player) || delays.containsKey(player)) player else null
 
     /** Effects must never outlive their transition. */
     fun stopTailEffects(vararg players: Player?) {
@@ -502,13 +595,12 @@ class DjEngine(
         }
     }
 
-    fun clearActivePlan() {
-        // Recorded even when transparent, so a run of transparent mixes doesn't
-        // leave a stale creative move sitting at the head of the history.
+    fun clearActivePlan(currentMediaId: String? = null) {
         recentStyles.addFirst(activeStyle)
         while (recentStyles.size > STYLE_HISTORY) recentStyles.removeLast()
         activePlan = null
         activeStyle = TransitionStyle.TRANSPARENT
+        publishState(currentMediaId, null)
     }
 
     /** Keeps the readout honest when the feature is toggled at runtime. */
@@ -612,6 +704,8 @@ class DjEngine(
         recentStyles.clear()
         analyses.clear()
         activePlan = null
+        activeStyle = TransitionStyle.TRANSPARENT
+        _state.value = DjState()
     }
 
     companion object {

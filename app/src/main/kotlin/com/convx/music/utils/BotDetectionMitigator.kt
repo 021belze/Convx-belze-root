@@ -97,26 +97,41 @@ object BotDetectionMitigator {
 
         withContext(Dispatchers.IO) {
             // Snapshot locale so the new token is issued for the user's actual region.
+            // Keep existing visitorData intact while refreshing so concurrent requests
+            // never observe a null visitorData window mid-flight.
             val currentLocale = YouTube.locale
+            val previousVisitorData = YouTube.visitorData
 
-            // Clear only visitorData - minimal session change
-            YouTube.visitorData = null
-            
             YouTube.refreshVisitorData().onSuccess { newData ->
                 Timber.tag(TAG).i("New visitorData obtained successfully for region ${currentLocale.gl}.")
-                
+
                 // Persist to DataStore
                 CipherDeobfuscator.appContext?.dataStore?.edit { settings ->
                     settings[VisitorDataKey] = newData
                 }
             }.onFailure { e ->
                 Timber.tag(TAG).e(e, "Failed to refresh visitorData during rotation")
-                // Restore locale context if refresh failed
+                // Restore locale context and previous visitorData if refresh failed
                 YouTube.locale = currentLocale
+                YouTube.visitorData = previousVisitorData
             }
         }
-        
+
         failureCount.set(0)
+    }
+
+    private val PERMANENT_PLAYABILITY_SIGNATURES = listOf(
+        "video unavailable",
+        "private video",
+        "this video is private",
+        "members-only",
+        "join this channel",
+    )
+
+    fun isPermanentPlayabilityError(message: String?): Boolean {
+        if (message == null) return false
+        val lower = message.lowercase()
+        return PERMANENT_PLAYABILITY_SIGNATURES.any { lower.contains(it) }
     }
 
     /**
@@ -135,6 +150,41 @@ object BotDetectionMitigator {
         if (message == null) return false
         val lower = message.lowercase()
         return BOT_ERROR_SIGNATURES.any { lower.contains(it.lowercase()) }
+    }
+
+    /**
+     * Returns true if error (or any cause in its chain) represents a network/timeout failure
+     * rather than YouTube bot detection.
+     */
+    fun isNetworkOrTimeoutError(error: Throwable?): Boolean {
+        var current: Throwable? = error
+        var depth = 0
+        while (current != null && depth < 10) {
+            if (current is java.net.SocketTimeoutException ||
+                current is java.net.ConnectException ||
+                current is java.net.UnknownHostException ||
+                current is kotlinx.coroutines.TimeoutCancellationException
+            ) {
+                return true
+            }
+            if (current::class.java.simpleName.contains("Timeout", ignoreCase = true)) {
+                return true
+            }
+            if (current is java.io.IOException) {
+                val msg = current.message?.lowercase().orEmpty()
+                if (msg.contains("timeout") ||
+                    msg.contains("timed out") ||
+                    msg.contains("unable to resolve host") ||
+                    msg.contains("failed to connect") ||
+                    msg.contains("network is unreachable")
+                ) {
+                    return true
+                }
+            }
+            current = current.cause
+            depth++
+        }
+        return false
     }
 
     fun reset() {

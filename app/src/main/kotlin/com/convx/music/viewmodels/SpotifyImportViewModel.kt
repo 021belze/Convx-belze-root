@@ -118,9 +118,9 @@ class SpotifyImportViewModel @Inject constructor(
         }
     }
 
-    private suspend fun ensureAuthenticated(): SpotifySession {
+    private suspend fun ensureAuthenticated(forceRefresh: Boolean = false): SpotifySession {
         val session = getSession() ?: throw IllegalStateException("Not connected to Spotify")
-        if (session.accessToken != null && session.expiresAt > System.currentTimeMillis() + 60_000L) {
+        if (!forceRefresh && session.accessToken != null && session.expiresAt > System.currentTimeMillis() + 60_000L) {
             Spotify.accessToken = session.accessToken
             return session
         }
@@ -176,13 +176,19 @@ class SpotifyImportViewModel @Inject constructor(
                     runCatching { refreshWithCookies(session.spDc, session.spKey.orEmpty()) }
                         .onSuccess { loadSources() }
                         .onFailure { error ->
-                            logout()
-                            _uiState.update {
-                                it.copy(
-                                    isAuthenticated = false,
-                                    isLoading = false,
-                                    errorMessage = "Session expired. Please log in again."
-                                )
+                            val statusCode = (error as? Spotify.SpotifyException)?.statusCode
+                            if (statusCode == 401 || statusCode == 403) {
+                                logout(errorMessage = "Session expired. Please log in again.")
+                            } else {
+                                _uiState.update {
+                                    it.copy(
+                                        isAuthenticated = true,
+                                        accountName = session.accountName.orEmpty(),
+                                        accountAvatarUrl = session.accountAvatarUrl,
+                                        isLoading = false,
+                                        errorMessage = error.message ?: "Failed to refresh Spotify session"
+                                    )
+                                }
                             }
                         }
                 }
@@ -220,8 +226,8 @@ class SpotifyImportViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             try {
                 ensureAuthenticated()
-                val meResult = Spotify.me().getOrThrow()
-                val likedSongsResult = Spotify.likedSongs(limit = 1, offset = 0).getOrThrow()
+                val meResult = spotifyCallWithTokenRetry { Spotify.me().getOrThrow() }
+                val likedSongsResult = spotifyCallWithTokenRetry { Spotify.likedSongs(limit = 1, offset = 0).getOrThrow() }
 
                 val playlistsList = mutableListOf<SpotifyPlaylist>()
                 var offset = 0
@@ -230,10 +236,10 @@ class SpotifyImportViewModel @Inject constructor(
                     val page = spotifyCallWithTokenRetry {
                         Spotify.myPlaylists(limit = limit, offset = offset).getOrThrow()
                     }
-                    if (page.items.isEmpty()) break
+                    if (page.rawCount == 0) break
                     playlistsList.addAll(page.items)
-                    offset += page.items.size
-                    if (offset >= page.total || page.items.size < limit) break
+                    offset += page.rawCount
+                    if (offset >= page.total || page.rawCount < limit) break
                 }
 
                 _uiState.update {
@@ -257,16 +263,38 @@ class SpotifyImportViewModel @Inject constructor(
         }
     }
 
-    fun logout() {
+    fun logout(errorMessage: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             context.dataStore.edit { prefs ->
                 prefs.remove(SpotifySessionKey)
             }
             Spotify.accessToken = null
+            withContext(Dispatchers.Main) {
+                runCatching {
+                    val cookieManager = android.webkit.CookieManager.getInstance()
+                    val spotifyOrigins = listOf(
+                        "https://spotify.com",
+                        "https://open.spotify.com",
+                        "https://accounts.spotify.com",
+                    )
+                    for (origin in spotifyOrigins) {
+                        val existing = cookieManager.getCookie(origin).orEmpty()
+                        existing.split(";").forEach { cookie ->
+                            val name = cookie.substringBefore("=").trim()
+                            if (name.isNotEmpty()) {
+                                cookieManager.setCookie(origin, "$name=; Max-Age=0; path=/")
+                                cookieManager.setCookie(origin, "$name=; Max-Age=0; path=/; domain=.spotify.com")
+                            }
+                        }
+                    }
+                    cookieManager.flush()
+                }
+            }
             _uiState.update {
                 SpotifyImportUiState(
                     isAuthenticated = false,
-                    isLoading = false
+                    isLoading = false,
+                    errorMessage = errorMessage,
                 )
             }
         }
@@ -278,7 +306,7 @@ class SpotifyImportViewModel @Inject constructor(
                 if ((error as? Spotify.SpotifyException)?.statusCode != 401) {
                     throw error
                 }
-                ensureAuthenticated()
+                ensureAuthenticated(forceRefresh = true)
                 block()
             }
 
@@ -290,10 +318,10 @@ class SpotifyImportViewModel @Inject constructor(
             val page = spotifyCallWithTokenRetry {
                 Spotify.playlistTracks(playlistId, limit = limit, offset = offset).getOrThrow()
             }
-            if (page.items.isEmpty()) break
+            if (page.rawCount == 0) break
             tracks.addAll(page.items.mapNotNull { it.track })
-            offset += page.items.size
-            if (offset >= page.total || page.items.size < limit) break
+            offset += page.rawCount
+            if (offset >= page.total || page.rawCount < limit) break
         }
 
         return@withContext tracks.map { track ->
@@ -317,10 +345,10 @@ class SpotifyImportViewModel @Inject constructor(
             val page = spotifyCallWithTokenRetry {
                 Spotify.likedSongs(limit = limit, offset = offset).getOrThrow()
             }
-            if (page.items.isEmpty()) break
+            if (page.rawCount == 0) break
             tracks.addAll(page.items.map { it.track })
-            offset += page.items.size
-            if (offset >= page.total || page.items.size < limit) break
+            offset += page.rawCount
+            if (offset >= page.total || page.rawCount < limit) break
         }
 
         return@withContext tracks.map { track ->
@@ -478,6 +506,8 @@ class SpotifyImportViewModel @Inject constructor(
                                             resultMedia = fallbackBest.toMediaMetadata()
                                         }
                                     }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     reportException(e)
                                 } finally {

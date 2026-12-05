@@ -30,4 +30,24 @@ interface LyricsProvider {
     ) {
         getLyrics(id, title, artist, duration, album).onSuccess(callback)
     }
+
+    suspend fun getAllLyricsResults(
+        id: String,
+        title: String,
+        artist: String,
+        duration: Int,
+        album: String? = null,
+        callback: (LyricsResult) -> Unit,
+    ) {
+        getAllLyrics(id, title, artist, duration, album) { lyrics ->
+            callback(
+                LyricsResult(
+                    providerName = name,
+                    lyrics = lyrics,
+                    isWordSynced = lyrics.contains("<"),
+                    isSynced = lyrics.startsWith("["),
+                )
+            )
+        }
+    }
 }

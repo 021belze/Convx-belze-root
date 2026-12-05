@@ -28,6 +28,8 @@ import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.convx.music.utils.ArtworkProcessing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -57,35 +59,40 @@ fun AlbumGradient(
     }
 
     LaunchedEffect(thumbnailUrl) {
-        if (thumbnailUrl != null && albumGradientCache.get(thumbnailUrl) == null) {
-            withContext(Dispatchers.IO) {
-                try {
+        val url = thumbnailUrl ?: return@LaunchedEffect
+        val colors = try {
+            ArtworkProcessing.cached(
+                key = "albumGrad:$url",
+                lookup = { albumGradientCache.get(url) },
+            ) {
+                val bitmap = withContext(Dispatchers.IO) {
                     val request = ImageRequest.Builder(context)
-                        .data(thumbnailUrl)
+                        .data(url)
                         .size(100, 100)
                         .allowHardware(false)
                         .build()
-                    val result = context.imageLoader.execute(request)
-                    val bitmap = result.image?.toBitmap()
+                    context.imageLoader.execute(request).image?.toBitmap()
+                } ?: return@cached null
 
-                    if (bitmap != null) {
-                        val palette = withContext(Dispatchers.Default) {
-                            Palette.from(bitmap)
-                                .maximumColorCount(8)
-                                .resizeBitmapArea(100 * 100)
-                                .generate()
-                        }
-                        val colors = PlayerColorExtractor.extractGradientColors(
-                            palette = palette,
-                            fallbackColor = fallbackColorInt
-                        )
-                        albumGradientCache.put(thumbnailUrl, colors)
-                        extractedColors = colors
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
+                withContext(ArtworkProcessing.dispatcher) {
+                    val palette = Palette.from(bitmap)
+                        .maximumColorCount(8)
+                        .resizeBitmapArea(100 * 100)
+                        .generate()
+                    PlayerColorExtractor.extractGradientColors(
+                        palette = palette,
+                        fallbackColor = fallbackColorInt
+                    )
+                }.also { albumGradientCache.put(url, it) }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+        if (colors != null) {
+            extractedColors = colors
         }
     }
 

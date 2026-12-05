@@ -22,12 +22,16 @@ import io.ktor.client.plugins.*
 import io.ktor.client.plugins.compression.*
 import io.ktor.client.plugins.contentnegotiation.*
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.*
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.*
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.io.IOException
 import kotlinx.coroutines.delay
 import java.util.*
@@ -39,13 +43,24 @@ import kotlin.io.encoding.Base64
  */
 @OptIn(ExperimentalEncodingApi::class)
 class InnerTube {
+    private val connectionPool = okhttp3.ConnectionPool(
+        10, // maxIdleConnections
+        5, // keepAliveDuration
+        java.util.concurrent.TimeUnit.MINUTES
+    )
+
+    @Volatile
     private var httpClient = createClient()
+    private val clientLock = Any()
 
     var locale = YouTubeLocale(
         gl = Locale.getDefault().country,
         hl = Locale.getDefault().toLanguageTag()
     )
     var visitorData: String? = null
+        set(value) {
+            field = value?.takeIf { it.isNotBlank() && it != "null" }
+        }
     var dataSyncId: String? = null
         set(value) {
             // YouTube hands out DATASYNC_ID as "<id>||" (primary account) or
@@ -59,30 +74,37 @@ class InnerTube {
             // already-stored bad values.
             field = value?.takeIf { it.isNotBlank() && it != "null" }?.substringBefore("||")
         }
-    var cookie: String? = null
-        set(value) {
-            field = value
-            cookieMap = if (value == null) emptyMap() else parseCookieString(value)
-        }
-    private var cookieMap = emptyMap<String, String>()
+    private data class CookieState(
+        val raw: String?,
+        val map: Map<String, String>,
+    )
 
-    var proxy: Proxy? = null
+    @Volatile
+    private var cookieState = CookieState(null, emptyMap())
+
+    var cookie: String?
+        get() = cookieState.raw
         set(value) {
-            field = value
-            httpClient.close()
-            httpClient = createClient()
+            cookieState = CookieState(
+                raw = value,
+                map = if (value == null) emptyMap() else parseCookieString(value),
+            )
         }
-    
+
+    @Volatile
+    var proxy: Proxy? = null
+
+    @Volatile
     var proxyAuth: String? = null
 
+    @Volatile
     var ipVersion: IpVersion = IpVersion.AUTO
-        set(value) {
-            field = value
-            httpClient.close()
-            httpClient = createClient()
-        }
 
-    var useLoginForBrowse: Boolean = false
+    var useLoginForBrowse: Boolean = true
+
+    fun evictConnectionPool() {
+        connectionPool.evictAll()
+    }
 
     @OptIn(ExperimentalSerializationApi::class)
     private fun createClient() = HttpClient(OkHttp) {
@@ -105,13 +127,7 @@ class InnerTube {
         engine {
             config {
                 // Connection pool settings for better connection reuse
-                connectionPool(
-                    okhttp3.ConnectionPool(
-                        10, // maxIdleConnections
-                        5, // keepAliveDuration
-                        java.util.concurrent.TimeUnit.MINUTES
-                    )
-                )
+                connectionPool(connectionPool)
                 
                 // Timeout configurations
                 connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -123,14 +139,6 @@ class InnerTube {
                 
                 // Retry on connection failure
                 retryOnConnectionFailure(true)
-                
-                // Cache configuration for better performance
-                cache(
-                    okhttp3.Cache(
-                        directory = java.io.File(System.getProperty("java.io.tmpdir"), "http_cache"),
-                        maxSize = 50L * 1024L * 1024L // 50 MB
-                    )
-                )
                 
                 // Apply IP version filtering
                 dns(object : Dns {
@@ -144,18 +152,22 @@ class InnerTube {
                     }
                 })
 
-                // Apply proxy configuration
-                this@InnerTube.proxy?.let { proxyConfig ->
-                    proxy(proxyConfig)
-                }
-                
-                // Apply proxy authentication
-                this@InnerTube.proxyAuth?.let { auth ->
-                    proxyAuthenticator { _, response ->
-                        response.request.newBuilder()
-                            .header("Proxy-Authorization", auth)
-                            .build()
+                // Apply dynamic proxy configuration + auth (never requires client tear-down)
+                proxySelector(object : ProxySelector() {
+                    override fun select(uri: URI?): List<Proxy> =
+                        listOf(this@InnerTube.proxy ?: Proxy.NO_PROXY)
+
+                    override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {}
+                })
+
+                proxyAuthenticator { _, response ->
+                    val auth = this@InnerTube.proxyAuth ?: return@proxyAuthenticator null
+                    if (response.request.header("Proxy-Authorization") != null) {
+                        return@proxyAuthenticator null
                     }
+                    response.request.newBuilder()
+                        .header("Proxy-Authorization", auth)
+                        .build()
                 }
             }
         }
@@ -176,22 +188,44 @@ class InnerTube {
         }
     }
 
+    internal fun buildAuthorizationHeader(
+        cookies: Map<String, String> = cookieState.map,
+        origin: String = YouTubeClient.ORIGIN_YOUTUBE_MUSIC,
+        currentTimeSeconds: Long = System.currentTimeMillis() / 1000,
+    ): String? {
+        val hashes = buildList {
+            cookies["SAPISID"]?.let { v ->
+                add("SAPISIDHASH ${currentTimeSeconds}_${sha1("$currentTimeSeconds $v $origin")}")
+            }
+            cookies["__Secure-1PAPISID"]?.let { v ->
+                add("SAPISID1PHASH ${currentTimeSeconds}_${sha1("$currentTimeSeconds $v $origin")}")
+            }
+            cookies["__Secure-3PAPISID"]?.let { v ->
+                add("SAPISID3PHASH ${currentTimeSeconds}_${sha1("$currentTimeSeconds $v $origin")}")
+            }
+        }
+        return hashes.takeIf { it.isNotEmpty() }?.joinToString(" ")
+    }
+
     private fun HttpRequestBuilder.ytClient(client: YouTubeClient, setLogin: Boolean = false) {
         contentType(ContentType.Application.Json)
+        val isWebOrTvClient = client.clientName.startsWith("WEB") || client.clientName.startsWith("TVHTML5")
         headers {
             append("X-Goog-Api-Format-Version", "1")
             append("X-YouTube-Client-Name", client.clientId /* Not a typo. The Client-Name header does contain the client id. */)
             append("X-YouTube-Client-Version", client.clientVersion)
-            append("X-Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
-            append("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
+            if (isWebOrTvClient) {
+                append("X-Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
+                append("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
+            }
             visitorData?.let { append("X-Goog-Visitor-Id", it) }
             if (setLogin && client.loginSupported) {
-                cookie?.let { cookie ->
-                    append("cookie", cookie)
-                    if ("SAPISID" !in cookieMap) return@let
-                    val currentTime = System.currentTimeMillis() / 1000
-                    val sapisidHash = sha1("$currentTime ${cookieMap["SAPISID"]} ${YouTubeClient.ORIGIN_YOUTUBE_MUSIC}")
-                    append("Authorization", "SAPISIDHASH ${currentTime}_${sapisidHash}")
+                val cs = cookieState
+                cs.raw?.let { rawCookie ->
+                    append("cookie", rawCookie)
+                    buildAuthorizationHeader(cookies = cs.map)?.let { authHeader ->
+                        append("Authorization", authHeader)
+                    }
                 }
             }
         }
@@ -266,8 +300,13 @@ class InnerTube {
         playlistId: String?,
         signatureTimestamp: Int?,
         poToken: String? = null,
-    ) = withRetry {
+    ) = withRetry(maxAttempts = 2) {
         httpClient.post("player") {
+            timeout {
+                requestTimeoutMillis = 15_000
+                connectTimeoutMillis = 10_000
+                socketTimeoutMillis = 15_000
+            }
             ytClient(client, setLogin = true)
             setBody(
                 PlayerBody(

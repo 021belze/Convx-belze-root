@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -103,7 +104,7 @@ fun HomeHeroCard(
                 with(density) {
                     ImageRequest.Builder(context)
                         .data(thumbnailUrl)
-                        .size(maxWidth.roundToPx(), maxHeight.roundToPx())
+                        .size(maxWidth.roundToPx().coerceAtLeast(1), maxHeight.roundToPx().coerceAtLeast(1))
                         .crossfade(false)
                         .build()
                 }
@@ -125,31 +126,28 @@ fun HomeHeroCard(
             // the request out through a state write would be a write during composition,
             // which is how you get a recomposition loop.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.3f to Color.Transparent,
-                                    0.55f to Color.White.copy(alpha = 0.65f),
-                                    0.75f to Color.White,
-                                ),
-                                blendMode = BlendMode.DstIn,
-                            )
-                        },
-                ) {
-                    AsyncImage(
-                        model = request,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .blur(HeroFrostBlurRadius),
-                    )
-                }
+                val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                val cardWidthDp = maxWidth.value.coerceAtLeast(1f)
+                val cardHeightDp = maxHeight.value.coerceAtLeast(1f)
+                val frostBlurDp = HeroFrostBlurRadius.value * (screenWidthDp / cardWidthDp)
+                val frostAspect = (cardWidthDp / cardHeightDp).coerceAtLeast(0.1f)
+                BlurredBackdropImage(
+                    model = thumbnailUrl,
+                    screenBlurRadiusDp = frostBlurDp,
+                    contentScale = ContentScale.FillBounds,
+                    finish = {
+                        bakeRamp(
+                            it,
+                            frostAspect,
+                            flip = false,
+                            matrix = null,
+                            rampStops = floatArrayOf(0f, 0.3f, 0.55f, 0.75f, 1f),
+                            rampAlphas = floatArrayOf(0f, 0f, 0.65f, 1f, 1f),
+                        )
+                    },
+                    finishKey = "hero-frost-${"%.3f".format(frostAspect)}",
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
         }
 

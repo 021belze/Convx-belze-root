@@ -95,8 +95,12 @@ fun YouTubeAlbumMenu(
     val playerConnection = LocalPlayerConnection.current ?: return
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
-    val album by database.albumWithSongs(albumItem.id).collectAsState(initial = null)
-    val isPinned by database.speedDialDao.isPinned(albumItem.id).collectAsState(initial = false)
+    val album by remember(database, albumItem.id) {
+        database.albumWithSongs(albumItem.id)
+    }.collectAsState(initial = null)
+    val isPinned by remember(database, albumItem.id) {
+        database.speedDialDao.isPinned(albumItem.id)
+    }.collectAsState(initial = false)
     val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
@@ -150,15 +154,16 @@ fun YouTubeAlbumMenu(
 
     AddToPlaylistDialog(
         isVisible = showChoosePlaylistDialog,
-        onGetSong = { playlist ->
-            coroutineScope.launch(Dispatchers.IO) {
-                playlist.playlist.browseId?.let { playlistId ->
-                    album?.album?.playlistId?.let { addPlaylistId ->
-                        YouTube.addPlaylistToPlaylist(playlistId, addPlaylistId)
-                    }
-                }
+        onGetSong = {
+            val existing = album?.songs?.map { it.id }.orEmpty()
+            if (existing.isNotEmpty()) {
+                existing
+            } else {
+                YouTube.album(albumItem.id).getOrNull()?.let { albumPage ->
+                    database.withTransaction { insert(albumPage) }
+                    albumPage.songs.map { it.id }
+                }.orEmpty()
             }
-            album?.songs?.map { it.id }.orEmpty()
         },
         onDismiss = { showChoosePlaylistDialog = false }
     )
@@ -276,68 +281,80 @@ fun YouTubeAlbumMenu(
     ) {
         item {
             NewActionGrid(
-                actions = listOfNotNull(
+                actions = buildList {
                     if (!isGuest) {
-                        NewAction(
-                            icon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.play),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(28.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            text = stringResource(R.string.play),
-                            onClick = {
-                                onDismiss()
-                                album?.songs?.let { songs ->
-                                    if (songs.isNotEmpty()) {
-                                        playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId))
+                        add(
+                            NewAction(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.play),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                text = stringResource(R.string.play),
+                                onClick = {
+                                    onDismiss()
+                                    album?.songs?.let { songs ->
+                                        if (songs.isNotEmpty()) {
+                                            playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId))
+                                        }
                                     }
                                 }
-                            }
-                        )
-                        NewAction(
-                            icon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.shuffle),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(28.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            text = stringResource(R.string.shuffle),
-                            onClick = {
-                                onDismiss()
-                                album?.songs?.let { songs ->
-                                    if (songs.isNotEmpty()) {
-                                        playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId))
-                                    }
-                                }
-                            }
-                        )
-                    } else null,
-                    NewAction(
-                        icon = {
-                            Icon(
-                                painter = painterResource(R.drawable.share),
-                                contentDescription = null,
-                                modifier = Modifier.size(28.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        },
-                        text = stringResource(R.string.share),
-                        onClick = {
-                            onDismiss()
-                            val intent = Intent().apply {
-                                action = Intent.ACTION_SEND
-                                type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, albumItem.shareLink)
+                        )
+                        add(
+                            NewAction(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.shuffle),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                text = stringResource(R.string.shuffle),
+                                onClick = {
+                                    onDismiss()
+                                    album?.songs?.let { songs ->
+                                        if (songs.isNotEmpty()) {
+                                            playerConnection.service.getAutomix(albumItem.playlistId)
+                                            playerConnection.playQueue(
+                                                com.convx.music.playback.queues.ListQueue(
+                                                    title = albumItem.title,
+                                                    items = songs.shuffled().map(Song::toMediaItem),
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            )
+                        )
+                    }
+                    add(
+                        NewAction(
+                            icon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.share),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(28.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            text = stringResource(R.string.share),
+                            onClick = {
+                                onDismiss()
+                                val intent = Intent().apply {
+                                    action = Intent.ACTION_SEND
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, albumItem.shareLink)
+                                }
+                                context.startActivity(Intent.createChooser(intent, null))
                             }
-                            context.startActivity(Intent.createChooser(intent, null))
-                        }
+                        )
                     )
-                ),
+                },
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
                 columns = if (isGuest) 1 else 3
             )
@@ -397,10 +414,12 @@ fun YouTubeAlbumMenu(
                         }
                     ),
                     Material3MenuItemData(
-                        title = { 
+                        title = {
                             Text(
-                                text = if (isPinned) "Unpin from Speed dial" else "Pin to Speed dial" 
-                            ) 
+                                text = stringResource(
+                                    if (isPinned) R.string.unpin_from_speed_dial else R.string.pin_to_speed_dial
+                                )
+                            )
                         },
                         icon = {
                             Icon(
@@ -409,8 +428,9 @@ fun YouTubeAlbumMenu(
                             )
                         },
                         onClick = {
-                            coroutineScope.launch(Dispatchers.IO) {
-                                if (isPinned) {
+                            val pinnedNow = isPinned
+                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                                if (pinnedNow) {
                                     database.speedDialDao.delete(albumItem.id)
                                 } else {
                                     database.speedDialDao.insert(SpeedDialItem.fromYTItem(albumItem))

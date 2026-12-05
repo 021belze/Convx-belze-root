@@ -6,220 +6,108 @@
 package com.convx.music.ui.screens.settings
 
 import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.content.Intent
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.os.Build
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.provider.Settings
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.AnimatedVisibility
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Arrangement
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Column
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Row
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Spacer
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.height
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.padding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.size
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.windowInsetsPadding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.widthIn
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.rememberScrollState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.verticalScroll
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.AlertDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.BasicAlertDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Button
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Surface
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.MaterialTheme
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.DropdownMenuItem
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ExperimentalMaterial3Api
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ExposedDropdownMenuBox
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Icon
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.OutlinedTextField
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Slider
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.GlassSwitchCompat as Switch
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.SwitchDefaults
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Text
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TextButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBar
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBarScrollBehavior
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.Composable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.LaunchedEffect
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.getValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableFloatStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.remember
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.rememberCoroutineScope
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.setValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Alignment
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Modifier
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.platform.LocalContext
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.painterResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.stringResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.core.net.toUri
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.navigation.NavController
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.LocalPlayerAwareWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.R
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AppLanguageKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ContentCountryKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ContentLanguageKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SuggestionRegionKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SuggestionRegionSlugToName
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.screens.search.suggestions.SuggestionRegionSheet
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.CountryCodeToName
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.EnableBetterLyricsKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.EnableKugouKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.EnableLrcLibKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.EnableSimpMusicKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.EnableYouLyPlusKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.EnablePaxsenixKey
-import com.convx.music.constants.EnableMusixmatchKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.HideExplicitKey
 import com.convx.music.constants.DataSaverEnabledKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.HideVideoSongsKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.HideYoutubeShortsKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AlbumCanvasEnabledKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LanguageCodeToName
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LyricsProviderOrderKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ProxyEnabledKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ProxyPasswordKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ProxyTypeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ProxyUrlKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ProxyUsernameKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.QuickPicks
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.QuickPicksKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.RandomizeHomeOrderKey
 import com.convx.music.constants.ShowHomeMoodFiltersKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SYSTEM_DEFAULT
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowArtistDescriptionKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowArtistSubscriberCountKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowMonthlyListenersKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.ShowArtistVideoKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowArtistBackgroundVideoKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowWrappedCardKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.TopSize
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.EnumDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.IconButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsGroup
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsItem
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberEnumPreference
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberPreference
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.text.font.FontWeight
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import racra.compose.smooth_corner_rect_library.AbsoluteSmoothCornerShape
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.music.innertube.models.IpVersion
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.IpVersionKey
 
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.lyrics.LyricsProviderRegistry
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.DraggableLyricsProviderItem
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.DraggableLyricsProviderList
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableStateListOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.PlaybackLogManager
 import com.convx.music.utils.YTPlayerUtils
 import com.convx.music.utils.YouTubeClientProbe
@@ -230,11 +118,8 @@ import android.content.ClipboardManager
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontFamily
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.PlaybackLogsDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.collectAsState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import java.net.Proxy
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -260,7 +145,6 @@ fun ContentSettings(
     val (showArtistDescription, onShowArtistDescriptionChange) = rememberPreference(key = ShowArtistDescriptionKey, defaultValue = true)
     val (showArtistSubscriberCount, onShowArtistSubscriberCountChange) = rememberPreference(key = ShowArtistSubscriberCountKey, defaultValue = true)
     val (showMonthlyListeners, onShowMonthlyListenersChange) = rememberPreference(key = ShowMonthlyListenersKey, defaultValue = true)
-    val (showArtistVideo, onShowArtistVideoChange) = rememberPreference(key = ShowArtistVideoKey, defaultValue = true)
     val (showArtistBackgroundVideo, onShowArtistBackgroundVideoChange) = rememberPreference(key = ShowArtistBackgroundVideoKey, defaultValue = true)
     val (proxyEnabled, onProxyEnabledChange) = rememberPreference(key = ProxyEnabledKey, defaultValue = false)
     val (proxyType, onProxyTypeChange) = rememberEnumPreference(key = ProxyTypeKey, defaultValue = Proxy.Type.HTTP)
@@ -310,6 +194,7 @@ fun ContentSettings(
     if (showProxyConfigurationDialog) {
         var expandedDropdown by remember { mutableStateOf(false) }
 
+        var tempProxyType by rememberSaveable { mutableStateOf(proxyType) }
         var tempProxyUrl by rememberSaveable { mutableStateOf(proxyUrl) }
         var tempProxyUsername by rememberSaveable { mutableStateOf(proxyUsername) }
         var tempProxyPassword by rememberSaveable { mutableStateOf(proxyPassword) }
@@ -333,7 +218,7 @@ fun ContentSettings(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         OutlinedTextField(
-                            value = proxyType.name,
+                            value = tempProxyType.name,
                             onValueChange = {},
                             readOnly = true,
                             label = { Text(stringResource(R.string.proxy_type)) },
@@ -353,7 +238,7 @@ fun ContentSettings(
                                 DropdownMenuItem(
                                     text = { Text(type.name) },
                                     onClick = {
-                                        onProxyTypeChange(type)
+                                        tempProxyType = type
                                         expandedDropdown = false
                                     }
                                 )
@@ -410,6 +295,7 @@ fun ContentSettings(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        onProxyTypeChange(tempProxyType)
                         onProxyUrlChange(tempProxyUrl)
                         onProxyUsernameChange(if (authEnabled) tempProxyUsername else "")
                         onProxyPasswordChange(if (authEnabled) tempProxyPassword else "")
@@ -745,9 +631,16 @@ fun ContentSettings(
     }
 
     if (showClientProbeDialog) {
-        // Probes whatever is playing; falls back to a well-known always-available video
-        // so the check still works when nothing has been played yet.
-        val probeVideoId = LocalPlayerConnection.current?.mediaMetadata?.collectAsState()?.value?.id
+        // Probes whatever YouTube track is playing; skips local tracks and falls back to a
+        // well-known always-available video so the check still works offline/local/idle.
+        val currentTrackId = LocalPlayerConnection.current?.mediaMetadata?.collectAsState()?.value?.id
+        val probeVideoId = currentTrackId
+            ?.takeIf {
+                it.isNotBlank() &&
+                    !it.startsWith("content://") &&
+                    !it.startsWith("file://") &&
+                    !it.startsWith("local_")
+            }
             ?: FALLBACK_PROBE_VIDEO_ID
         LaunchedEffect(showClientProbeDialog, probeVideoId) {
             val results = YouTubeClientProbe.run(
@@ -841,10 +734,10 @@ fun ContentSettings(
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.globe_location_pin),
-                    title = { Text("Suggestions Region") },
+                    title = { Text(stringResource(R.string.suggestions_region)) },
                     description = {
                         Text(
-                            SuggestionRegionSlugToName.getOrElse(suggestionRegion) { "Global Charts" }
+                            SuggestionRegionSlugToName.getOrElse(suggestionRegion) { stringResource(R.string.global_charts) }
                         )
                     },
                     onClick = { showSuggestionSheet = true }
@@ -1001,27 +894,6 @@ fun ContentSettings(
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.slow_motion_video),
-                    title = { Text(stringResource(R.string.show_artist_video)) },
-                    description = { Text(stringResource(R.string.show_artist_video_desc)) },
-                    trailingContent = {
-                        Switch(
-                            checked = showArtistVideo,
-                            onCheckedChange = onShowArtistVideoChange,
-                            thumbContent = {
-                                Icon(
-                                    painter = painterResource(
-                                        id = if (showArtistVideo) R.drawable.check else R.drawable.close
-                                    ),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = { onShowArtistVideoChange(!showArtistVideo) }
-                ),
-                Material3SettingsItem(
-                    icon = painterResource(R.drawable.slow_motion_video),
                     title = { Text(stringResource(R.string.show_artist_background_video)) },
                     description = { Text(stringResource(R.string.show_artist_background_video_desc)) },
                     trailingContent = {
@@ -1081,12 +953,16 @@ fun ContentSettings(
                         icon = painterResource(R.drawable.language),
                         title = { Text(stringResource(R.string.app_language)) },
                         onClick = {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_APP_LOCALE_SETTINGS,
-                                    "package:${context.packageName}".toUri()
+                            try {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_APP_LOCALE_SETTINGS,
+                                        "package:${context.packageName}".toUri()
+                                    )
                                 )
-                            )
+                            } catch (_: Exception) {
+                                showAppLanguageDialog = true
+                            }
                         }
                     )
                 } else {
@@ -1182,7 +1058,6 @@ fun ContentSettings(
                     },
                     onClick = { onEnableLrclibChange(!enableLrclib) }
                 ),
-
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.lyrics),
                     title = { Text(stringResource(R.string.lyrics_provider_priority)) },

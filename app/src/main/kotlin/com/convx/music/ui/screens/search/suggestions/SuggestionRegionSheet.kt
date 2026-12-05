@@ -20,8 +20,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.convx.music.R
 import com.convx.music.constants.SuggestionRegionSlugToName
 import kotlinx.coroutines.launch
 
@@ -50,7 +52,7 @@ fun SuggestionRegionSheet(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = "Choose Suggestions Region",
+                text = stringResource(R.string.choose_suggestions_region),
                 style = MaterialTheme.typography.labelLarge
             )
             
@@ -62,11 +64,11 @@ fun SuggestionRegionSheet(
                         onSearch = {},
                         expanded = false,
                         onExpandedChange = {},
-                        placeholder = { Text("Search regions...") },
+                        placeholder = { Text(stringResource(R.string.search_regions)) },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.Search,
-                                contentDescription = "Search"
+                                contentDescription = stringResource(R.string.search)
                             )
                         },
                     )
@@ -88,7 +90,7 @@ fun SuggestionRegionSheet(
                 // System Default Section
                 item {
                     Text(
-                        text = "System",
+                        text = stringResource(R.string.system_label),
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
                     )
@@ -96,7 +98,7 @@ fun SuggestionRegionSheet(
                 item {
                     val isSelected = currentRegionSlug == "system"
                     RegionListItem(
-                        headlineContent = { Text("System Default") },
+                        headlineContent = { Text(stringResource(R.string.system_default_region)) },
                         selected = isSelected,
                         items = 1,
                         index = 0,
@@ -117,7 +119,7 @@ fun SuggestionRegionSheet(
 
                 item {
                     Text(
-                        text = "Countries & Regions",
+                        text = stringResource(R.string.countries_and_regions),
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(
                             top = 14.dp,

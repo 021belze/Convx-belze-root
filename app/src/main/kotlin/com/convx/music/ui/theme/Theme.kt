@@ -116,6 +116,11 @@ fun vivimusicTheme(
         val withBg = if (appBackgroundColorInt != 0) {
             val bg = Color(appBackgroundColorInt)
             val isBgLight = bg.luminance() > 0.5f
+            val containerLowest = if (isBgLight) {
+                androidx.compose.ui.graphics.lerp(bg, Color.White, 0.04f)
+            } else {
+                androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.2f)
+            }
             val container = if (isBgLight) {
                 androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.05f)
             } else {
@@ -126,29 +131,37 @@ fun vivimusicTheme(
             } else {
                 androidx.compose.ui.graphics.lerp(bg, Color.White, 0.12f)
             }
+            val containerHighest = if (isBgLight) {
+                androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.13f)
+            } else {
+                androidx.compose.ui.graphics.lerp(bg, Color.White, 0.18f)
+            }
             withBlack.copy(
                 surface = bg,
                 background = bg,
-                surfaceContainer = container,
+                surfaceContainerLowest = containerLowest,
                 surfaceContainerLow = bg,
+                surfaceContainer = container,
                 surfaceContainerHigh = containerHigh,
+                surfaceContainerHighest = containerHighest,
+                surfaceVariant = containerHigh,
             )
         } else withBlack
-        val withAccentText = withBg.accentText(themeColor, darkTheme)
-        // Theme screen's explicit text color, when set, replaces the accent-tinted
-        // text roles everywhere they're read from MaterialTheme.colorScheme — this
-        // is the single root override every screen's default Text() picks up, same
-        // mechanism accentText itself uses. Fill/control roles (primary, onPrimary)
-        // are left alone; only text roles change.
-        if (appTextColorInt != 0) withAccentText.flatText(Color(appTextColorInt)) else withAccentText
+        val effectiveDark = if (appBackgroundColorInt != 0) Color(appBackgroundColorInt).luminance() <= 0.5f else darkTheme
+        val withAccentText = withBg.accentText(themeColor, effectiveDark)
+        // Theme screen's explicit text color, when set and legible against the active background,
+        // replaces the accent-tinted text roles everywhere they're read from MaterialTheme.colorScheme.
+        val useCustomText = appTextColorInt != 0 &&
+            isReadableTextContrast(appTextColorInt, withBg.background.toArgb())
+        if (useCustomText) withAccentText.flatText(Color(appTextColorInt)) else withAccentText
     }
 
     val (selectedFont) = rememberPreference(SelectedFontKey, defaultValue = AppFont.SYSTEM.value)
     val customFont = rememberCustomFontFamily()
 
     val appFont = remember(selectedFont, customFont) {
-        when (AppFont.fromValue(selectedFont)) {
-            AppFont.SYSTEM -> customFont ?: FontFamily.Default
+        customFont ?: when (AppFont.fromValue(selectedFont)) {
+            AppFont.SYSTEM -> FontFamily.Default
             AppFont.GOOGLE_SANS -> GoogleSansFontFamily
             AppFont.SANS_FLEX -> SansFlexFontFamily
             AppFont.OUTFIT -> OutfitFontFamily
@@ -163,7 +176,12 @@ fun vivimusicTheme(
         // top bar (wordmark + every screen's title, including Settings) actually
         // reads, since it sits outside any screen's own theme scope.
         LocalAccentTextColor provides (
-            if (appTextColorInt != 0) Color(appTextColorInt) else accentTextColor(themeColor, darkTheme)
+            if (appTextColorInt != 0 && isReadableTextContrast(appTextColorInt, colorScheme.background.toArgb())) {
+                Color(appTextColorInt)
+            } else {
+                val effectiveDark = if (appBackgroundColorInt != 0) Color(appBackgroundColorInt).luminance() <= 0.5f else darkTheme
+                accentTextColor(themeColor, effectiveDark)
+            }
         ),
     ) {
         MaterialTheme(
@@ -241,6 +259,7 @@ private fun neutralSeed(swatches: List<Palette.Swatch>): Color {
  * from a background dispatcher.
  */
 fun extractThemeColorFromVideoFrame(videoUrl: String): Color? {
+    if (videoUrl.isBlank() || videoUrl.contains(".m3u8", ignoreCase = true)) return null
     val retriever = android.media.MediaMetadataRetriever()
     return try {
         retriever.setDataSource(videoUrl, emptyMap())
@@ -352,6 +371,27 @@ fun ColorScheme.accentText(accent: Color, dark: Boolean): ColorScheme {
  * picked color's own luminance rather than the theme's — a dark text color picked in
  * dark mode would otherwise leave black-on-dark button labels.
  */
+internal fun isReadableTextContrast(
+    textArgb: Int,
+    backgroundArgb: Int,
+    minRatio: Double = 2.0,
+): Boolean {
+    fun linearize(channel: Int): Double {
+        val c = (channel and 0xFF) / 255.0
+        return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+    }
+    fun relLuminance(argb: Int): Double {
+        val r = linearize(argb ushr 16)
+        val g = linearize(argb ushr 8)
+        val b = linearize(argb)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    val l1 = relLuminance(textArgb or 0xFF000000.toInt())
+    val l2 = relLuminance(backgroundArgb or 0xFF000000.toInt())
+    val ratio = (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
+    return ratio >= minRatio
+}
+
 fun ColorScheme.flatText(color: Color) = copy(
     onSurface = color,
     onBackground = color,
@@ -368,7 +408,12 @@ fun ColorScheme.flatText(color: Color) = copy(
 fun ColorScheme.pureBlack(apply: Boolean) =
     if (apply) copy(
         surface = Color.Black,
-        background = Color.Black
+        background = Color.Black,
+        surfaceContainerLowest = Color.Black,
+        surfaceContainerLow = Color.Black,
+        surfaceContainer = Color(0xFF0A0A0A),
+        surfaceContainerHigh = Color(0xFF121212),
+        surfaceContainerHighest = Color(0xFF1A1A1A),
     ) else this
 
 val ColorSaver = object : Saver<Color, Int> {

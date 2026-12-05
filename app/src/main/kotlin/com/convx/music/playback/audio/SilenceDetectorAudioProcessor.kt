@@ -7,6 +7,7 @@ package com.convx.music.playback.audio
 
 import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -14,23 +15,22 @@ import kotlin.math.abs
 
 /**
  * Lightweight PCM pass-through processor that detects long stretches of near-silence.
- * When [instantModeEnabled] is true and a silence block longer than [minSilenceDurationUs]
- * is detected, [onLongSilence] is invoked exactly once per silent segment.
+ * Extends [BaseAudioProcessor] so gapless format changes are staged until [onFlush].
  */
 @UnstableApi
-@Suppress("DEPRECATION")
 class SilenceDetectorAudioProcessor(
     private val minSilenceDurationUs: Long = 2_000_000L,
     private val silenceThreshold: Int = 256,
     private val onLongSilence: () -> Unit,
-) : AudioProcessor {
+) : BaseAudioProcessor() {
+
+    private var activeFormat: AudioProcessor.AudioFormat = AudioProcessor.AudioFormat.NOT_SET
+    private var pendingFormat: AudioProcessor.AudioFormat = AudioProcessor.AudioFormat.NOT_SET
+    private var hasPendingFormat = false
 
     private var sampleRate = 0
     private var channelCount = 0
-    private var encoding = C.ENCODING_INVALID
-
-    private var outputBuffer: ByteBuffer = EMPTY_BUFFER
-    private var inputEnded = false
+    private var isBigEndian = false
 
     @Volatile
     var instantModeEnabled: Boolean = false
@@ -41,73 +41,111 @@ class SilenceDetectorAudioProcessor(
     @Volatile
     private var inSilence: Boolean = false
 
-    private var notifiedThisSilence = false
+    @Volatile
+    private var notifiedThisSilence: Boolean = false
 
-    override fun configure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        sampleRate = inputAudioFormat.sampleRate
-        channelCount = inputAudioFormat.channelCount
-        encoding = inputAudioFormat.encoding
-
-        // Bypass if not 16-bit PCM (e.g. 24-bit, float, or passthrough)
-        if (encoding != C.ENCODING_PCM_16BIT) {
-            sampleRate = 0
-            channelCount = 0
-            return inputAudioFormat
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        val supported = (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
+            inputAudioFormat.encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN) &&
+            inputAudioFormat.sampleRate > 0 &&
+            inputAudioFormat.channelCount > 0
+        if (!supported) {
+            pendingFormat = AudioProcessor.AudioFormat.NOT_SET
+            hasPendingFormat = true
+            return AudioProcessor.AudioFormat.NOT_SET
         }
-
+        pendingFormat = inputAudioFormat
+        hasPendingFormat = true
+        if (activeFormat == AudioProcessor.AudioFormat.NOT_SET) {
+            promoteFormat(pendingFormat)
+            hasPendingFormat = false
+        }
         return inputAudioFormat
     }
 
-    override fun isActive(): Boolean = encoding == C.ENCODING_PCM_16BIT
+    override fun onFlush() {
+        val target = if (hasPendingFormat) {
+            hasPendingFormat = false
+            pendingFormat
+        } else {
+            activeFormat
+        }
+        promoteFormat(target)
+        clearSilenceState()
+    }
 
-    override fun queueInput(inputBuffer: ByteBuffer) {
-        if (!inputBuffer.hasRemaining()) {
-            outputBuffer = EMPTY_BUFFER
+    override fun onReset() {
+        activeFormat = AudioProcessor.AudioFormat.NOT_SET
+        pendingFormat = AudioProcessor.AudioFormat.NOT_SET
+        hasPendingFormat = false
+        sampleRate = 0
+        channelCount = 0
+        isBigEndian = false
+        clearSilenceState()
+    }
+
+    private fun promoteFormat(format: AudioProcessor.AudioFormat) {
+        if (format == AudioProcessor.AudioFormat.NOT_SET) {
+            activeFormat = AudioProcessor.AudioFormat.NOT_SET
+            sampleRate = 0
+            channelCount = 0
+            isBigEndian = false
             return
         }
+        activeFormat = format
+        sampleRate = format.sampleRate
+        channelCount = format.channelCount
+        isBigEndian = format.encoding == C.ENCODING_PCM_16BIT_BIG_ENDIAN
+    }
 
-        // Analyze the incoming PCM for silence without mutating the buffer position.
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining == 0) return
+
         if (instantModeEnabled && sampleRate > 0 && channelCount > 0) {
             detectSilence(inputBuffer)
         } else {
             clearSilenceState()
         }
 
-        val out = replaceOutputBuffer(inputBuffer.remaining())
+        val out = replaceOutputBuffer(remaining)
         out.put(inputBuffer)
         out.flip()
     }
 
     private fun detectSilence(inputBuffer: ByteBuffer) {
-        // Ensure predictable endian access for getShort(index).
-        inputBuffer.order(ByteOrder.LITTLE_ENDIAN)
+        val previousOrder = inputBuffer.order()
+        inputBuffer.order(if (isBigEndian) ByteOrder.BIG_ENDIAN else ByteOrder.LITTLE_ENDIAN)
+        try {
+            val frameCount = inputBuffer.remaining() / 2 / channelCount
+            val basePosition = inputBuffer.position()
 
-        val frameCount = inputBuffer.remaining() / 2 / channelCount
-        val basePosition = inputBuffer.position()
-
-        repeat(frameCount) { frameIndex ->
-            var framePeak = 0
-            repeat(channelCount) { channelIndex ->
-                val sampleIndex = basePosition + (frameIndex * channelCount + channelIndex) * 2
-                val sampleValue = abs(inputBuffer.getShort(sampleIndex).toInt())
-                if (sampleValue > framePeak) {
-                    framePeak = sampleValue
-                }
-            }
-
-            if (framePeak < silenceThreshold) {
-                consecutiveSilentFrames++
-                val silentDurationUs = (consecutiveSilentFrames * 1_000_000L) / sampleRate
-                if (silentDurationUs >= minSilenceDurationUs) {
-                    inSilence = true
-                    if (!notifiedThisSilence) {
-                        notifiedThisSilence = true
-                        onLongSilence()
+            repeat(frameCount) { frameIndex ->
+                var framePeak = 0
+                repeat(channelCount) { channelIndex ->
+                    val sampleIndex = basePosition + (frameIndex * channelCount + channelIndex) * 2
+                    val sampleValue = abs(inputBuffer.getShort(sampleIndex).toInt())
+                    if (sampleValue > framePeak) {
+                        framePeak = sampleValue
                     }
                 }
-            } else {
-                clearSilenceState()
+
+                if (framePeak < silenceThreshold) {
+                    consecutiveSilentFrames++
+                    val silentDurationUs = (consecutiveSilentFrames * 1_000_000L) / sampleRate
+                    if (silentDurationUs >= minSilenceDurationUs) {
+                        inSilence = true
+                        if (!notifiedThisSilence) {
+                            notifiedThisSilence = true
+                            onLongSilence()
+                        }
+                    }
+                } else {
+                    clearSilenceState()
+                }
             }
+        } finally {
+            inputBuffer.order(previousOrder)
         }
     }
 
@@ -122,44 +160,4 @@ class SilenceDetectorAudioProcessor(
     }
 
     fun isCurrentlySilent(): Boolean = inSilence
-
-    override fun queueEndOfStream() {
-        inputEnded = true
-    }
-
-    override fun getOutput(): ByteBuffer {
-        val output = outputBuffer
-        outputBuffer = EMPTY_BUFFER
-        return output
-    }
-
-    override fun isEnded(): Boolean = inputEnded && outputBuffer === EMPTY_BUFFER
-
-    @Deprecated("Deprecated in AudioProcessor")
-    override fun flush() {
-        outputBuffer = EMPTY_BUFFER
-        inputEnded = false
-        clearSilenceState()
-    }
-
-    @Deprecated("Deprecated in AudioProcessor")
-    override fun reset() {
-        flush()
-        sampleRate = 0
-        channelCount = 0
-        encoding = C.ENCODING_INVALID
-    }
-
-    private fun replaceOutputBuffer(size: Int): ByteBuffer {
-        if (outputBuffer.capacity() < size) {
-            outputBuffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
-        } else {
-            outputBuffer.clear()
-        }
-        return outputBuffer
-    }
-
-    companion object {
-        private val EMPTY_BUFFER: ByteBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder())
-    }
 }

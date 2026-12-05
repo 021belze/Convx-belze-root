@@ -44,6 +44,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -175,9 +178,8 @@ import com.convx.music.constants.PureBlackHeroBackgroundKey
 import com.convx.music.utils.rememberPreference
 import com.convx.music.viewmodels.ArtistViewModel
 import com.valentinilk.shimmer.shimmer
-import com.convx.music.artistvideo.ArtistVideo
+import com.convx.music.ui.component.ArtistVideo
 import com.convx.music.constants.DataSaverEnabledKey
-import com.convx.music.constants.ShowArtistVideoKey
 import com.convx.music.constants.ShowArtistBackgroundVideoKey
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
@@ -205,18 +207,16 @@ fun ArtistScreen(
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
     val artistPage = viewModel.artistPage
+    val isLoading by viewModel.isLoading.collectAsState()
+    val error by viewModel.error.collectAsState()
     val libraryArtist by viewModel.libraryArtist.collectAsState()
     val librarySongs by viewModel.librarySongs.collectAsState()
     val libraryAlbums by viewModel.libraryAlbums.collectAsState()
-    val artistVideoUrl by viewModel.artistVideoUrl.collectAsState()
-    val artistVideoSong by viewModel.artistVideoSong.collectAsState()
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
     val showArtistDescription by rememberPreference(key = ShowArtistDescriptionKey, defaultValue = true)
     val showArtistSubscriberCount by rememberPreference(key = ShowArtistSubscriberCountKey, defaultValue = true)
     val showMonthlyListeners by rememberPreference(key = ShowMonthlyListenersKey, defaultValue = true)
     val dataSaverEnabled by rememberPreference(key = DataSaverEnabledKey, defaultValue = false)
-    val showArtistVideoPref by rememberPreference(key = ShowArtistVideoKey, defaultValue = true)
-    val showArtistVideo = if (dataSaverEnabled) false else showArtistVideoPref
     val showArtistBackgroundVideoPref by rememberPreference(key = ShowArtistBackgroundVideoKey, defaultValue = true)
     val showArtistBackgroundVideo = if (dataSaverEnabled) false else showArtistBackgroundVideoPref
 
@@ -231,21 +231,7 @@ fun ArtistScreen(
         -(systemBarsTopPadding + AppBarHeight).roundToPx()
     }
 
-    // How far the list has scrolled past the hero art, 0..1 — drives the
-    // floating back/share chrome's scrim from transparent (over the art) to
-    // a solid dark shade (over regular content), same progressive treatment
-    // as the app's other collapsing top bars.
     val chromeScrimThresholdPx = with(density) { 220.dp.toPx() }
-    val chromeScrimAlpha by remember {
-        derivedStateOf {
-            val scrolledPx = if (lazyListState.firstVisibleItemIndex == 0) {
-                lazyListState.firstVisibleItemScrollOffset.toFloat()
-            } else {
-                chromeScrimThresholdPx
-            }
-            (scrolledPx / chromeScrimThresholdPx).coerceIn(0f, 1f)
-        }
-    }
 
     LaunchedEffect(libraryArtist) {
         // always show local page for local artists. Show local page remote artist when offline
@@ -365,7 +351,28 @@ fun ArtistScreen(
             contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
         ) {
             if (artistPage == null && !showLocal) {
-                item(key = "shimmer") {
+                if (error != null && !isLoading && librarySongs.isEmpty()) {
+                    item(key = "error") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 96.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = error ?: stringResource(R.string.error_unknown),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = onTint.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center,
+                            )
+                            Button(onClick = { viewModel.retry() }) {
+                                Text(text = stringResource(R.string.retry))
+                            }
+                        }
+                    }
+                } else {
+                    item(key = "shimmer") {
                     ShimmerHost (
                         modifier = Modifier
                             .offset {
@@ -449,17 +456,21 @@ fun ArtistScreen(
                         }
                     }
                 }
+                }
             } else {
                 item(key = "header") {
                     val thumbnail = artistPage?.artist?.thumbnail ?: libraryArtist?.artist?.thumbnailUrl
                     val artistName = artistPage?.artist?.title ?: libraryArtist?.artist?.name
 
-                    var backgroundVideoUrl by remember { mutableStateOf<String?>(null) }
+                    var backgroundVideoUrl by remember(artistName) { mutableStateOf<String?>(null) }
                     LaunchedEffect(artistName, showArtistBackgroundVideo) {
                         if (artistName != null && showArtistBackgroundVideo) {
-                            withContext(Dispatchers.IO) {
-                                backgroundVideoUrl = AppleMusicArtistBackgroundProvider.getByArtistName(artistName)
+                            val fetched = withContext(Dispatchers.IO) {
+                                AppleMusicArtistBackgroundProvider.getByArtistName(artistName)
                             }
+                            backgroundVideoUrl = fetched
+                        } else {
+                            backgroundVideoUrl = null
                         }
                     }
 
@@ -586,28 +597,6 @@ fun ArtistScreen(
                                         .padding(bottom = 16.dp)
                                 ) {
 
-                                    //artist video
-                                    if (showArtistVideo && !(showArtistBackgroundVideo && backgroundVideoUrl != null)) {
-                                        artistVideoUrl?.let { videoUrl ->
-                                            artistPage?.artist?.radioEndpoint?.let { radioEndpoint ->
-                                                Spacer(modifier = Modifier.width(5.dp))
-                                                ArtistVideo(
-                                                    videoUrl = videoUrl,
-                                                    modifier = Modifier
-                                                        .width(45.dp)
-                                                        .height(45.dp),
-                                                    onClick = {
-                                                        val watchEndpoint = artistVideoSong?.endpoint
-                                                            ?: artistPage?.artist?.radioEndpoint
-                                                        watchEndpoint?.let {
-                                                            playerConnection.playQueue(YouTubeQueue(it))
-                                                        }
-                                                    }
-                                                )
-                                            }
-                                        }
-                                    }
-
                                     Spacer(modifier = Modifier.width(5.dp))
 
                                     // Artist Name — drop-cap style, first letter bigger than the rest.
@@ -653,8 +642,40 @@ fun ArtistScreen(
                                     // Info Button (Left) — sits a touch lower than the
                                     // bigger center Play button, not perfectly centered
                                     // with it, so it reads as "grounded" beside it.
+                                    var showArtistInfoDialog by remember { mutableStateOf(false) }
+                                    if (showArtistInfoDialog) {
+                                        val infoText = artistPage?.description?.takeIf { it.isNotBlank() }
+                                            ?: buildString {
+                                                append(artistName.orEmpty())
+                                                if (librarySongs.isNotEmpty()) {
+                                                    append("\n")
+                                                    append(context.resources.getQuantityString(R.plurals.n_song, librarySongs.size, librarySongs.size))
+                                                }
+                                                if (libraryAlbums.isNotEmpty()) {
+                                                    append(" • ")
+                                                    append(context.resources.getQuantityString(R.plurals.n_album, libraryAlbums.size, libraryAlbums.size))
+                                                }
+                                            }
+                                        androidx.compose.material3.AlertDialog(
+                                            onDismissRequest = { showArtistInfoDialog = false },
+                                            title = { Text(artistName ?: stringResource(R.string.artists)) },
+                                            text = {
+                                                Text(
+                                                    text = infoText,
+                                                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                                                )
+                                            },
+                                            confirmButton = {
+                                                androidx.compose.material3.TextButton(
+                                                    onClick = { showArtistInfoDialog = false }
+                                                ) {
+                                                    Text(stringResource(android.R.string.ok))
+                                                }
+                                            },
+                                        )
+                                    }
                                     GlassCircleButton(
-                                        onClick = { /* Could show description or bio */ },
+                                        onClick = { showArtistInfoDialog = true },
                                         size = 48.dp,
                                         modifier = Modifier.offset(y = 8.dp),
                                     ) {
@@ -666,7 +687,7 @@ fun ArtistScreen(
                                     }
 
                                     // Primary Play Button (Center - Large)
-                                    val artistId = artistPage?.artist?.id
+                                    val artistId = artistPage?.artist?.id ?: libraryArtist?.id
                                     Surface(
                                         onClick = {
                                             val isCurrentArtist = artistId != null &&
@@ -676,7 +697,7 @@ fun ArtistScreen(
                                             } else if (isCurrentArtist) {
                                                 playerConnection.player.play()
                                             } else {
-                                                // Play artist top songs or radio
+                                                // Play artist top songs, radio, or local library songs
                                                 val songSection = artistPage?.sections?.find { section ->
                                                     (section.items.firstOrNull() as? SongItem)?.album != null
                                                 }
@@ -688,10 +709,17 @@ fun ArtistScreen(
                                                             items = items.map { it.toMediaItem() }
                                                         )
                                                     )
-                                                } else {
-                                                    artistPage?.artist?.radioEndpoint?.let {
+                                                } else if (artistPage?.artist?.radioEndpoint != null) {
+                                                    artistPage.artist.radioEndpoint?.let {
                                                         playerConnection.playQueue(YouTubeQueue(it))
                                                     }
+                                                } else if (librarySongs.isNotEmpty()) {
+                                                    playerConnection.playQueue(
+                                                        ListQueue(
+                                                            title = artistName ?: "Artist",
+                                                            items = librarySongs.map { it.toMediaItem() }
+                                                        )
+                                                    )
                                                 }
                                             }
                                         },
@@ -907,7 +935,7 @@ fun ArtistScreen(
                                                 playerConnection.playQueue(
                                                     ListQueue(
                                                         title = libraryArtist?.artist?.name ?: "Unknown Artist",
-                                                        items = librarySongs.map { it.toMediaItem() },
+                                                        items = filteredLibrarySongs.map { it.toMediaItem() },
                                                         startIndex = index
                                                     )
                                                 )
@@ -984,9 +1012,9 @@ fun ArtistScreen(
                         }
                     }
                 } else {
-                    artistPage?.sections?.fastForEach { section ->
+                    artistPage?.sections?.forEachIndexed { sectionIndex, section ->
                         if (section.items.isNotEmpty()) {
-                            item(key = "section_${section.title}") {
+                            item(key = "section_${sectionIndex}_${section.title}") {
                                 // Redesigned header to match mockup "Section >" style
                                 NavigationTitle(
                                     title = when (section.title) {
@@ -997,9 +1025,13 @@ fun ArtistScreen(
                                     modifier = Modifier.animateItem(),
                                     onClick = section.moreEndpoint?.let {
                                         {
-                                            navController.navigate(
-                                                "artist/${viewModel.artistId}/items?browseId=${it.browseId}?params=${it.params}",
-                                            )
+                                            val route = buildString {
+                                                append("artist/${viewModel.artistId}/items?browseId=${android.net.Uri.encode(it.browseId)}")
+                                                if (!it.params.isNullOrBlank()) {
+                                                    append("&params=${android.net.Uri.encode(it.params)}")
+                                                }
+                                            }
+                                            navController.navigate(route)
                                         }
                                     },
                                 )
@@ -1009,7 +1041,7 @@ fun ArtistScreen(
                         // Check if this is a "Latest Release" style section to render as a card
                         val firstItem = section.items.firstOrNull()
                         if (section.title.contains("Latest", ignoreCase = true) && firstItem is AlbumItem) {
-                            item(key = "featured_release") {
+                            item(key = "featured_release_$sectionIndex") {
                                 FeaturedReleaseCard(
                                     album = firstItem,
                                     onTint = onTint,
@@ -1020,13 +1052,13 @@ fun ArtistScreen(
                         } else if ((section.items.firstOrNull() as? SongItem)?.album != null) {
                             // Was also recomputed inside every row's listItemShape(...),
                             // i.e. a full distinctBy pass per row.
-                            val distinctSongs = section.items.distinctBy { it.id }
+                            val distinctSongs = section.items.filterIsInstance<SongItem>().distinctBy { it.id }
                             itemsIndexed(
                                 items = distinctSongs,
-                                key = { _, it -> "youtube_song_${it.id}" },
+                                key = { _, it -> "youtube_song_${sectionIndex}_${it.id}" },
                             ) { index, song ->
                                 YouTubeListItem(
-                                    item = song as SongItem,
+                                    item = song,
                                     isActive = mediaMetadata?.id == song.id,
                                     isPlaying = isPlaying,
                                     shape = listItemShape(index, distinctSongs.size),
@@ -1078,14 +1110,14 @@ fun ArtistScreen(
                                 )
                             }
                         } else {
-                            item(key = "section_list_${section.title}") {
+                            item(key = "section_list_${sectionIndex}_${section.title}") {
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = 16.dp).plusStart(sideInset),
                                     modifier = Modifier.bleedStart(sideInset),
                                 ) {
                                     items(
                                         items = section.items.distinctBy { it.id },
-                                        key = { "youtube_album_${it.id}" },
+                                        key = { "youtube_album_${sectionIndex}_${it.id}" },
                                     ) { item ->
                                         YouTubeGridItem(
                                             item = item,
@@ -1193,18 +1225,9 @@ fun ArtistScreen(
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(AppBarHeight * 2.5f)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.55f * chromeScrimAlpha),
-                            0.35f to Color.Black.copy(alpha = 0.4f * chromeScrimAlpha),
-                            0.7f to Color.Black.copy(alpha = 0.12f * chromeScrimAlpha),
-                            1f to Color.Transparent,
-                        )
-                    )
+            com.convx.music.ui.component.ChromeScrim(
+                lazyListState = lazyListState,
+                thresholdPx = chromeScrimThresholdPx,
             )
 
             Row(

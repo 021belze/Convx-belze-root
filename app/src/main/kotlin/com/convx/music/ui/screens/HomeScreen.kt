@@ -12,8 +12,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import com.convx.music.ui.utils.isIosOverscrollFactory
 import com.convx.music.ui.utils.rememberEdgeAwareFlingBehavior
+import com.convx.music.ui.utils.rememberIosOverscrollFactory
 import androidx.compose.foundation.gestures.snapping.SnapLayoutInfoProvider
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -77,6 +80,7 @@ import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.material3.Text
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -126,6 +130,7 @@ import com.music.innertube.pages.HomePage
 import com.music.innertube.pages.MoodAndGenres
 import com.music.innertube.utils.completed
 import com.music.innertube.utils.parseCookieString
+import com.convx.music.extensions.hasAuthCookie
 import com.music.innertube.YouTube
 import com.convx.music.constants.GridItemSize
 import com.convx.music.constants.GridItemsSizeKey
@@ -219,6 +224,7 @@ import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.utils.rememberPreference
 import com.convx.music.viewmodels.CommunityPlaylistItem
 import com.convx.music.viewmodels.HomeViewModel
+import com.convx.music.viewmodels.resolveHomeHeroCandidates
 import kotlin.math.min
 import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
@@ -655,6 +661,15 @@ fun HomeScreen(
     // Local-only mode: same route, same chrome, on-device library instead of the feed.
     val localOnly by viewModel.localOnlyMode.collectAsStateWithLifecycle()
     val localSongs by viewModel.localSongs.collectAsStateWithLifecycle()
+    val localRecentlyAdded = remember(localSongs) {
+        localSongs.sortedByDescending { it.song.inLibrary ?: it.song.dateModified }
+            .take(LocalSpotlightCount)
+    }
+    val localMostPlayed = remember(localSongs) {
+        localSongs.filter { it.song.totalPlayTime > 0 }
+            .sortedByDescending { it.song.totalPlayTime }
+            .take(LocalSpotlightCount)
+    }
     val localAlbums by viewModel.localAlbums.collectAsStateWithLifecycle()
     val localArtists by viewModel.localArtists.collectAsStateWithLifecycle()
     val localPlaylists by viewModel.localPlaylists.collectAsStateWithLifecycle()
@@ -687,7 +702,7 @@ fun HomeScreen(
     val isWrappedDataReady = wrappedState.isDataReady
 
     val isLoggedIn = remember(innerTubeCookie) {
-        "SAPISID" in parseCookieString(innerTubeCookie)
+        innerTubeCookie.hasAuthCookie()
     }
     val url = if (isLoggedIn) accountImageUrl else null
 
@@ -943,8 +958,27 @@ fun HomeScreen(
     val (speedDialHeightOverride) = rememberPreference(SpeedDialCardHeightOverrideKey, 0)
     val (speedDialCornerOverride) = rememberPreference(HomeCardCornerRadiusOverrideKey, 0)
 
+    val heroCandidates = remember(
+        quickPicks,
+        speedDialItems,
+        keepListening,
+        dailyDiscover,
+        forgottenFavorites,
+        homePage,
+    ) {
+        resolveHomeHeroCandidates(
+            quickPicks = quickPicks,
+            speedDialItems = speedDialItems,
+            keepListening = keepListening,
+            dailyDiscover = dailyDiscover,
+            forgottenFavorites = forgottenFavorites,
+            homePage = homePage,
+        )
+    }
+
     val homeSections = remember(
         heroCardEnabled,
+        heroCandidates,
         randomizeHomeOrder,
         // Without this key a reorder saved in settings would not reach Home until
         // something else invalidated the list.
@@ -976,7 +1010,7 @@ fun HomeScreen(
             }
             return@remember list
         } else {
-            if (heroCardEnabled && quickPicks?.isNotEmpty() == true) list.add(HomeSection.Hero)
+            if (heroCardEnabled && heroCandidates.isNotEmpty()) list.add(HomeSection.Hero)
             // Speed Dial section commented out per request -- gated out here rather than
             // deleting the section's rendering code, so it is one line to bring back.
             // if (speedDialItems.isNotEmpty()) list.add(HomeSection.SpeedDial)
@@ -1216,6 +1250,18 @@ fun HomeScreen(
                 hideHomeFavoriteIcon = hideHomeFavoriteIcon,
             )
 
+            val currentOverscrollFactory = LocalOverscrollFactory.current
+            val homeOverscrollFactory = if (isIosOverscrollFactory(currentOverscrollFactory)) {
+                rememberIosOverscrollFactory(
+                    suppressTopPull = {
+                        !localOnly && (pullRefreshState.distanceFraction > 0f || isRefreshing)
+                    }
+                )
+            } else {
+                currentOverscrollFactory
+            }
+
+            CompositionLocalProvider(LocalOverscrollFactory provides homeOverscrollFactory) {
             LazyColumn(
                 state = lazylistState,
                 modifier = Modifier,
@@ -1334,6 +1380,8 @@ fun HomeScreen(
                     localHomeContent(
                         deps = deps,
                         songs = localSongs,
+                        recentlyAdded = localRecentlyAdded,
+                        mostPlayed = localMostPlayed,
                         albums = localAlbums,
                         artists = localArtists,
                         playlists = localPlaylists,
@@ -1343,6 +1391,7 @@ fun HomeScreen(
                 } else homeSectionsContent(
                     sections = homeSections,
                     deps = deps,
+                    heroCandidates = heroCandidates,
                     speedDialItems = speedDialItems,
                     quickPicks = quickPicks,
                     forgottenFavorites = forgottenFavorites,
@@ -1418,6 +1467,7 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(30.dp))
                 }
             }
+            }
 
             val (showHomeFab) = rememberPreference(ShowHomeFabKey, true)
             if (showHomeFab) {
@@ -1441,7 +1491,7 @@ fun HomeScreen(
                         }
                         scope.launch(Dispatchers.Main) {
                             if (local) {
-                                when (val luckyItem = allLocalItems.random()) {
+                                when (val luckyItem = allLocalItems.randomOrNull() ?: return@launch) {
                                     is Song -> playerConnection.playQueue(YouTubeQueue.radio(luckyItem.toMediaMetadata()))
                                     is Album -> {
                                         val albumWithSongs = withContext(Dispatchers.IO) {
@@ -1455,7 +1505,7 @@ fun HomeScreen(
                                     is Playlist -> {}
                                 }
                             } else {
-                                when (val luckyItem = allYtItems.random()) {
+                                when (val luckyItem = allYtItems.randomOrNull() ?: return@launch) {
                                     is SongItem -> playerConnection.playQueue(YouTubeQueue.radio(luckyItem.toMediaMetadata()))
                                     is AlbumItem -> playerConnection.playQueue(YouTubeAlbumRadio(luckyItem.playlistId))
                                     is ArtistItem -> luckyItem.radioEndpoint?.let {
@@ -1513,6 +1563,7 @@ private data class HomeSectionDeps(
 private fun LazyListScope.homeSectionsContent(
     sections: List<HomeSection>,
     deps: HomeSectionDeps,
+    heroCandidates: List<MediaMetadata>,
     speedDialItems: List<YTItem>,
     quickPicks: List<Song>?,
     forgottenFavorites: List<Song>?,
@@ -1536,7 +1587,7 @@ private fun LazyListScope.homeSectionsContent(
 ) {
     sections.forEach { section ->
         when (section) {
-            HomeSection.Hero -> heroSection(deps, quickPicks)
+            HomeSection.Hero -> heroSection(deps, heroCandidates)
             HomeSection.SpeedDial -> speedDialSection(
                 deps = deps,
                 items = speedDialItems,
@@ -1577,6 +1628,8 @@ private fun LazyListScope.homeSectionsContent(
 private fun LazyListScope.localHomeContent(
     deps: HomeSectionDeps,
     songs: List<Song>,
+    recentlyAdded: List<Song>,
+    mostPlayed: List<Song>,
     albums: List<Album>,
     artists: List<Artist>,
     playlists: List<Playlist>,
@@ -1642,15 +1695,11 @@ private fun LazyListScope.localHomeContent(
         deps = deps,
         key = "local_recently_added",
         titleRes = R.string.recently_added,
-        songs = songs.sortedByDescending { it.song.inLibrary ?: it.song.dateModified }
-            .take(LocalSpotlightCount),
+        songs = recentlyAdded,
     )
 
     // Only once something has actually been played -- a shelf of zero-play songs is
     // "recently added" again in a different order.
-    val mostPlayed = songs.filter { it.song.totalPlayTime > 0 }
-        .sortedByDescending { it.song.totalPlayTime }
-        .take(LocalSpotlightCount)
     localSongShelf(
         deps = deps,
         key = "local_most_played",
@@ -1833,37 +1882,37 @@ private fun LazyListScope.localItemRows(
 @OptIn(ExperimentalFoundationApi::class)
 private fun LazyListScope.heroSection(
     deps: HomeSectionDeps,
-    quickPicks: List<Song>?,
+    heroCandidates: List<MediaMetadata>,
 ) {
-    quickPicks?.firstOrNull()?.let { top ->
+    heroCandidates.firstOrNull()?.let { top ->
         item(key = "hero_card", contentType = "hero_card") {
             val heroSubtitle = remember(top.id) {
                 top.artists.joinToString { it.name }
             }
             HomeHeroCard(
-                title = top.song.title,
+                title = top.title,
                 subtitle = heroSubtitle,
-                thumbnailUrl = top.song.thumbnailUrl,
+                thumbnailUrl = top.thumbnailUrl,
                 onPlay = {
                     deps.playerConnection.playQueue(
                         ListQueue(
-                            title = top.song.title,
-                            items = quickPicks.orEmpty().map { it.toMediaItem() },
+                            title = top.title,
+                            items = heroCandidates.map { it.toMediaItem() },
                         )
                     )
                 },
                 onShuffle = {
                     deps.playerConnection.playQueue(
                         ListQueue(
-                            title = top.song.title,
-                            items = quickPicks.orEmpty().shuffled().map { it.toMediaItem() },
+                            title = top.title,
+                            items = heroCandidates.shuffled().map { it.toMediaItem() },
                         )
                     )
                 },
                 onClick = {
                     deps.playerConnection.playQueue(
                         ListQueue(
-                            title = top.song.title,
+                            title = top.title,
                             items = listOf(top.toMediaItem()),
                         )
                     )
@@ -2622,7 +2671,9 @@ private fun LazyListScope.similarRecommendationsSection(
                 },
                 onClick = {
                     when (recommendation.title) {
-                        is Song -> deps.navController.navigate("album/${recommendation.title.album!!.id}")
+                        is Song -> recommendation.title.album?.id?.let { albumId ->
+                            deps.navController.navigate("album/$albumId")
+                        }
                         is Album -> deps.navController.navigate("album/${recommendation.title.id}")
                         is Artist -> deps.navController.navigate("artist/${recommendation.title.id}")
                         is Playlist -> {}
@@ -2638,7 +2689,11 @@ private fun LazyListScope.similarRecommendationsSection(
                     .asPaddingValues().plusStart(deps.sideInset),
                 modifier = Modifier.bleedStart(deps.sideInset)
             ) {
-                items(items = recommendation.items, key = { it.id }) { item ->
+                items(
+                    items = recommendation.items.distinctBy { it.id },
+                    key = { "${section.index}_${it.id}" },
+                    contentType = { "yt_grid_item" },
+                ) { item ->
                     deps.ytGridItem(item)
                 }
             }
@@ -2687,7 +2742,9 @@ private fun LazyListScope.homePageSection(
                             endpoint.browseId == "FEmusic_moods_and_genres" ->
                                 deps.navController.navigate("mood_and_genres")
                             endpoint.params != null ->
-                                deps.navController.navigate("youtube_browse/${endpoint.browseId}?params=${endpoint.params}")
+                                deps.navController.navigate(
+                                    "youtube_browse/${android.net.Uri.encode(endpoint.browseId)}?params=${android.net.Uri.encode(endpoint.params)}"
+                                )
                             else ->
                                 deps.navController.navigate("browse/${endpoint.browseId}")
                         }
@@ -2786,7 +2843,7 @@ private fun LazyListScope.homePageSection(
                         .asPaddingValues().plusStart(deps.sideInset),
                     modifier = Modifier.bleedStart(deps.sideInset)
                 ) {
-                    items(items = sectionData.items, key = { it.id }) { item ->
+                    items(items = sectionData.items.distinctBy { it.id }, key = { it.id }) { item ->
                         deps.ytGridItem(item)
                     }
                 }
@@ -2839,7 +2896,13 @@ private fun LazyListScope.moodAndGenresSection(
                         width = cardWidth,
                         height = cardHeight,
                         onClick = {
-                            deps.navController.navigate("youtube_browse/${it.endpoint.browseId}?params=${it.endpoint.params}")
+                            val encodedId = android.net.Uri.encode(it.endpoint.browseId)
+                            val route = if (!it.endpoint.params.isNullOrBlank()) {
+                                "youtube_browse/$encodedId?params=${android.net.Uri.encode(it.endpoint.params)}"
+                            } else {
+                                "youtube_browse/$encodedId"
+                            }
+                            deps.navController.navigate(route)
                         },
                     )
                 }

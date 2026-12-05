@@ -5,6 +5,7 @@
 
 package com.convx.music.api
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -32,7 +33,8 @@ object OpenRouterService {
         model: String,
         mode: String,
         maxRetries: Int = 3,
-        sourceLanguage: String? = null
+        sourceLanguage: String? = null,
+        provider: String = "OpenRouter",
     ): Result<List<String>> = withContext(Dispatchers.IO) {
         var currentAttempt = 0
         
@@ -43,6 +45,10 @@ object OpenRouterService {
         
         val lines = text.lines()
         val lineCount = lines.size
+        val resolvedUrl = baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" }
+        val isClaude = provider.equals("Claude", ignoreCase = true) ||
+            resolvedUrl.contains("api.anthropic.com", ignoreCase = true)
+        val cappedMaxTokens = (lineCount * 100).coerceIn(512, 8192)
         
         while (currentAttempt < maxRetries) {
             try {
@@ -116,45 +122,71 @@ $text
 Output MUST be a JSON array with EXACTLY $lineCount strings."""
                 }
                 
-                val messages = JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", systemPrompt)
-                    })
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", userPrompt)
-                    })
-                }
-
-                val jsonBody = JSONObject().apply {
-                    if (model.isNotBlank()) {
-                        put("model", model)
+                val jsonBody = if (isClaude) {
+                    JSONObject().apply {
+                        put("model", model.ifBlank { "claude-3-5-haiku-latest" })
+                        put("system", systemPrompt)
+                        put(
+                            "messages",
+                            JSONArray().apply {
+                                put(JSONObject().apply {
+                                    put("role", "user")
+                                    put("content", userPrompt)
+                                })
+                            }
+                        )
+                        put("temperature", 0.3)
+                        put("max_tokens", cappedMaxTokens)
                     }
-                    put("messages", messages)
-                    put("temperature", 0.3) // Lower temperature for more consistent output
-                    put("max_tokens", lineCount * 100) // Adequate tokens for translation
+                } else {
+                    val messages = JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        })
+                        put(JSONObject().apply {
+                            put("role", "user")
+                            put("content", userPrompt)
+                        })
+                    }
+                    JSONObject().apply {
+                        if (model.isNotBlank()) {
+                            put("model", model)
+                        }
+                        put("messages", messages)
+                        put("temperature", 0.3)
+                        put("max_tokens", cappedMaxTokens)
+                    }
                 }
 
                 val request = Request.Builder()
-                    .url(baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" })
+                    .url(resolvedUrl)
                     .apply {
-                        if (apiKey.isNotBlank()) {
-                            addHeader("Authorization", "Bearer ${apiKey.trim()}")
+                        if (isClaude) {
+                            if (apiKey.isNotBlank()) {
+                                addHeader("x-api-key", apiKey.trim())
+                            }
+                            addHeader("anthropic-version", "2023-06-01")
+                        } else {
+                            if (apiKey.isNotBlank()) {
+                                addHeader("Authorization", "Bearer ${apiKey.trim()}")
+                            }
+                            addHeader("HTTP-Referer", "https://github.com/cosmictaserdev-creator/Convx")
+                            addHeader("X-Title", "Convx")
                         }
                     }
                     .addHeader("Content-Type", "application/json")
-                    .addHeader("HTTP-Referer", "https://github.com/CryptoLiveApp/vivimusic")
-                    .addHeader("X-Title", "vivimusic")
                     .post(jsonBody.toString().toRequestBody(JSON))
                     .build()
 
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string()
+                val (isSuccessful, statusCode, statusMessage, responseBody) =
+                    client.newCall(request).execute().use { response ->
+                        Quad(response.isSuccessful, response.code, response.message, response.body?.string())
+                    }
 
-                if (!response.isSuccessful) {
+                if (!isSuccessful) {
                     // Retry on server errors (5xx)
-                    if (response.code >= 500) {
+                    if (statusCode >= 500) {
                         currentAttempt++
                         kotlinx.coroutines.delay(1000L * currentAttempt)
                         continue
@@ -162,9 +194,9 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                     
                     val errorMsg = try {
                         JSONObject(responseBody ?: "").optJSONObject("error")?.optString("message") 
-                            ?: "HTTP ${response.code}: ${response.message}"
+                            ?: "HTTP $statusCode: $statusMessage"
                     } catch (e: Exception) {
-                        "HTTP ${response.code}: ${response.message}"
+                        "HTTP $statusCode: $statusMessage"
                     }
                     return@withContext Result.failure(Exception("Translation failed: $errorMsg"))
                 }
@@ -175,12 +207,18 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                 }
 
                 val jsonResponse = JSONObject(responseBody)
-                val choices = jsonResponse.optJSONArray("choices")
-                if (choices != null && choices.length() > 0) {
-                    val message = choices.getJSONObject(0).optJSONObject("message")
-                    var content = message?.optString("content")?.trim()
-                    
-                    if (!content.isNullOrBlank()) {
+                var content: String? = if (isClaude) {
+                    val contentBlocks = jsonResponse.optJSONArray("content")
+                    if (contentBlocks != null && contentBlocks.length() > 0) {
+                        contentBlocks.optJSONObject(0)?.optString("text")?.trim()
+                    } else null
+                } else {
+                    val choices = jsonResponse.optJSONArray("choices")
+                    if (choices != null && choices.length() > 0) {
+                        choices.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.trim()
+                    } else null
+                }
+                if (!content.isNullOrBlank()) {
                         // Enhanced JSON extraction with multiple fallback strategies
                         var translatedLines: List<String>? = null
                         
@@ -231,8 +269,9 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                                 return@withContext Result.success(paddedLines)
                             }
                         }
-                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (currentAttempt == maxRetries - 1) {
                     return@withContext Result.failure(e)
@@ -243,4 +282,11 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
         }
         return@withContext Result.failure(Exception("Max retries exceeded"))
     }
+
+    private data class Quad(
+        val isSuccessful: Boolean,
+        val code: Int,
+        val message: String,
+        val body: String?,
+    )
 }

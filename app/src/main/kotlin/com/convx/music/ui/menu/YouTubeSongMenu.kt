@@ -103,7 +103,9 @@ fun YouTubeSongMenu(
     val ringtoneViewModel = com.convx.music.LocalRingtoneViewModel.current
     val database = LocalDatabase.current
     val playerConnection = LocalPlayerConnection.current ?: return
-    val librarySong by database.song(song.id).collectAsState(initial = null)
+    val librarySong by remember(database, song.id) {
+        database.song(song.id)
+    }.collectAsState(initial = null)
     val download by LocalDownloadUtil.current.getDownload(song.id).collectAsState(initial = null)
     val coroutineScope = rememberCoroutineScope()
     val syncUtils = LocalSyncUtils.current
@@ -123,14 +125,9 @@ fun YouTubeSongMenu(
 
     AddToPlaylistDialog(  
         isVisible = showChoosePlaylistDialog,  
-        onGetSong = { playlist ->  
+        onGetSong = {
             database.withTransaction {  
                 insert(song.toMediaMetadata())  
-            }  
-            coroutineScope.launch(Dispatchers.IO) {  
-                playlist.playlist.browseId?.let { browseId ->  
-                    YouTube.addToPlaylist(browseId, song.id)  
-                }  
             }  
             listOf(song.id)  
         },  
@@ -425,8 +422,9 @@ fun YouTubeSongMenu(
                                 )
                             },
                             onClick = {
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    if (isPinned) {
+                                val pinnedNow = isPinned
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                                    if (pinnedNow) {
                                         database.speedDialDao.delete(song.id)
                                     } else {
                                         database.speedDialDao.insert(SpeedDialItem.fromYTItem(song))
@@ -507,7 +505,7 @@ fun YouTubeSongMenu(
                                 }
                             )
                         }
-                        Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
+                        Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
                             Material3MenuItemData(
                                 title = { Text(text = stringResource(R.string.downloading)) },
                                 icon = {
@@ -521,6 +519,34 @@ fun YouTubeSongMenu(
                                         context,
                                         ExoDownloadService::class.java,
                                         song.id,
+                                        false,
+                                    )
+                                }
+                            )
+                        }
+                        Download.STATE_FAILED -> {
+                            Material3MenuItemData(
+                                title = { Text(text = stringResource(R.string.download_failed)) },
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.error),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                    )
+                                },
+                                onClick = {
+                                    database.transaction {
+                                        insert(song.toMediaMetadata())
+                                    }
+                                    val downloadRequest = DownloadRequest
+                                        .Builder(song.id, song.id.toUri())
+                                        .setCustomCacheKey(song.id)
+                                        .setData(song.title.toByteArray())
+                                        .build()
+                                    DownloadService.sendAddDownload(
+                                        context,
+                                        ExoDownloadService::class.java,
+                                        downloadRequest,
                                         false,
                                     )
                                 }

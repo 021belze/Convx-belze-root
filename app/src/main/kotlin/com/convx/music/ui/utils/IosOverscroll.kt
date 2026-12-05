@@ -15,8 +15,10 @@ import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.OverscrollFactory
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -124,7 +126,9 @@ internal fun rubberBand(rawDistance: Float, containerPx: Float): Float {
  * from a coroutine that hadn't run yet. A coroutine (and a real spring) is only
  * needed once, on release, to animate back to rest.
  */
-class IosOverscrollEffect : OverscrollEffect {
+class IosOverscrollEffect(
+    private val suppressTopPull: () -> Boolean = { false },
+) : OverscrollEffect {
 
     /**
      * Raw finger distance past the edge on each axis; the drawn offset is [rubberBand]
@@ -137,6 +141,14 @@ class IosOverscrollEffect : OverscrollEffect {
      */
     private val rawPullX = mutableFloatStateOf(0f)
     private val rawPullY = mutableFloatStateOf(0f)
+    private val activeState = mutableStateOf(false)
+
+    private fun syncActive() {
+        val now = rawPullX.floatValue != 0f || rawPullY.floatValue != 0f
+        if (activeState.value != now) {
+            activeState.value = now
+        }
+    }
 
     /** Measured by [IosOverscrollNode]; the rubber band scales with it, as on iOS. */
     private var containerWidthPx = 0f
@@ -182,11 +194,12 @@ class IosOverscrollEffect : OverscrollEffect {
                 rawPullX.floatValue += leftover.x
                 stretchX = leftover.x
             }
-            if (leftover.y != 0f) {
+            if (leftover.y != 0f && !(leftover.y > 0f && suppressTopPull())) {
                 rawPullY.floatValue += leftover.y
                 stretchY = leftover.y
             }
         }
+        syncActive()
 
         return Offset(
             consumedByScroll.x + payDownX + stretchX,
@@ -257,18 +270,26 @@ class IosOverscrollEffect : OverscrollEffect {
     ) {
         if (pull.floatValue == 0f && leftoverVelocity == 0f) return
         val seedVelocity = bounceSeedVelocity(leftoverVelocity)
-        animate(
-            initialValue = pull.floatValue,
-            targetValue = 0f,
-            initialVelocity = seedVelocity,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = bounceStiffnessFor(seedVelocity),
-            ),
-        ) { value, _ -> pull.floatValue = value }
+        try {
+            animate(
+                initialValue = pull.floatValue,
+                targetValue = 0f,
+                initialVelocity = seedVelocity,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = bounceStiffnessFor(seedVelocity),
+                ),
+            ) { value, _ ->
+                pull.floatValue = value
+                syncActive()
+            }
+        } finally {
+            syncActive()
+        }
     }
 
     override val node: DelegatableNode = IosOverscrollNode(
+        isActive = { activeState.value },
         offsetX = { drawOffsetX },
         offsetY = { drawOffsetY },
         onMeasured = { width, height ->
@@ -279,6 +300,7 @@ class IosOverscrollEffect : OverscrollEffect {
 }
 
 private class IosOverscrollNode(
+    private val isActive: () -> Boolean,
     private val offsetX: () -> Float,
     private val offsetY: () -> Float,
     private val onMeasured: (width: Float, height: Float) -> Unit,
@@ -297,11 +319,15 @@ private class IosOverscrollNode(
             (if (constraints.hasBoundedHeight) constraints.maxHeight else placeable.height).toFloat(),
         )
         return layout(placeable.width, placeable.height) {
-            // Read the offsets inside the layer block so the bounce animates in the
-            // draw phase, without re-laying-out the list every frame.
-            placeable.placeWithLayer(0, 0) {
-                translationX = offsetX()
-                translationY = offsetY()
+            if (isActive()) {
+                // Read the offsets inside the layer block so the bounce animates in the
+                // draw phase, without re-laying-out the list every frame.
+                placeable.placeWithLayer(0, 0) {
+                    translationX = offsetX()
+                    translationY = offsetY()
+                }
+            } else {
+                placeable.place(0, 0)
             }
         }
     }
@@ -310,8 +336,9 @@ private class IosOverscrollNode(
 private class IosOverscrollFactory(
     private val density: Density,
     private val scope: CoroutineScope,
+    private val suppressTopPull: () -> Boolean,
 ) : OverscrollFactory {
-    override fun createOverscrollEffect(): OverscrollEffect = IosOverscrollEffect()
+    override fun createOverscrollEffect(): OverscrollEffect = IosOverscrollEffect(suppressTopPull)
 
     override fun equals(other: Any?): Boolean =
         other is IosOverscrollFactory && other.density == density && other.scope === scope
@@ -321,11 +348,19 @@ private class IosOverscrollFactory(
 
 /** Factory to hand to `LocalOverscrollFactory` to make the whole app bounce. */
 @Composable
-fun rememberIosOverscrollFactory(): OverscrollFactory {
+fun rememberIosOverscrollFactory(
+    suppressTopPull: () -> Boolean = { false },
+): OverscrollFactory {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    return remember(density, scope) { IosOverscrollFactory(density, scope) }
+    val latestSuppress = rememberUpdatedState(suppressTopPull)
+    return remember(density, scope) {
+        IosOverscrollFactory(density, scope) { latestSuppress.value() }
+    }
 }
+
+internal fun isIosOverscrollFactory(factory: OverscrollFactory?): Boolean =
+    factory is IosOverscrollFactory
 
 
 /**

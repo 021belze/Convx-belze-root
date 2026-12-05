@@ -159,7 +159,7 @@ fun ThumbnailCornerRadiusModal(
                             },
                             label = {
                                 Text(
-                                    text = "Custom",
+                                    text = stringResource(R.string.corner_radius_custom),
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             },
@@ -189,7 +189,7 @@ fun ThumbnailCornerRadiusModal(
                             enabled = isCustomSelected,
                             label = {
                                 Text(
-                                    text = "Value",
+                                    text = stringResource(R.string.corner_radius_value),
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             },
@@ -209,7 +209,7 @@ fun ThumbnailCornerRadiusModal(
                     Spacer(modifier = Modifier.height(24.dp))
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Or adjust Radius",
+                            text = stringResource(R.string.corner_radius_adjust),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -252,7 +252,7 @@ fun ThumbnailCornerRadiusModal(
                         }
 
                         Text(
-                            text = "Corner Radius: ${thumbnailCornerRadius.roundToInt()}dp",
+                            text = stringResource(R.string.corner_radius_label, thumbnailCornerRadius.roundToInt()),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -304,9 +304,7 @@ fun ThumbnailCornerRadiusModal(
 
                         Button(
                             onClick = {
-                                CoroutineScope(Dispatchers.IO).launch {
-                                    onRadiusSelected(thumbnailCornerRadius)
-                                }
+                                onRadiusSelected(thumbnailCornerRadius)
                             },
                             modifier = Modifier.heightIn(min = 48.dp),
                             colors = ButtonDefaults.buttonColors(

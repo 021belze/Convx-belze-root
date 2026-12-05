@@ -106,6 +106,7 @@ import com.convx.music.ui.player.PlayerSlot
 import com.convx.music.ui.theme.DefaultGradientStops
 import com.convx.music.ui.theme.decodeGradientStops
 import com.convx.music.ui.theme.encodeGradientStops
+import com.convx.music.ui.theme.isGradientLight
 import com.convx.music.ui.theme.tiltedGradient
 import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
@@ -136,7 +137,7 @@ fun PlayerThemeScreen(
         PlayerBackgroundStyleKey, defaultValue = PlayerBackgroundStyle.APPLE_MUSIC
     )
     val (sliderStyle, onSliderStyleChange) = rememberEnumPreference(
-        SliderStyleKey, defaultValue = SliderStyle.DEFAULT
+        SliderStyleKey, defaultValue = SliderStyle.SLIM
     )
     val (staticColorInt, onStaticColorChange) = rememberPreference(
         PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt()
@@ -212,9 +213,7 @@ fun PlayerThemeScreen(
 
         SectionTitle(stringResource(R.string.player_background_style))
         PresetRow {
-            PlayerBackgroundStyle.entries.filter {
-                it != PlayerBackgroundStyle.BLUR || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-            }.forEach { style ->
+            PlayerBackgroundStyle.entries.forEach { style ->
                 PresetCard(
                     label = backgroundLabel(style),
                     selected = background == style,
@@ -285,6 +284,11 @@ fun PlayerThemeScreen(
                     title = { Text(stringResource(R.string.player_thumbnail_shadow_elevation)) },
                     value = playerThumbnailShadowElevation,
                     onValueChange = onPlayerThumbnailShadowElevationChange,
+                    dialogTitle = stringResource(R.string.player_thumbnail_shadow_elevation),
+                    valueRange = 0f..32f,
+                    defaultValue = 8f,
+                    valueFormatter = { "${it.roundToInt()} dp" },
+                    descriptionFormatter = { "${it.roundToInt()} dp" },
                 )
             }
         }
@@ -429,6 +433,7 @@ private fun GradientSheet(
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             Modifier
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding(),
         ) {
@@ -830,10 +835,15 @@ private fun PlayerPreview(
         PlayerBackgroundStyle.GLOW_ANIMATED -> Brush.radialGradient(listOf(accent, Color.Black))
         else -> Brush.verticalGradient(listOf(accent.copy(alpha = 0.55f), Color.Black))
     }
-    val onBackdrop = if (background == PlayerBackgroundStyle.DEFAULT) {
-        MaterialTheme.colorScheme.onSurface
-    } else {
-        Color.White
+    val onBackdrop = when (background) {
+        PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.onSurface
+        PlayerBackgroundStyle.STATIC -> {
+            val lum = 0.2126f * staticColor.red + 0.7152f * staticColor.green + 0.0722f * staticColor.blue
+            if (lum > 0.4f) Color(0xFF1C1C1E) else Color.White
+        }
+        PlayerBackgroundStyle.CUSTOM_GRADIENT ->
+            if (isGradientLight(gradientStops)) Color(0xFF1C1C1E) else Color.White
+        else -> Color.White
     }
 
     Column(

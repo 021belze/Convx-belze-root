@@ -92,6 +92,9 @@ class EQViewModel @Inject constructor(
      */
     fun deleteProfile(profileId: String) {
         viewModelScope.launch {
+            if (_state.value.activeProfileId == profileId) {
+                equalizerService.disable()
+            }
             eqProfileRepository.deleteProfile(profileId)
         }
     }

@@ -180,6 +180,7 @@
     <string name="restart_to_take_effect">Mulai ulang untuk menerapkan perubahan</string>
     <string name="player_and_audio">Pemutar dan audio</string>
     <string name="audio_quality">Kualitas audio</string>
+    <string name="download_quality">Kualitas unduhan</string>
     <string name="audio_quality_auto">Otomatis</string>
     <string name="audio_quality_high">Tinggi</string>
     <string name="audio_quality_low">Rendah</string>
@@ -271,7 +272,6 @@
     <string name="disable_screenshot_desc">Ketika pilihan ini diaktifkan, tangkapan layar dan tampilan aplikasi di Terkini dinonaktifkan.</string>
     <string name="enable_lrclib">Aktifkan penyedia lirik LrcLib</string>
     <string name="discord_integration">Integrasi Discord</string>
-    Convx menggunakan pustaka KizzyRPC untuk mengatur status akun Discord Anda. Hal ini melibatkan penggunaan sambungan Discord Gateway, yang dapat dianggap sebagai pelanggaran TOS Discord. Namun, tidak ada kasus yang diketahui tentang akun pengguna yang ditangguhkan karena alasan ini. Gunakan dengan risiko Anda sendiri.\n\nConvx hanya akan mengekstrak token Anda, dan yang lainnya disimpan secara lokal.
     <string name="dismiss">Singkirkan</string>
     <string name="preview">Pratinjau</string>
     <string name="enable_discord_rpc">Aktifkan Rich Presence</string>
@@ -472,7 +472,7 @@
     <string name="app_icon">Ikon aplikasi</string>
     <string name="app_icon_desc">Pilih ikon yang ditampilkan Convx di layar beranda Anda</string>
     <string name="app_icon_change_warning">Ikon mungkin butuh beberapa detik untuk diperbarui, dan beberapa launcher dapat menghapus pintasan dari layar beranda Anda hingga Anda menambahkannya kembali.</string>
-    <string name="app_icon_white">Putih</string>
+    <string name="app_icon_white">Loopin (Bawaan)</string>
     <string name="app_icon_azure">Biru Langit</string>
     <string name="app_icon_sky">Langit</string>
     <string name="app_icon_teal">Teal</string>
@@ -566,8 +566,28 @@
     <string name="media_import_too_many_pixels">Gambar tersebut terlalu besar untuk didekode dengan aman.</string>
     <string name="media_import_io">Tidak dapat membaca file tersebut.</string>
     <string name="preset_thumbnail_failed">Tidak dapat mengambil gambar pratinjau. Preset tetap akan disimpan.</string>
-    <string name="classic_player">Pemutar Klasik</string>
-    <string name="force_tablet_layout">Mode Tampilan Tablet (Tab View)</string>
-    <string name="force_tablet_layout_desc">Tampilkan sidebar floating dan tata letak tablet Apple Music di HP</string>
+
+    <string name="popover_automix">AutoMix</string>
+    <string name="popover_library">Pustaka</string>
+    <string name="popover_saved">Disimpan</string>
+    <string name="popover_liked">Disukai</string>
+    <string name="popover_audio_format">Format audio</string>
+    <string name="popover_codec">Kodek</string>
+    <string name="popover_bitrate">Bitrate</string>
+    <string name="popover_sample_rate">Sample rate</string>
+    <string name="popover_cast_to_device">Cast ke perangkat</string>
+    <string name="popover_no_cast_devices">Tidak ada perangkat Cast</string>
+    <string name="popover_disconnect">Putuskan</string>
+    <string name="popover_back">Kembali</string>
+    <string name="popover_allow_bluetooth">Izinkan Bluetooth</string>
+    <string name="popover_tempo">Tempo</string>
+    <string name="popover_pitch">Nada</string>
+    <string name="popover_custom">Kustom</string>
+    <plurals name="n_apk_found">
+        <item quantity="zero">Tidak ada APK ditemukan</item>
+        <item quantity="one">%d APK ditemukan</item>
+        <item quantity="other">%d APK ditemukan</item>
+    </plurals>
+    <string name="more_options">Opsi lainnya</string>
 </resources>
 

@@ -1,7 +1,10 @@
 package com.dpi
 
+import android.app.Activity
 import android.content.Context
+import android.content.res.Configuration
 import timber.log.Timber
+import kotlin.math.roundToInt
 
 /**
  * DensityScaler - Main entry point for screen density scaling.
@@ -19,7 +22,9 @@ class DensityScaler : BaseLifecycleContentProvider() {
     override fun onCreate(): Boolean {
         val context = context ?: return false
         val scaleFactor = getScaleFactorFromPreferences(context)
-        DensityConfiguration(scaleFactor).applyDensityScaling(context)
+        val config = DensityConfiguration(scaleFactor)
+        activeConfig = config
+        config.applyDensityScaling(context)
         return true
     }
 
@@ -27,6 +32,49 @@ class DensityScaler : BaseLifecycleContentProvider() {
         private const val PREFS_NAME = "vivimusic_settings"
         private const val KEY_DENSITY_SCALE = "density_scale_factor"
         private const val DEFAULT_SCALE_FACTOR = 1.0f
+
+        @Volatile
+        private var activeConfig: DensityConfiguration? = null
+
+        @Suppress("ApplySharedPref")
+        fun syncScaleFactor(context: Context, scaleFactor: Float): Float {
+            val clamped = scaleFactor.coerceIn(0.55f, 1.25f)
+            runCatching {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putFloat(KEY_DENSITY_SCALE, clamped)
+                    .commit()
+            }
+            activeConfig?.updateScale(context, clamped)
+            return clamped
+        }
+
+        fun applyToActivityConfig(activity: Activity, newConfig: Configuration) {
+            activeConfig?.applyToActivityConfig(activity, newConfig)
+        }
+
+        fun scaledDensityOrNull(): Float? = activeConfig?.scaledDensityOrNull()
+
+        internal fun computeScaledDensityDpi(originalDpi: Int, scaleFactor: Float): Int {
+            if (originalDpi <= 0) return originalDpi
+            val clamped = scaleFactor.coerceIn(0.55f, 1.25f)
+            return if (clamped == 1.0f) {
+                originalDpi
+            } else {
+                (originalDpi * clamped).roundToInt().coerceAtLeast(120)
+            }
+        }
+
+        internal fun resolveOriginalDensityDpi(
+            currentOriginalDpi: Int,
+            incomingDpi: Int,
+            scaleFactor: Float,
+        ): Int {
+            if (incomingDpi <= 0) return currentOriginalDpi
+            if (currentOriginalDpi <= 0) return incomingDpi
+            val currentTarget = computeScaledDensityDpi(currentOriginalDpi, scaleFactor)
+            return if (incomingDpi != currentTarget) incomingDpi else currentOriginalDpi
+        }
 
         /**
          * Reads the density scale factor from SharedPreferences.

@@ -19,6 +19,7 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.migration.AutoMigrationSpec
 import androidx.room.migration.Migration
+import androidx.room.withTransaction as roomWithTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.convx.music.db.daos.SpeedDialDao
@@ -54,6 +55,7 @@ class MusicDatabase(
     // Not private: the Hilt module hands the same instance back out as
     // InternalDatabase, so both bindings resolve to the one configured builder.
     val delegate: InternalDatabase,
+    private val ownedExecutors: List<java.util.concurrent.ExecutorService> = emptyList(),
 ) : DatabaseDao by delegate.dao {
     val speedDialDao: SpeedDialDao
         get() = delegate.speedDialDao
@@ -78,17 +80,16 @@ class MusicDatabase(
         }
 
     suspend fun withTransaction(block: suspend MusicDatabase.() -> Unit) =
-        with(delegate) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runInTransaction {
-                    kotlinx.coroutines.runBlocking {
-                        block(this@MusicDatabase)
-                    }
-                }
-            }
+        delegate.roomWithTransaction {
+            block(this@MusicDatabase)
         }
 
-    fun close() = delegate.close()
+    fun close() {
+        delegate.close()
+        ownedExecutors.forEach { executor ->
+            runCatching { executor.shutdown() }
+        }
+    }
 }
 
 @Database(
@@ -164,8 +165,10 @@ abstract class InternalDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "song.db"
 
-        fun newInstance(context: Context): MusicDatabase =
-            MusicDatabase(
+        fun newInstance(context: Context): MusicDatabase {
+            val transactionExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
+            val queryExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
+            return MusicDatabase(
                 delegate =
                 Room
                     .databaseBuilder(context, InternalDatabase::class.java, DB_NAME)
@@ -178,8 +181,8 @@ abstract class InternalDatabase : RoomDatabase() {
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
-                    .setTransactionExecutor(java.util.concurrent.Executors.newFixedThreadPool(4))
-                    .setQueryExecutor(java.util.concurrent.Executors.newFixedThreadPool(4))
+                    .setTransactionExecutor(transactionExecutor)
+                    .setQueryExecutor(queryExecutor)
                     .addCallback(object : RoomDatabase.Callback() {
                         override fun onOpen(db: SupportSQLiteDatabase) {
                             super.onOpen(db)
@@ -194,7 +197,9 @@ abstract class InternalDatabase : RoomDatabase() {
                         }
                     })
                     .build(),
+                ownedExecutors = listOf(transactionExecutor, queryExecutor),
             )
+        }
     }
 }
 
@@ -263,11 +268,10 @@ val MIGRATION_1_2 =
             }
             playlistSongMaps.sortBy { it.position }
             val playlistSongCount = mutableMapOf<String, Int>()
-            playlistSongMaps.map { map ->
-                if (map.playlistId !in playlistSongCount) playlistSongCount[map.playlistId] = 0
-                map.copy(position = playlistSongCount[map.playlistId]!!).also {
-                    playlistSongCount[map.playlistId] = playlistSongCount[map.playlistId]!! + 1
-                }
+            val reindexedPlaylistSongMaps = playlistSongMaps.map { map ->
+                val nextPos = playlistSongCount.getOrDefault(map.playlistId, 0)
+                playlistSongCount[map.playlistId] = nextPos + 1
+                map.copy(position = nextPos)
             }
             val songs = mutableListOf<OldSongEntity>()
             val songArtistMaps = mutableListOf<SongArtistMap>()
@@ -392,7 +396,7 @@ val MIGRATION_1_2 =
                     ),
                 )
             }
-            playlistSongMaps.forEach { playlistSongMap ->
+            reindexedPlaylistSongMaps.forEach { playlistSongMap ->
                 db.insert(
                     "playlist_song_map",
                     SQLiteDatabase.CONFLICT_ABORT,
@@ -406,71 +410,94 @@ val MIGRATION_1_2 =
         }
     }
 
+private fun SupportSQLiteDatabase.hasColumn(table: String, column: String): Boolean =
+    query("PRAGMA table_info(`$table`)").use { cursor ->
+        val nameIndex = cursor.getColumnIndex("name")
+        while (cursor.moveToNext()) {
+            if (nameIndex >= 0 && cursor.getString(nameIndex) == column) {
+                return true
+            }
+        }
+        false
+    }
+
+private fun SupportSQLiteDatabase.migrateLegacySchemaTo24() {
+    if (!hasColumn("playlist", "thumbnailUrl")) {
+        execSQL("ALTER TABLE `playlist` ADD COLUMN `thumbnailUrl` TEXT")
+    }
+    if (!hasColumn("song", "libraryAddToken")) {
+        execSQL("ALTER TABLE `song` ADD COLUMN `libraryAddToken` TEXT")
+    }
+    if (!hasColumn("song", "libraryRemoveToken")) {
+        execSQL("ALTER TABLE `song` ADD COLUMN `libraryRemoveToken` TEXT")
+    }
+    if (!hasColumn("song", "romanizeLyrics")) {
+        execSQL("ALTER TABLE `song` ADD COLUMN `romanizeLyrics` INTEGER NOT NULL DEFAULT true")
+    }
+    if (!hasColumn("song", "isDownloaded")) {
+        execSQL("ALTER TABLE `song` ADD COLUMN `isDownloaded` INTEGER NOT NULL DEFAULT 0")
+    }
+    if (!hasColumn("song", "isUploaded")) {
+        execSQL("ALTER TABLE `song` ADD COLUMN `isUploaded` INTEGER NOT NULL DEFAULT false")
+    }
+    if (!hasColumn("album", "isUploaded")) {
+        execSQL("ALTER TABLE `album` ADD COLUMN `isUploaded` INTEGER NOT NULL DEFAULT false")
+    }
+
+    // Rebuild song, artist, album, and playlist tables so column defaults match Room's
+    // exported v24 schema (`isLocal DEFAULT false`, `isEditable DEFAULT true`), avoiding
+    // schema-mismatch fallbackToDestructiveMigration wipes when upgrading from v21/v22.
+    val foreignKeysWereEnabled = query("PRAGMA foreign_keys").use { cursor ->
+        cursor.moveToFirst() && cursor.getInt(0) != 0
+    }
+    if (foreignKeysWereEnabled) {
+        execSQL("PRAGMA foreign_keys = OFF")
+        execSQL("PRAGMA defer_foreign_keys = ON")
+    }
+    execSQL("DROP VIEW IF EXISTS `sorted_song_artist_map`")
+    execSQL("DROP VIEW IF EXISTS `sorted_song_album_map`")
+    execSQL("DROP VIEW IF EXISTS `playlist_song_map_preview`")
+
+    execSQL("CREATE TABLE IF NOT EXISTS `_new_song` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `duration` INTEGER NOT NULL, `thumbnailUrl` TEXT, `albumId` TEXT, `albumName` TEXT, `explicit` INTEGER NOT NULL DEFAULT 0, `year` INTEGER, `date` INTEGER, `dateModified` INTEGER, `liked` INTEGER NOT NULL, `likedDate` INTEGER, `totalPlayTime` INTEGER NOT NULL, `inLibrary` INTEGER, `dateDownload` INTEGER, `isLocal` INTEGER NOT NULL DEFAULT false, `libraryAddToken` TEXT, `libraryRemoveToken` TEXT, `romanizeLyrics` INTEGER NOT NULL DEFAULT true, `isDownloaded` INTEGER NOT NULL DEFAULT 0, `isUploaded` INTEGER NOT NULL DEFAULT false, PRIMARY KEY(`id`))")
+    execSQL("INSERT INTO `_new_song` (`id`,`title`,`duration`,`thumbnailUrl`,`albumId`,`albumName`,`explicit`,`year`,`date`,`dateModified`,`liked`,`likedDate`,`totalPlayTime`,`inLibrary`,`dateDownload`,`isLocal`,`libraryAddToken`,`libraryRemoveToken`,`romanizeLyrics`,`isDownloaded`,`isUploaded`) SELECT `id`,`title`,`duration`,`thumbnailUrl`,`albumId`,`albumName`,`explicit`,`year`,`date`,`dateModified`,`liked`,`likedDate`,`totalPlayTime`,`inLibrary`,`dateDownload`,`isLocal`,`libraryAddToken`,`libraryRemoveToken`,`romanizeLyrics`,`isDownloaded`,`isUploaded` FROM `song`")
+    execSQL("DROP TABLE `song`")
+    execSQL("ALTER TABLE `_new_song` RENAME TO `song`")
+    execSQL("CREATE INDEX IF NOT EXISTS `index_song_albumId` ON `song` (`albumId`)")
+
+    execSQL("CREATE TABLE IF NOT EXISTS `_new_artist` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `thumbnailUrl` TEXT, `channelId` TEXT, `lastUpdateTime` INTEGER NOT NULL, `bookmarkedAt` INTEGER, `isLocal` INTEGER NOT NULL DEFAULT false, PRIMARY KEY(`id`))")
+    execSQL("INSERT INTO `_new_artist` (`id`,`name`,`thumbnailUrl`,`channelId`,`lastUpdateTime`,`bookmarkedAt`,`isLocal`) SELECT `id`,`name`,`thumbnailUrl`,`channelId`,`lastUpdateTime`,`bookmarkedAt`,`isLocal` FROM `artist`")
+    execSQL("DROP TABLE `artist`")
+    execSQL("ALTER TABLE `_new_artist` RENAME TO `artist`")
+
+    execSQL("CREATE TABLE IF NOT EXISTS `_new_album` (`id` TEXT NOT NULL, `playlistId` TEXT, `title` TEXT NOT NULL, `year` INTEGER, `thumbnailUrl` TEXT, `themeColor` INTEGER, `songCount` INTEGER NOT NULL, `duration` INTEGER NOT NULL, `explicit` INTEGER NOT NULL DEFAULT 0, `lastUpdateTime` INTEGER NOT NULL, `bookmarkedAt` INTEGER, `likedDate` INTEGER, `inLibrary` INTEGER, `isLocal` INTEGER NOT NULL DEFAULT false, `isUploaded` INTEGER NOT NULL DEFAULT false, PRIMARY KEY(`id`))")
+    execSQL("INSERT INTO `_new_album` (`id`,`playlistId`,`title`,`year`,`thumbnailUrl`,`themeColor`,`songCount`,`duration`,`explicit`,`lastUpdateTime`,`bookmarkedAt`,`likedDate`,`inLibrary`,`isLocal`,`isUploaded`) SELECT `id`,`playlistId`,`title`,`year`,`thumbnailUrl`,`themeColor`,`songCount`,`duration`,`explicit`,`lastUpdateTime`,`bookmarkedAt`,`likedDate`,`inLibrary`,`isLocal`,`isUploaded` FROM `album`")
+    execSQL("DROP TABLE `album`")
+    execSQL("ALTER TABLE `_new_album` RENAME TO `album`")
+
+    execSQL("CREATE TABLE IF NOT EXISTS `_new_playlist` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `browseId` TEXT, `createdAt` INTEGER, `lastUpdateTime` INTEGER, `isEditable` INTEGER NOT NULL DEFAULT true, `bookmarkedAt` INTEGER, `remoteSongCount` INTEGER, `playEndpointParams` TEXT, `thumbnailUrl` TEXT, `shuffleEndpointParams` TEXT, `radioEndpointParams` TEXT, `isLocal` INTEGER NOT NULL DEFAULT false, PRIMARY KEY(`id`))")
+    execSQL("INSERT INTO `_new_playlist` (`id`,`name`,`browseId`,`createdAt`,`lastUpdateTime`,`isEditable`,`bookmarkedAt`,`remoteSongCount`,`playEndpointParams`,`thumbnailUrl`,`shuffleEndpointParams`,`radioEndpointParams`,`isLocal`) SELECT `id`,`name`,`browseId`,`createdAt`,`lastUpdateTime`,`isEditable`,`bookmarkedAt`,`remoteSongCount`,`playEndpointParams`,`thumbnailUrl`,`shuffleEndpointParams`,`radioEndpointParams`,`isLocal` FROM `playlist`")
+    execSQL("DROP TABLE `playlist`")
+    execSQL("ALTER TABLE `_new_playlist` RENAME TO `playlist`")
+
+    execSQL("CREATE VIEW `sorted_song_artist_map` AS SELECT * FROM song_artist_map ORDER BY position")
+    execSQL("CREATE VIEW `sorted_song_album_map` AS SELECT * FROM song_album_map ORDER BY `index`")
+    execSQL("CREATE VIEW `playlist_song_map_preview` AS SELECT * FROM playlist_song_map WHERE position <= 3 ORDER BY position")
+    if (foreignKeysWereEnabled) {
+        execSQL("PRAGMA foreign_keys = ON")
+    }
+}
+
 val MIGRATION_21_24 =
     object : Migration(21, 24) {
         override fun migrate(db: SupportSQLiteDatabase) {
-            // Combine all changes from 21→22→23→24
-            
-            // From 21→22: Add columns
-            try {
-                db.execSQL("ALTER TABLE song ADD COLUMN libraryAddToken TEXT DEFAULT ''")
-            } catch (e: Exception) {
-                Timber.tag("Migration").w("Column libraryAddToken may already exist")
-            }
-            try {
-                db.execSQL("ALTER TABLE song ADD COLUMN libraryRemoveToken TEXT DEFAULT ''")
-            } catch (e: Exception) {
-                Timber.tag("Migration").w("Column libraryRemoveToken may already exist")
-            }
-            try {
-                db.execSQL("ALTER TABLE song ADD COLUMN romanizeLyrics INTEGER NOT NULL DEFAULT 1")
-            } catch (e: Exception) {
-                Timber.tag("Migration").w("Column romanizeLyrics may already exist")
-            }
-            try {
-                db.execSQL("ALTER TABLE song ADD COLUMN isDownloaded INTEGER NOT NULL DEFAULT 0")
-            } catch (e: Exception) {
-                Timber.tag("Migration").w("Column isDownloaded may already exist")
-            }
-
-            // From 23→24: Add isUploaded
-            var hasIsUploaded = false
-            db.query("PRAGMA table_info('song')").use { cursor ->
-                val nameIndex = cursor.getColumnIndex("name")
-                while (cursor.moveToNext()) {
-                    val colName = if (nameIndex >= 0) cursor.getString(nameIndex) else null
-                    if (colName == "isUploaded") {
-                        hasIsUploaded = true
-                        break
-                    }
-                }
-            }
-            
-            if (!hasIsUploaded) {
-                db.execSQL("ALTER TABLE `song` ADD COLUMN `isUploaded` INTEGER NOT NULL DEFAULT 0")
-            }
+            db.migrateLegacySchemaTo24()
         }
     }
 
 val MIGRATION_22_24 =
     object : Migration(22, 24) {
         override fun migrate(db: SupportSQLiteDatabase) {
-            // From 23→24: Add isUploaded
-            var hasIsUploaded = false
-            db.query("PRAGMA table_info('song')").use { cursor ->
-                val nameIndex = cursor.getColumnIndex("name")
-                while (cursor.moveToNext()) {
-                    val colName = if (nameIndex >= 0) cursor.getString(nameIndex) else null
-                    if (colName == "isUploaded") {
-                        hasIsUploaded = true
-                        break
-                    }
-                }
-            }
-            
-            if (!hasIsUploaded) {
-                db.execSQL("ALTER TABLE `song` ADD COLUMN `isUploaded` INTEGER NOT NULL DEFAULT 0")
-            }
+            db.migrateLegacySchemaTo24()
         }
     }
 
@@ -561,7 +588,7 @@ class Migration11To12 : AutoMigrationSpec {
                 )
             }
         }
-        db.query("CREATE INDEX IF NOT EXISTS `index_song_albumId` ON `song` (`albumId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_song_albumId` ON `song` (`albumId`)")
     }
 }
 
@@ -615,26 +642,8 @@ class Migration20To21 : AutoMigrationSpec
 
 class Migration21To22 : AutoMigrationSpec {
     override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        try {
-            db.execSQL("ALTER TABLE song ADD COLUMN libraryAddToken TEXT DEFAULT ''")
-        } catch (e: Exception) {
-            Timber.tag("Migration21To22").w(e, "Column may already exist")
-        }
-        try {
-            db.execSQL("ALTER TABLE song ADD COLUMN libraryRemoveToken TEXT DEFAULT ''")
-        } catch (e: Exception) {
-            Timber.tag("Migration21To22").w(e, "Column may already exist")
-        }
-        try {
-            db.execSQL("ALTER TABLE song ADD COLUMN romanizeLyrics INTEGER NOT NULL DEFAULT 1")
-        } catch (e: Exception) {
-            Timber.tag("Migration21To22").w(e, "Column may already exist")
-        }
-        try {
-            db.execSQL("ALTER TABLE song ADD COLUMN isDownloaded INTEGER NOT NULL DEFAULT 0")
-        } catch (e: Exception) {
-            Timber.tag("Migration21To22").w(e, "Column may already exist")
-        }
+        // 21->22 schema only adds playlist.thumbnailUrl via Room AutoMigration;
+        // song.libraryAddToken/libraryRemoveToken/romanizeLyrics/isDownloaded are 22->23.
     }
 }
 
@@ -644,22 +653,13 @@ class Migration22To23 : AutoMigrationSpec {
     }
 }
 
-class Migration23To24: AutoMigrationSpec {
+class Migration23To24 : AutoMigrationSpec {
     override fun onPostMigrate(db: SupportSQLiteDatabase) {
-        var hasIsUploaded = false
-        db.query("PRAGMA table_info('song')").use { cursor ->
-            val nameIndex = cursor.getColumnIndex("name")
-            while (cursor.moveToNext()) {
-                val colName = if (nameIndex >= 0) cursor.getString(nameIndex) else null
-                if (colName == "isUploaded") {
-                    hasIsUploaded = true
-                    break
-                }
-            }
+        if (!db.hasColumn("song", "isUploaded")) {
+            db.execSQL("ALTER TABLE `song` ADD COLUMN `isUploaded` INTEGER NOT NULL DEFAULT false")
         }
-
-        if (!hasIsUploaded) {
-            db.execSQL("ALTER TABLE `song` ADD COLUMN `isUploaded` INTEGER NOT NULL DEFAULT 0")
+        if (!db.hasColumn("album", "isUploaded")) {
+            db.execSQL("ALTER TABLE `album` ADD COLUMN `isUploaded` INTEGER NOT NULL DEFAULT false")
         }
     }
 }

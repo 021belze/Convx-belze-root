@@ -17,35 +17,74 @@ data class PersistQueue(
     val position: Long,
     val queueType: QueueType = QueueType.LIST,
     val queueData: QueueData? = null,
-) : Serializable
+) : Serializable {
+    companion object {
+        private const val serialVersionUID: Long = 1L
+    }
+}
 
 @Immutable
 sealed class QueueType : Serializable {
-    object LIST : QueueType()
-    object YOUTUBE : QueueType()
-    object YOUTUBE_ALBUM_RADIO : QueueType()
-    object LOCAL_ALBUM_RADIO : QueueType()
+    companion object {
+        private const val serialVersionUID: Long = 1L
+    }
+
+    object LIST : QueueType() {
+        private const val serialVersionUID: Long = 1L
+        private fun readResolve(): Any = LIST
+    }
+
+    object YOUTUBE : QueueType() {
+        private const val serialVersionUID: Long = 1L
+        private fun readResolve(): Any = YOUTUBE
+    }
+
+    object YOUTUBE_ALBUM_RADIO : QueueType() {
+        private const val serialVersionUID: Long = 1L
+        private fun readResolve(): Any = YOUTUBE_ALBUM_RADIO
+    }
+
+    object LOCAL_ALBUM_RADIO : QueueType() {
+        private const val serialVersionUID: Long = 1L
+        private fun readResolve(): Any = LOCAL_ALBUM_RADIO
+    }
 }
 
 @Stable
 sealed class QueueData : Serializable {
+    companion object {
+        private const val serialVersionUID: Long = 1L
+    }
+
     data class YouTubeData(
         val endpoint: String,
         val continuation: String? = null
-    ) : QueueData()
-    
+    ) : QueueData() {
+        companion object {
+            private const val serialVersionUID: Long = 1L
+        }
+    }
+
     data class YouTubeAlbumRadioData(
         val playlistId: String,
         val albumSongCount: Int = 0,
         val continuation: String? = null,
         val firstTimeLoaded: Boolean = false
-    ) : QueueData()
-    
+    ) : QueueData() {
+        companion object {
+            private const val serialVersionUID: Long = 1L
+        }
+    }
+
     data class LocalAlbumRadioData(
         val albumId: String,
         val startIndex: Int = 0,
         val playlistId: String? = null,
         val continuation: String? = null,
         val firstTimeLoaded: Boolean = false
-    ) : QueueData()
+    ) : QueueData() {
+        companion object {
+            private const val serialVersionUID: Long = 1L
+        }
+    }
 }

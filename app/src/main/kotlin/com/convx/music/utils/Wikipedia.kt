@@ -3,6 +3,7 @@ package com.convx.music.utils
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.request.*
@@ -21,6 +22,11 @@ import io.ktor.client.plugins.ResponseException
 object Wikipedia {
     private val client by lazy {
         HttpClient(OkHttp) {
+            install(HttpTimeout) {
+                requestTimeoutMillis = 10_000
+                connectTimeoutMillis = 10_000
+                socketTimeoutMillis = 10_000
+            }
             install(ContentNegotiation) {
                 json(
                     Json {
@@ -29,7 +35,10 @@ object Wikipedia {
                     }
                 )
             }
-            defaultRequest { url("https://en.wikipedia.org/api/rest_v1/") }
+            defaultRequest {
+                url("https://en.wikipedia.org/api/rest_v1/")
+                header(HttpHeaders.UserAgent, "ConvxMusic/1.5 (https://github.com/cosmictaserdev-creator/Convx)")
+            }
             expectSuccess = true
         }
     }

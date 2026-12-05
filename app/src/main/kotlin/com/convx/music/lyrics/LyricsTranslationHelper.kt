@@ -6,6 +6,7 @@
 package com.convx.music.lyrics
 
 import android.content.Context
+import android.util.LruCache
 import com.convx.music.api.GoogleTranslateService
 import com.convx.music.api.DeepLService
 import com.convx.music.api.MistralService
@@ -14,6 +15,7 @@ import com.convx.music.api.OpenRouterStreamingService
 import com.convx.music.constants.LanguageCodeToName
 import com.convx.music.db.MusicDatabase
 import com.convx.music.db.entities.LyricsEntity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,8 +60,8 @@ object LyricsTranslationHelper {
     private var translationJob: Job? = null
     private var isCompositionActive = true
 
-    // Cache for translations: key = hash of (lyrics content + mode + language), value = list of translations
-    private val translationCache = mutableMapOf<String, List<String>>()
+    // Thread-safe bounded cache for translations: key = hash of (lyrics content + mode + language)
+    private val translationCache = LruCache<String, List<String>>(50)
 
     private fun getCacheKey(lyricsText: String, mode: String, language: String): String =
         "${lyricsText.hashCode()}_${mode}_$language"
@@ -156,7 +158,7 @@ object LyricsTranslationHelper {
     }
 
     fun clearCache() {
-        translationCache.clear()
+        translationCache.evictAll()
     }
 
     fun setCompositionActive(active: Boolean) {
@@ -211,7 +213,7 @@ object LyricsTranslationHelper {
         // (loaded from DB) without wasting API calls.
         val lyricsText = lyrics.filter { it.text.isNotBlank() }.joinToString("\n") { it.text }
         val cacheKey = getCacheKey(lyricsText, mode, targetLanguage)
-        translationCache[cacheKey] = translatedLines
+        translationCache.put(cacheKey, translatedLines)
         _hasActiveTranslations.value = true
     }
 
@@ -232,6 +234,7 @@ object LyricsTranslationHelper {
         database: MusicDatabase? = null,
     ) {
         translationJob?.cancel()
+        isCompositionActive = true
         _status.value = TranslationStatus.Translating
 
         // Clear existing translations to indicate re-translation
@@ -353,6 +356,7 @@ object LyricsTranslationHelper {
                         baseUrl = baseUrl,
                         model = model,
                         mode = mode,
+                        provider = provider,
                     ).collect { chunk ->
                         Timber.v("Received streaming chunk: $chunk")
                         when (chunk) {
@@ -400,6 +404,7 @@ object LyricsTranslationHelper {
                         baseUrl = baseUrl,
                         model = model,
                         mode = mode,
+                        provider = provider,
                     )
                 }
 
@@ -410,7 +415,7 @@ object LyricsTranslationHelper {
 
                     // Cache the translations
                     val cacheKey2 = getCacheKey(fullText, mode, targetLanguage)
-                    translationCache[cacheKey2] = translatedLines
+                    translationCache.put(cacheKey2, translatedLines)
 
                     // Save to database if songId is provided
                     if (songId.isNotBlank() && database != null) {
@@ -475,8 +480,10 @@ object LyricsTranslationHelper {
                     val errorMessage = error.message ?: context.getString(com.convx.music.R.string.ai_error_unknown)
                     _status.value = TranslationStatus.Error(errorMessage)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (e !is kotlinx.coroutines.CancellationException && isCompositionActive) {
+                if (isCompositionActive) {
                     val errorMessage = e.message ?: context.getString(com.convx.music.R.string.ai_error_translation_failed)
                     _status.value = TranslationStatus.Error(errorMessage)
                 }

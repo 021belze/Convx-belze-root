@@ -5,6 +5,7 @@
 
 package com.convx.music.api
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -126,6 +127,12 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                         JSONArray().apply {
                             put(
                                 JSONObject().apply {
+                                    put("role", "system")
+                                    put("content", systemPrompt)
+                                },
+                            )
+                            put(
+                                JSONObject().apply {
                                     put("role", "user")
                                     put("content", userPrompt)
                                 },
@@ -137,7 +144,7 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                             put("model", if (model.isNotBlank()) model else "mistral-small-latest")
                             put("messages", messages)
                             put("temperature", 0.3)
-                            put("max_tokens", lineCount * 100)
+                            put("max_tokens", (lineCount * 100).coerceIn(512, 8192))
                         }
 
                     val request =
@@ -152,11 +159,18 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                             .post(jsonBody.toString().toRequestBody(JSON))
                             .build()
 
-                    val response = client.newCall(request).execute()
-                    val responseBody = response.body?.string()
+                    var isSuccessful = false
+                    var statusCode = 0
+                    var statusMessage = ""
+                    val responseBody = client.newCall(request).execute().use { response ->
+                        isSuccessful = response.isSuccessful
+                        statusCode = response.code
+                        statusMessage = response.message
+                        response.body?.string()
+                    }
 
-                    if (!response.isSuccessful) {
-                        if (response.code >= 500) {
+                    if (!isSuccessful) {
+                        if (statusCode >= 500) {
                             currentAttempt++
                             kotlinx.coroutines.delay(1000L * currentAttempt)
                             continue
@@ -165,9 +179,11 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                         val errorMsg =
                             try {
                                 JSONObject(responseBody ?: "").optJSONObject("error")?.optString("message")
-                                    ?: "HTTP ${response.code}: ${response.message}"
-                            } catch (e: Exception) {
-                                "HTTP ${response.code}: ${response.message}"
+                                    ?: "HTTP $statusCode: $statusMessage"
+                            } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                                "HTTP $statusCode: $statusMessage"
                             }
                         return@withContext Result.failure(Exception("Translation failed: $errorMsg"))
                     }
@@ -190,7 +206,9 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                             try {
                                 val jsonArray = JSONArray(content)
                                 translatedLines = (0 until jsonArray.length()).map { jsonArray.optString(it) }
-                            } catch (e: Exception) {
+                            } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
                                 // Strategy 2: Extract JSON from markdown code blocks
                                 content = content.replace("```json", "").replace("```", "").trim()
 
@@ -235,6 +253,8 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     if (currentAttempt == maxRetries - 1) {
                         return@withContext Result.failure(e)

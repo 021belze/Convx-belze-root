@@ -147,8 +147,8 @@ fun LibraryAlbumsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (ytmSync) {
+    LaunchedEffect(ytmSync, localOnly) {
+        if (ytmSync && !localOnly) {
             withContext(Dispatchers.IO) {
                 viewModel.sync()
             }
@@ -175,6 +175,11 @@ fun LibraryAlbumsScreen(
             }
             backStackEntry?.savedStateHandle?.set("scrollToTop", false)
         }
+    }
+
+    val visibleAlbums = remember(albums, hideExplicit) {
+        (if (hideExplicit) albums.filter { !it.album.explicit } else albums)
+            .distinctBy { it.id }
     }
 
     val headerContent = @Composable {
@@ -204,7 +209,7 @@ fun LibraryAlbumsScreen(
             Spacer(Modifier.weight(1f))
 
             Text(
-                text = pluralStringResource(R.plurals.n_album, albums.size, albums.size),
+                text = pluralStringResource(R.plurals.n_album, visibleAlbums.size, visibleAlbums.size),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.secondary,
             )
@@ -239,13 +244,6 @@ fun LibraryAlbumsScreen(
                 }
             }
         }
-    }
-
-    // Hoisted: both view types filtered and de-duped the same list separately, and the
-    // scroll rail needs the resulting count too.
-    val visibleAlbums = remember(albums, hideExplicit) {
-        (if (hideExplicit) albums.filter { !it.album.explicit } else albums)
-            .distinctBy { it.id }
     }
 
     Box(

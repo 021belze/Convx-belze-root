@@ -46,36 +46,8 @@ val GoogleSansFontFamily = FontFamily(
     )
 )
 
-@OptIn(ExperimentalTextApi::class)
-val SansFlexFontFamily = FontFamily(
-    Font(
-        resId = R.font.sans_flex,
-        weight = FontWeight.Normal,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(400),
-            FontVariation.width(100f),
-            FontVariation.Setting("ROND", 100f)
-        )
-    ),
-    Font(
-        resId = R.font.sans_flex,
-        weight = FontWeight.Medium,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(500),
-            FontVariation.width(100f),
-            FontVariation.Setting("ROND", 100f)
-        )
-    ),
-    Font(
-        resId = R.font.sans_flex,
-        weight = FontWeight.Bold,
-        variationSettings = FontVariation.Settings(
-            FontVariation.weight(700),
-            FontVariation.width(100f),
-            FontVariation.Setting("ROND", 100f)
-        )
-    )
-)
+// Backward-compatible alias: sans_flex.ttf was identical in family/axes to google_sans_flex.ttf.
+val SansFlexFontFamily: FontFamily = GoogleSansFontFamily
 
 @OptIn(ExperimentalTextApi::class)
 val OutfitFontFamily = FontFamily(

@@ -273,13 +273,22 @@ fun SliderPreference(
     value: Float,
     onValueChange: (Float) -> Unit,
     isEnabled: Boolean = true,
+    dialogTitle: String? = null,
+    valueRange: ClosedFloatingPointRange<Float> = 15f..60f,
+    defaultValue: Float = 30f,
+    valueFormatter: @Composable (Float) -> String = { v ->
+        pluralStringResource(R.plurals.seconds, v.roundToInt(), v.roundToInt())
+    },
+    descriptionFormatter: @Composable (Float) -> String = { v ->
+        v.roundToInt().toString()
+    },
 ) {
     var showDialog by remember {
         mutableStateOf(false)
     }
 
-    var sliderValue by remember {
-        mutableFloatStateOf(value)
+    var sliderValue by remember(value, showDialog) {
+        mutableFloatStateOf(value.coerceIn(valueRange))
     }
 
     if (showDialog) {
@@ -290,7 +299,7 @@ fun SliderPreference(
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = stringResource(R.string.history_duration),
+                        text = dialogTitle ?: stringResource(R.string.history_duration),
                         overflow = TextOverflow.Ellipsis,
                         maxLines = 1,
                         style = MaterialTheme.typography.headlineSmall,
@@ -303,20 +312,16 @@ fun SliderPreference(
                 onValueChange.invoke(sliderValue)
             },
             onCancel = {
-                sliderValue = value
+                sliderValue = value.coerceIn(valueRange)
                 showDialog = false
             },
             onReset = {
-                sliderValue = 30f // Default value or any reset value you prefer
+                sliderValue = defaultValue.coerceIn(valueRange)
             },
             content = {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = pluralStringResource(
-                            R.plurals.seconds,
-                            sliderValue.roundToInt(),
-                            sliderValue.roundToInt()
-                        ),
+                        text = valueFormatter(sliderValue),
                         style = MaterialTheme.typography.bodyLarge,
                     )
 
@@ -325,7 +330,7 @@ fun SliderPreference(
                     Slider(
                         value = sliderValue,
                         onValueChange = { sliderValue = it },
-                        valueRange = 15f..60f,
+                        valueRange = valueRange,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -336,7 +341,7 @@ fun SliderPreference(
     PreferenceEntry(
         modifier = modifier,
         title = title,
-        description = value.roundToInt().toString(),
+        description = descriptionFormatter(value),
         icon = icon,
         onClick = { showDialog = true },
         isEnabled = isEnabled,

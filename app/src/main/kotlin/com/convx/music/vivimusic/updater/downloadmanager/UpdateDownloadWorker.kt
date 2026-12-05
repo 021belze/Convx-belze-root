@@ -25,8 +25,19 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
         val version = inputData.getString("version") ?: "unknown"
         val fileSize = inputData.getString("file_size") ?: ""
 
+        DownloadNotificationManager.ensureInitialized(applicationContext)
         DownloadNotificationManager.showDownloadStarting(version, fileSize)
 
+        val downloadDir = File(
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir,
+            "vivi_updates"
+        )
+        val safeVersion = version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val isZip = apkUrl.contains("nightly.link") || apkUrl.endsWith(".zip")
+        val targetApkFile = File(downloadDir, "convx-$safeVersion.apk")
+        val downloadFile = if (isZip) File(downloadDir, "convx-$safeVersion-temp.zip") else targetApkFile
+
+        var activeConn: HttpURLConnection? = null
         try {
             var currentUrl = apkUrl
             lateinit var conn: HttpURLConnection
@@ -36,7 +47,8 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
             while (true) {
                 val url = URL(currentUrl)
                 val httpConn = url.openConnection() as HttpURLConnection
-                httpConn.instanceFollowRedirects = true
+                activeConn = httpConn
+                httpConn.instanceFollowRedirects = false
                 httpConn.requestMethod = "GET"
                 httpConn.connectTimeout = 15000
                 httpConn.readTimeout = 20000
@@ -48,7 +60,7 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
                     val location = httpConn.getHeaderField("Location")
                     httpConn.disconnect()
                     if (!location.isNullOrEmpty() && redirectCount < maxRedirects) {
-                        currentUrl = location
+                        currentUrl = URL(url, location).toString()
                         redirectCount++
                         continue
                     }
@@ -72,16 +84,9 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
                 conn.contentLength.toLong()
             }
 
-            val downloadDir = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                "vivi_updates"
-            )
             if (!downloadDir.exists()) {
                 downloadDir.mkdirs()
             }
-
-            val isZip = apkUrl.contains("nightly.link") || apkUrl.endsWith(".zip")
-            val downloadFile = if (isZip) File(downloadDir, "vivi_temp.zip") else File(downloadDir, "vivi.apk")
 
             val bufferSize = 64 * 1024
             val buffer = ByteArray(bufferSize)
@@ -95,9 +100,8 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
                     while (bis.read(buffer).also { bytesRead = it } != -1) {
                         if (isStopped) {
                             conn.disconnect()
-                            if (downloadFile.exists()) {
-                                downloadFile.delete()
-                            }
+                            downloadFile.delete()
+                            DownloadNotificationManager.cancelNotification()
                             return@withContext Result.retry()
                         }
 
@@ -122,8 +126,16 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
             }
             conn.disconnect()
 
+            if (totalBytesRead <= 0L || (fileLength > 0L && totalBytesRead != fileLength)) {
+                downloadFile.delete()
+                DownloadNotificationManager.showDownloadFailed(
+                    version,
+                    context.getString(R.string.download_failed)
+                )
+                return@withContext Result.failure()
+            }
+
             val finalFile = if (isZip) {
-                val targetApkFile = File(downloadDir, "vivi.apk")
                 var extracted = false
                 try {
                     BufferedInputStream(downloadFile.inputStream(), bufferSize).use { bis ->
@@ -141,19 +153,24 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
                             }
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    targetApkFile.delete()
+                    downloadFile.delete()
+                    DownloadNotificationManager.cancelNotification()
+                    throw e
                 } catch (e: Exception) {
-                    if (downloadFile.exists()) downloadFile.delete()
+                    targetApkFile.delete()
+                    downloadFile.delete()
                     DownloadNotificationManager.showDownloadFailed(
                         version,
                         e.message ?: "Failed to extract zip file"
                     )
                     return@withContext Result.failure()
                 } finally {
-                    if (downloadFile.exists()) {
-                        downloadFile.delete()
-                    }
+                    downloadFile.delete()
                 }
-                if (!extracted) {
+                if (!extracted || targetApkFile.length() <= 0L) {
+                    targetApkFile.delete()
                     DownloadNotificationManager.showDownloadFailed(
                         version,
                         "Could not find APK in zip"
@@ -168,7 +185,16 @@ class UpdateDownloadWorker(private val context: Context, workerParams: WorkerPar
             DownloadNotificationManager.showDownloadComplete(version, finalFile.absolutePath)
 
             Result.success(workDataOf("file_path" to finalFile.absolutePath))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            runCatching { activeConn?.disconnect() }
+            downloadFile.delete()
+            targetApkFile.delete()
+            DownloadNotificationManager.cancelNotification()
+            throw e
         } catch (e: Exception) {
+            runCatching { activeConn?.disconnect() }
+            downloadFile.delete()
+            targetApkFile.delete()
             DownloadNotificationManager.showDownloadFailed(
                 version,
                 e.message ?: context.getString(R.string.download_failed)

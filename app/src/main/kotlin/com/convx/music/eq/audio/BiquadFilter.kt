@@ -9,21 +9,21 @@ import kotlin.math.sqrt
 
 /**
  * Biquad filter implementation for EQ
- * Supports peaking (PK), low-shelf (LSC), and high-shelf (HSC) filters
+ * Supports peaking (PK), low-shelf (LSC), high-shelf (HSC), low-pass (LPQ), and high-pass (HPQ) filters
  * Based on Robert Bristow-Johnson's Audio EQ Cookbook
  */
 class BiquadFilter(
-    private val sampleRate: Int,
-    private val frequency: Double,
-    private val gain: Double,
-    private val q: Double = 1.41,
-    private val filterType: FilterType = FilterType.PK
+    private var sampleRate: Int,
+    private var frequency: Double,
+    private var gain: Double,
+    private var q: Double = 1.41,
+    private var filterType: FilterType = FilterType.PK
 ) {
     // Filter coefficients
-    private var a0 = 0.0
+    private var a0 = 1.0
     private var a1 = 0.0
     private var a2 = 0.0
-    private var b0 = 0.0
+    private var b0 = 1.0
     private var b1 = 0.0
     private var b2 = 0.0
 
@@ -43,18 +43,77 @@ class BiquadFilter(
     }
 
     /**
+     * Updates parameters in-place without resetting delay-line state, avoiding audible clicks
+     * while dragging EQ sliders.
+     */
+    fun updateParameters(
+        sampleRate: Int,
+        frequency: Double,
+        gain: Double,
+        q: Double = 1.41,
+        filterType: FilterType = FilterType.PK,
+    ) {
+        this.sampleRate = sampleRate
+        this.frequency = frequency
+        this.gain = gain
+        this.q = q
+        this.filterType = filterType
+        calculateCoefficients()
+    }
+
+    private fun setPassthrough() {
+        b0 = 1.0
+        b1 = 0.0
+        b2 = 0.0
+        a0 = 1.0
+        a1 = 0.0
+        a2 = 0.0
+    }
+
+    private fun normalize(rawB0: Double, rawB1: Double, rawB2: Double, rawA0: Double, rawA1: Double, rawA2: Double) {
+        if (rawA0 == 0.0 || !rawA0.isFinite()) {
+            setPassthrough()
+            return
+        }
+        val nb0 = rawB0 / rawA0
+        val nb1 = rawB1 / rawA0
+        val nb2 = rawB2 / rawA0
+        val na1 = rawA1 / rawA0
+        val na2 = rawA2 / rawA0
+        if (!nb0.isFinite() || !nb1.isFinite() || !nb2.isFinite() || !na1.isFinite() || !na2.isFinite()) {
+            setPassthrough()
+            return
+        }
+        b0 = nb0
+        b1 = nb1
+        b2 = nb2
+        a1 = na1
+        a2 = na2
+        a0 = 1.0
+    }
+
+    /**
      * Calculate biquad filter coefficients based on filter type
      * Based on Robert Bristow-Johnson's Audio EQ Cookbook
      */
     private fun calculateCoefficients() {
+        if (sampleRate <= 0 ||
+            !frequency.isFinite() ||
+            !gain.isFinite() ||
+            !q.isFinite() ||
+            frequency < 1.0 ||
+            frequency >= sampleRate * 0.499 ||
+            q <= 0.0
+        ) {
+            setPassthrough()
+            return
+        }
         when (filterType) {
             FilterType.PK -> calculatePeakingCoefficients()
             FilterType.LSC -> calculateLowShelfCoefficients()
             FilterType.HSC -> calculateHighShelfCoefficients()
-            else -> {
-                // Handle any unexpected filter type
-                calculatePeakingCoefficients()
-            }
+            FilterType.LPQ -> calculateLowPassCoefficients()
+            FilterType.HPQ -> calculateHighPassCoefficients()
         }
     }
 
@@ -63,27 +122,21 @@ class BiquadFilter(
      * Boosts or cuts around a center frequency
      */
     private fun calculatePeakingCoefficients() {
-        val A = 10.0.pow(gain / 40.0) // Gain in linear scale
+        val clampedGain = gain.coerceIn(-48.0, 48.0)
+        val A = 10.0.pow(clampedGain / 40.0)
         val omega = 2.0 * PI * frequency / sampleRate
         val sinOmega = sin(omega)
         val cosOmega = cos(omega)
         val alpha = sinOmega / (2.0 * q)
 
-        // Peaking EQ coefficients
-        b0 = 1.0 + alpha * A
-        b1 = -2.0 * cosOmega
-        b2 = 1.0 - alpha * A
-        a0 = 1.0 + alpha / A
-        a1 = -2.0 * cosOmega
-        a2 = 1.0 - alpha / A
-
-        // Normalize coefficients
-        b0 /= a0
-        b1 /= a0
-        b2 /= a0
-        a1 /= a0
-        a2 /= a0
-        a0 = 1.0
+        normalize(
+            rawB0 = 1.0 + alpha * A,
+            rawB1 = -2.0 * cosOmega,
+            rawB2 = 1.0 - alpha * A,
+            rawA0 = 1.0 + alpha / A,
+            rawA1 = -2.0 * cosOmega,
+            rawA2 = 1.0 - alpha / A,
+        )
     }
 
     /**
@@ -91,33 +144,26 @@ class BiquadFilter(
      * Boosts or cuts frequencies below the cutoff frequency
      */
     private fun calculateLowShelfCoefficients() {
-        val A = sqrt(10.0.pow(gain / 20.0)) // Gain amplitude
+        val clampedGain = gain.coerceIn(-48.0, 48.0)
+        val A = sqrt(10.0.pow(clampedGain / 20.0))
         val omega = 2.0 * PI * frequency / sampleRate
         val sinOmega = sin(omega)
         val cosOmega = cos(omega)
-        val S = 1.0 // Shelf slope parameter (could be made adjustable)
-        val alpha = sinOmega / 2.0 * sqrt((A + 1.0 / A) * (1.0 / S - 1.0) + 2.0)
+        val alpha = sinOmega / (2.0 * q)
         val sqrtA = sqrt(A)
 
-        // Low-shelf coefficients
         val aPlusOne = A + 1.0
         val aMinusOne = A - 1.0
         val twoSqrtAAlpha = 2.0 * sqrtA * alpha
 
-        b0 = A * (aPlusOne - aMinusOne * cosOmega + twoSqrtAAlpha)
-        b1 = 2.0 * A * (aMinusOne - aPlusOne * cosOmega)
-        b2 = A * (aPlusOne - aMinusOne * cosOmega - twoSqrtAAlpha)
-        a0 = aPlusOne + aMinusOne * cosOmega + twoSqrtAAlpha
-        a1 = -2.0 * (aMinusOne + aPlusOne * cosOmega)
-        a2 = aPlusOne + aMinusOne * cosOmega - twoSqrtAAlpha
-
-        // Normalize coefficients
-        b0 /= a0
-        b1 /= a0
-        b2 /= a0
-        a1 /= a0
-        a2 /= a0
-        a0 = 1.0
+        normalize(
+            rawB0 = A * (aPlusOne - aMinusOne * cosOmega + twoSqrtAAlpha),
+            rawB1 = 2.0 * A * (aMinusOne - aPlusOne * cosOmega),
+            rawB2 = A * (aPlusOne - aMinusOne * cosOmega - twoSqrtAAlpha),
+            rawA0 = aPlusOne + aMinusOne * cosOmega + twoSqrtAAlpha,
+            rawA1 = -2.0 * (aMinusOne + aPlusOne * cosOmega),
+            rawA2 = aPlusOne + aMinusOne * cosOmega - twoSqrtAAlpha,
+        )
     }
 
     /**
@@ -125,82 +171,130 @@ class BiquadFilter(
      * Boosts or cuts frequencies above the cutoff frequency
      */
     private fun calculateHighShelfCoefficients() {
-        val A = sqrt(10.0.pow(gain / 20.0)) // Gain amplitude
+        val clampedGain = gain.coerceIn(-48.0, 48.0)
+        val A = sqrt(10.0.pow(clampedGain / 20.0))
         val omega = 2.0 * PI * frequency / sampleRate
         val sinOmega = sin(omega)
         val cosOmega = cos(omega)
-        val S = 1.0 // Shelf slope parameter (could be made adjustable)
-        val alpha = sinOmega / 2.0 * sqrt((A + 1.0 / A) * (1.0 / S - 1.0) + 2.0)
+        val alpha = sinOmega / (2.0 * q)
         val sqrtA = sqrt(A)
 
-        // High-shelf coefficients
         val aPlusOne = A + 1.0
         val aMinusOne = A - 1.0
         val twoSqrtAAlpha = 2.0 * sqrtA * alpha
 
-        b0 = A * (aPlusOne + aMinusOne * cosOmega + twoSqrtAAlpha)
-        b1 = -2.0 * A * (aMinusOne + aPlusOne * cosOmega)
-        b2 = A * (aPlusOne + aMinusOne * cosOmega - twoSqrtAAlpha)
-        a0 = aPlusOne - aMinusOne * cosOmega + twoSqrtAAlpha
-        a1 = 2.0 * (aMinusOne - aPlusOne * cosOmega)
-        a2 = aPlusOne - aMinusOne * cosOmega - twoSqrtAAlpha
+        normalize(
+            rawB0 = A * (aPlusOne + aMinusOne * cosOmega + twoSqrtAAlpha),
+            rawB1 = -2.0 * A * (aMinusOne + aPlusOne * cosOmega),
+            rawB2 = A * (aPlusOne + aMinusOne * cosOmega - twoSqrtAAlpha),
+            rawA0 = aPlusOne - aMinusOne * cosOmega + twoSqrtAAlpha,
+            rawA1 = 2.0 * (aMinusOne - aPlusOne * cosOmega),
+            rawA2 = aPlusOne - aMinusOne * cosOmega - twoSqrtAAlpha,
+        )
+    }
 
-        // Normalize coefficients
-        b0 /= a0
-        b1 /= a0
-        b2 /= a0
-        a1 /= a0
-        a2 /= a0
-        a0 = 1.0
+    private fun calculateLowPassCoefficients() {
+        val omega = 2.0 * PI * frequency / sampleRate
+        val cosOmega = cos(omega)
+        val alpha = sin(omega) / (2.0 * q)
+
+        val rawB0 = (1.0 - cosOmega) / 2.0
+        normalize(
+            rawB0 = rawB0,
+            rawB1 = 1.0 - cosOmega,
+            rawB2 = rawB0,
+            rawA0 = 1.0 + alpha,
+            rawA1 = -2.0 * cosOmega,
+            rawA2 = 1.0 - alpha,
+        )
+    }
+
+    private fun calculateHighPassCoefficients() {
+        val omega = 2.0 * PI * frequency / sampleRate
+        val cosOmega = cos(omega)
+        val alpha = sin(omega) / (2.0 * q)
+
+        val rawB0 = (1.0 + cosOmega) / 2.0
+        normalize(
+            rawB0 = rawB0,
+            rawB1 = -(1.0 + cosOmega),
+            rawB2 = rawB0,
+            rawA0 = 1.0 + alpha,
+            rawA1 = -2.0 * cosOmega,
+            rawA2 = 1.0 - alpha,
+        )
+    }
+
+    private fun resetLeftState() {
+        x1L = 0.0
+        x2L = 0.0
+        y1L = 0.0
+        y2L = 0.0
+    }
+
+    private fun resetRightState() {
+        x1R = 0.0
+        x2R = 0.0
+        y1R = 0.0
+        y2R = 0.0
     }
 
     /**
      * Process a single sample (mono)
      */
-    fun processSample(input: Double): Double {
-        val output = b0 * input + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
+    fun processSample(input: Double): Double = processLeft(input)
 
-        // Update state
+    /**
+     * Process a single left-channel sample without allocating a Pair.
+     */
+    fun processLeft(input: Double): Double {
+        if (!input.isFinite()) {
+            resetLeftState()
+            return 0.0
+        }
+        val output = b0 * input + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
+        if (!output.isFinite()) {
+            resetLeftState()
+            return input
+        }
         x2L = x1L
         x1L = input
         y2L = y1L
         y1L = output
+        return output
+    }
 
+    /**
+     * Process a single right-channel sample without allocating a Pair.
+     */
+    fun processRight(input: Double): Double {
+        if (!input.isFinite()) {
+            resetRightState()
+            return 0.0
+        }
+        val output = b0 * input + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R
+        if (!output.isFinite()) {
+            resetRightState()
+            return input
+        }
+        x2R = x1R
+        x1R = input
+        y2R = y1R
+        y1R = output
         return output
     }
 
     /**
      * Process stereo samples (left and right channels)
      */
-    fun processStereo(inputLeft: Double, inputRight: Double): Pair<Double, Double> {
-        // Left channel
-        val outputLeft = b0 * inputLeft + b1 * x1L + b2 * x2L - a1 * y1L - a2 * y2L
-        x2L = x1L
-        x1L = inputLeft
-        y2L = y1L
-        y1L = outputLeft
-
-        // Right channel
-        val outputRight = b0 * inputRight + b1 * x1R + b2 * x2R - a1 * y1R - a2 * y2R
-        x2R = x1R
-        x1R = inputRight
-        y2R = y1R
-        y1R = outputRight
-
-        return Pair(outputLeft, outputRight)
-    }
+    fun processStereo(inputLeft: Double, inputRight: Double): Pair<Double, Double> =
+        Pair(processLeft(inputLeft), processRight(inputRight))
 
     /**
      * Reset filter state (clears history)
      */
     fun reset() {
-        x1L = 0.0
-        x2L = 0.0
-        y1L = 0.0
-        y2L = 0.0
-        x1R = 0.0
-        x2R = 0.0
-        y1R = 0.0
-        y2R = 0.0
+        resetLeftState()
+        resetRightState()
     }
 }

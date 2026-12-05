@@ -55,12 +55,15 @@ fun HeroTintedContent(
     // to the hero-tint-derived color and ignored the global text color setting.
     // flatText is the same override vivimusicTheme applies at the root; it has to
     // be re-applied here because this MaterialTheme rebuilds the scheme from scratch.
-    val scheme = remember(base, tint, onDark, appTextColorInt) {
+    val useCustomText = appTextColorInt != 0 &&
+        isReadableTextContrast(appTextColorInt, tint.toArgb(), minRatio = 2.2)
+
+    val scheme = remember(base, tint, onDark, appTextColorInt, useCustomText) {
         val tinted = base.accentText(tint, onDark)
-        if (appTextColorInt != 0) tinted.flatText(Color(appTextColorInt)) else tinted
+        if (useCustomText) tinted.flatText(Color(appTextColorInt)) else tinted
     }
-    val contentColor = if (appTextColorInt != 0) Color(appTextColorInt) else AppleTokens.onColor(tint)
-    val headingColor = if (appTextColorInt != 0) Color(appTextColorInt) else AppleTokens.onColorHeading(tint)
+    val contentColor = if (useCustomText) Color(appTextColorInt) else AppleTokens.onColor(tint)
+    val headingColor = if (useCustomText) Color(appTextColorInt) else AppleTokens.onColorHeading(tint)
 
     if (tint.isHueless()) {
         androidx.compose.runtime.CompositionLocalProvider(

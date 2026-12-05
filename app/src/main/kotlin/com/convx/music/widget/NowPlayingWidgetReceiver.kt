@@ -34,7 +34,22 @@ class NowPlayingWidgetReceiver : MusicWidgetReceiver() {
          * since a background start would throw on Android 14+.
          */
         fun requestUpdate(context: Context) {
-            if (!MusicService.isRunning) return
+            if (!MusicService.isRunning) {
+                val appWidgetManager = android.appwidget.AppWidgetManager.getInstance(context)
+                val nowPlayingIds = appWidgetManager.getAppWidgetIds(
+                    android.content.ComponentName(context, NowPlayingWidgetReceiver::class.java)
+                )
+                if (nowPlayingIds.isNotEmpty()) {
+                    NowPlayingWidgetReceiver().onUpdate(context, appWidgetManager, nowPlayingIds)
+                }
+                val lyricsIds = appWidgetManager.getAppWidgetIds(
+                    android.content.ComponentName(context, LyricsWidgetReceiver::class.java)
+                )
+                if (lyricsIds.isNotEmpty()) {
+                    LyricsWidgetReceiver().onUpdate(context, appWidgetManager, lyricsIds)
+                }
+                return
+            }
             runCatching {
                 context.startService(
                     Intent(context, MusicService::class.java).apply {

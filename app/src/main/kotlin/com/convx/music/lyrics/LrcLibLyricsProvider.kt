@@ -34,4 +34,31 @@ object LrcLibLyricsProvider : LyricsProvider {
     ) {
         LrcLib.getAllLyrics(title, artist, duration, album, callback)
     }
+
+    override suspend fun getAllLyricsResults(
+        id: String,
+        title: String,
+        artist: String,
+        duration: Int,
+        album: String?,
+        callback: (LyricsResult) -> Unit,
+    ) {
+        LrcLib.getAllLyricsCandidates(title, artist, duration, album) { candidate ->
+            callback(
+                LyricsResult(
+                    providerName = if (candidate.isAutoTempo) "LrcLib (Auto-Tempo)" else name,
+                    lyrics = candidate.lyrics,
+                    trackName = candidate.trackName,
+                    artistName = candidate.artistName,
+                    albumName = candidate.albumName,
+                    durationSeconds = candidate.durationSeconds,
+                    isWordSynced = candidate.isWordSynced,
+                    isSynced = candidate.isSynced,
+                    firstVocalSeconds = candidate.firstVocalSeconds,
+                    variantTag = candidate.variantTag,
+                    isAutoTempo = candidate.isAutoTempo,
+                )
+            )
+        }
+    }
 }

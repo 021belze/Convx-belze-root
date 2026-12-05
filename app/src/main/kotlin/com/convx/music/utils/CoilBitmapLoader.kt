@@ -34,21 +34,32 @@ class CoilBitmapLoader(
         createBitmap(64, 64)
 
     private fun Bitmap.copyIfNeeded(): Bitmap {
-        return if (isRecycled) {
-            createFallbackBitmap()
-        } else {
-            try {
+        return when {
+            isRecycled -> createFallbackBitmap()
+            config == Bitmap.Config.HARDWARE -> try {
                 copy(Bitmap.Config.ARGB_8888, false) ?: createFallbackBitmap()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 createFallbackBitmap()
             }
+            else -> this
         }
     }
 
     override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> =
         scope.future(Dispatchers.IO) {
             try {
-                val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+                var sampleSize = 1
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxDim > 0 && maxDim / (sampleSize * 2) >= 512) {
+                    sampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, decodeOpts)
                 bitmap?.copyIfNeeded() ?: createFallbackBitmap()
             } catch (e: Exception) {
                 Timber.tag("CoilBitmapLoader").w(e, "Failed to decode bitmap data")
@@ -60,6 +71,7 @@ class CoilBitmapLoader(
         scope.future(Dispatchers.IO) {
             val request = ImageRequest.Builder(context)
                 .data(uri)
+                .size(512)
                 .allowHardware(false)
                 .build()
 

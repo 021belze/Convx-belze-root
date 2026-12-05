@@ -175,6 +175,25 @@ fun ListenTogetherScreen(
                     val clip = android.content.ClipData.newPlainText("ListenTogetherRoom", event.roomCode)
                     clipboard.setPrimaryClip(clip)
                 }
+                is ListenTogetherEvent.ConnectionError -> {
+                    if (isJoiningRoom) {
+                        joinErrorMessage = event.error
+                    }
+                    isJoiningRoom = false
+                    isCreatingRoom = false
+                }
+                is ListenTogetherEvent.ServerError -> {
+                    if (isJoiningRoom) {
+                        joinErrorMessage = event.message
+                    }
+                    isJoiningRoom = false
+                    isCreatingRoom = false
+                }
+                is ListenTogetherEvent.Disconnected,
+                is ListenTogetherEvent.RoomClosed -> {
+                    isJoiningRoom = false
+                    isCreatingRoom = false
+                }
                 else -> {}
             }
         }
@@ -198,7 +217,7 @@ fun ListenTogetherScreen(
                 selectedUserForMenu?.let { userId ->
                     selectedUsername?.let { username ->
                         listenTogetherManager.blockUser(username)
-                        listenTogetherManager.kickUser(userId, R.string.user_blocked_by_host.toString())
+                        listenTogetherManager.kickUser(userId, context.getString(R.string.user_blocked_by_host))
                     }
                 }
                 selectedUserForMenu = null

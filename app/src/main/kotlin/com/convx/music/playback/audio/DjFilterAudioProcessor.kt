@@ -43,6 +43,9 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
     private var channels = 0
     private var sampleRate = 0
 
+    @Volatile
+    private var snapRequested = false
+
     private var currentLowPass = OPEN_LOW_PASS_HZ
     private var currentHighPass = OPEN_HIGH_PASS_HZ
 
@@ -60,8 +63,7 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
      *  disarming outside a transition so the first buffer isn't a sweep from
      *  wherever the last transition left off. */
     fun snapToTargets() {
-        currentLowPass = lowPassHz
-        currentHighPass = highPassHz
+        snapRequested = true
     }
 
     fun open() {
@@ -82,12 +84,16 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         sampleRate = inputAudioFormat.sampleRate
         lowPass = Array(channels) { Biquad() }
         highPass = Array(channels) { Biquad() }
+        appliedLowPass = Float.NaN
+        appliedHighPass = Float.NaN
         // Snap to whatever the targets already are — deliberately NOT open().
         // configure() runs on the playback thread some time after prepare(), so
         // resetting the targets here would silently undo an arm that was set up
         // before the player started, and the incoming track's first buffers
         // would come through full-range instead of bass-cut.
-        snapToTargets()
+        currentLowPass = lowPassHz
+        currentHighPass = highPassHz
+        snapRequested = false
         return inputAudioFormat
     }
 
@@ -96,7 +102,15 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
         if (remaining == 0) return
         val output = replaceOutputBuffer(remaining)
 
-        if (isOpen()) {
+        val targetLow = lowPassHz
+        val targetHigh = highPassHz
+        if (snapRequested) {
+            snapRequested = false
+            currentLowPass = targetLow
+            currentHighPass = targetHigh
+        }
+
+        if (isOpen(targetLow, targetHigh)) {
             // Fully open on both ends and not mid-glide: nothing to compute.
             output.put(inputBuffer)
             output.flip()
@@ -110,7 +124,7 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
             // Cutoffs glide per chunk rather than per buffer: a whole buffer is
             // ~20 ms, and stepping the coefficients that coarsely during a fast
             // sweep is audible as zipper noise.
-            advanceCutoffs(chunk)
+            advanceCutoffs(chunk, targetLow, targetHigh)
             if (!nearlyEqual(currentLowPass, appliedLowPass)) {
                 for (channel in 0 until channels) lowPass[channel].setLowPass(sampleRate, currentLowPass)
                 appliedLowPass = currentLowPass
@@ -137,10 +151,10 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
      * linear glide from 20 kHz spends most of its time in a range the ear
      * barely notices and then rushes through the part that matters.
      */
-    private fun advanceCutoffs(frames: Int) {
+    private fun advanceCutoffs(frames: Int, targetLow: Float, targetHigh: Float) {
         val alpha = 1.0 - exp(-frames.toDouble() / (sampleRate * GLIDE_TIME_CONSTANT_S))
-        currentLowPass = glide(currentLowPass, lowPassHz, alpha)
-        currentHighPass = glide(currentHighPass, highPassHz, alpha)
+        currentLowPass = glide(currentLowPass, targetLow, alpha)
+        currentHighPass = glide(currentHighPass, targetHigh, alpha)
     }
 
     private fun glide(current: Float, target: Float, alpha: Double): Float {
@@ -151,9 +165,9 @@ class DjFilterAudioProcessor : BaseAudioProcessor() {
 
     private fun nearlyEqual(a: Float, b: Float): Boolean = abs(a - b) < b * 0.001f
 
-    private fun isOpen(): Boolean =
+    private fun isOpen(targetLow: Float, targetHigh: Float): Boolean =
         currentLowPass >= OPEN_LOW_PASS_HZ && currentHighPass <= OPEN_HIGH_PASS_HZ &&
-            lowPassHz >= OPEN_LOW_PASS_HZ && highPassHz <= OPEN_HIGH_PASS_HZ
+            targetLow >= OPEN_LOW_PASS_HZ && targetHigh <= OPEN_HIGH_PASS_HZ
 
     override fun onFlush() {
         if (::lowPass.isInitialized) lowPass.forEach { it.reset() }

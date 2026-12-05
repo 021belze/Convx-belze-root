@@ -17,10 +17,7 @@ import androidx.media3.database.DatabaseProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
-import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.Download
@@ -30,7 +27,7 @@ import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
 import com.music.innertube.YouTube
 import com.convx.music.constants.AudioQuality
-import com.convx.music.constants.AudioQualityKey
+import com.convx.music.constants.DownloadQualityKey
 import com.convx.music.constants.IpVersionKey
 import com.music.innertube.models.IpVersion
 import okhttp3.Dns
@@ -42,43 +39,43 @@ import com.convx.music.db.entities.FormatEntity
 import com.convx.music.db.entities.SongEntity
 import com.convx.music.di.DownloadCache
 import com.convx.music.di.PlayerCache
+import com.convx.music.ui.utils.fullResArtworkDiskCacheKey
 import com.convx.music.ui.utils.resize
 import com.convx.music.constants.AutoDownloadOnLikeKey
 import com.convx.music.utils.YTPlayerUtils
 import com.convx.music.utils.enumPreference
 import com.convx.music.utils.get
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
-import com.convx.music.applecanvas.AppleMusicCanvasProvider
-import com.convx.music.canvas.AppleMusicArtistBackgroundProvider
-import com.convx.music.constants.CanvasSource
-import com.convx.music.constants.CanvasSourceKey
-import com.convx.music.ui.player.normalizeCanvasArtistName
-import com.convx.music.ui.player.normalizeCanvasSongTitle
 import com.convx.music.utils.dataStore
-import com.convx.music.vivimusiccanvas.EchoMusicCanvasProvider
-import com.convx.music.vivimusiccanvas.ViviMusicCanvasProvider
-import com.convx.music.canvas.TidalCanvasProvider
 import java.util.Locale
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import java.time.LocalDateTime
-import java.util.concurrent.Executor
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @UnstableApi
 @Singleton
 class DownloadUtil
@@ -90,16 +87,40 @@ constructor(
     @DownloadCache val downloadCache: SimpleCache,
     @PlayerCache val playerCache: SimpleCache,
 ) {
+    private data class CachedStreamUrl(
+        val url: String,
+        val userAgent: String,
+        val quality: AudioQuality,
+        val expiresAtMs: Long,
+    )
+
     private val connectivityManager = context.getSystemService<ConnectivityManager>()!!
-    private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
+    private val downloadQuality by enumPreference(context, DownloadQualityKey, AudioQuality.HIGH)
     private val ipVersion by enumPreference(context, IpVersionKey, IpVersion.AUTO)
-    private val songUrlCache = HashMap<String, Pair<String, Long>>()
-    // Keep a reference to context so we can read DataStore prefs for JioSaavn support
+    private val songUrlCache = ConcurrentHashMap<String, CachedStreamUrl>()
     private val appContext: Context = context
 
+    private sealed interface DownloadDbOp {
+        data class SingleUpdate(
+            val songId: String,
+            val isDownloaded: Boolean,
+            val dateDownload: LocalDateTime?,
+        ) : DownloadDbOp
+
+        data class ReconcileStartup(
+            val downloadStates: Map<String, Int>,
+        ) : DownloadDbOp
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val dbUpdateChannel = Channel<DownloadDbOp>(Channel.UNLIMITED)
+    private val removedDuringInit = ConcurrentHashMap.newKeySet<String>()
+    val downloadsLoaded = CompletableDeferred<Unit>()
 
     val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
+
+    private fun isLocalSongId(songId: String): Boolean =
+        songId.startsWith("content://") || songId.startsWith("file://") || songId.startsWith("/")
 
     init {
         // Auto-download-on-like watches the `liked` column instead of hooking the
@@ -107,105 +128,131 @@ constructor(
         // only the player screen's like button and the media-session action ever
         // reach. Liking from a song/queue/selection menu, a swipe, or the YouTube
         // sync writes the same column and never triggered a download.
+        // Gate the Room query behind AutoDownloadOnLikeKey so we don't pay for a
+        // full `likedSongIds` query on every song mutation when the feature is off.
         scope.launch {
             var known: Set<String>? = null
-            database.likedSongIds().collect { ids ->
-                val current = ids.toSet()
-                val previous = known
-                known = current
-                // The first emission is the existing library, not a batch of new
-                // likes — seeding it stops a fresh start from queueing everything.
-                if (previous == null) return@collect
-                if (!appContext.dataStore.get(AutoDownloadOnLikeKey, false)) return@collect
-
-                for (songId in current - previous) {
-                    if (downloads.value[songId] != null) continue
-                    runCatching {
-                        val title = database.songTitle(songId).orEmpty()
-                        DownloadService.sendAddDownload(
-                            appContext,
-                            ExoDownloadService::class.java,
-                            DownloadRequest.Builder(songId, songId.toUri())
-                                .setCustomCacheKey(songId)
-                                .setData(title.toByteArray())
-                                .build(),
-                            false,
-                        )
-                    }.onFailure {
-                        // Backgrounded apps can be blocked from starting the download
-                        // service; losing one auto-download must not kill the collector.
-                        Timber.e(it, "Auto-download on like failed for $songId")
+            appContext.dataStore.data
+                .map { it[AutoDownloadOnLikeKey] ?: false }
+                .distinctUntilChanged()
+                .flatMapLatest { enabled ->
+                    if (!enabled) {
+                        flowOf(null)
+                    } else {
+                        database.likedSongIds()
+                            .map { it.toSet() }
+                            .distinctUntilChanged()
                     }
                 }
-            }
+                .collect { current ->
+                    if (current == null) {
+                        known = null
+                        return@collect
+                    }
+                    val previous = known
+                    known = current
+                    // The first emission is the existing library, not a batch of new
+                    // likes — seeding it stops a fresh start from queueing everything.
+                    if (previous == null) return@collect
+                    downloadsLoaded.await()
+
+                    for (songId in current - previous) {
+                        if (isLocalSongId(songId)) continue
+                        val existingDownload = downloads.value[songId]
+                        if (existingDownload != null && existingDownload.state != Download.STATE_FAILED) continue
+                        runCatching {
+                            val title = database.songTitle(songId).orEmpty()
+                            DownloadService.sendAddDownload(
+                                appContext,
+                                ExoDownloadService::class.java,
+                                DownloadRequest.Builder(songId, songId.toUri())
+                                    .setCustomCacheKey(songId)
+                                    .setData(title.toByteArray())
+                                    .build(),
+                                false,
+                            )
+                        }.onFailure {
+                            // Backgrounded apps can be blocked from starting the download
+                            // service; losing one auto-download must not kill the collector.
+                            Timber.e(it, "Auto-download on like failed for $songId")
+                        }
+                    }
+                }
         }
     }
 
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
-            CacheDataSource
-                .Factory()
-                .setCache(playerCache)
-                .setUpstreamDataSourceFactory(
-                    OkHttpDataSource.Factory(
-                        OkHttpClient.Builder()
-                            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                            .dns(object : Dns {
-                                override fun lookup(hostname: String): List<InetAddress> {
-                                    val addresses = Dns.SYSTEM.lookup(hostname)
-                                    return when (this@DownloadUtil.ipVersion) {
-                                        IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
-                                        IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
-                                        IpVersion.AUTO -> addresses
-                                    }
-                                }
-                            })
-                            .proxy(YouTube.proxy)
-                            .proxyAuthenticator { _, response ->
-                                YouTube.proxyAuth?.let { auth ->
-                                    response.request.newBuilder()
-                                        .header("Proxy-Authorization", auth)
-                                        .build()
-                                } ?: response.request
+            OkHttpDataSource.Factory(
+                OkHttpClient.Builder()
+                    .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .dns(object : Dns {
+                        override fun lookup(hostname: String): List<InetAddress> {
+                            val addresses = Dns.SYSTEM.lookup(hostname)
+                            return when (this@DownloadUtil.ipVersion) {
+                                IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
+                                IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
+                                IpVersion.AUTO -> addresses
                             }
-                            .build(),
-                    ),
-                ),
+                        }
+                    })
+                    .proxySelector(object : java.net.ProxySelector() {
+                        override fun select(uri: java.net.URI?): List<java.net.Proxy> =
+                            listOf(YouTube.proxy ?: java.net.Proxy.NO_PROXY)
+
+                        override fun connectFailed(
+                            uri: java.net.URI?,
+                            sa: java.net.SocketAddress?,
+                            ioe: java.io.IOException?,
+                        ) {}
+                    })
+                    .proxyAuthenticator { _, response ->
+                        if (response.request.header("Proxy-Authorization") != null) {
+                            return@proxyAuthenticator null
+                        }
+                        YouTube.proxyAuth?.let { auth ->
+                            response.request.newBuilder()
+                                .header("Proxy-Authorization", auth)
+                                .build()
+                        }
+                    }
+                    .build(),
+            ),
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
-            val length = if (dataSpec.length >= 0) dataSpec.length else 1
 
-            if (playerCache.isCached(mediaId, dataSpec.position, length)) {
-                return@Factory dataSpec
-            }
-
-            // ">" — the entry is usable while its expiry is still in the FUTURE. This
-            // was "<", which paired with the expiry being stored as a bare duration
-            // (see below) meant a cached URL was reused forever, long past the point
-            // where YouTube stopped serving it, and never re-resolved.
-            songUrlCache[mediaId]?.takeIf { it.second > System.currentTimeMillis() }?.let {
-                return@Factory dataSpec.withUri(it.first.toUri())
-            }
+            val currentQuality = downloadQuality
+            songUrlCache[mediaId]
+                ?.takeIf { it.quality == currentQuality && it.expiresAtMs > System.currentTimeMillis() }
+                ?.let { cached ->
+                    return@Factory dataSpec.buildUpon()
+                        .setUri(cached.url.toUri())
+                        .setHttpRequestHeaders(mapOf("User-Agent" to cached.userAgent))
+                        .build()
+                }
 
             val playbackData = runBlocking(Dispatchers.IO) {
                 withTimeout(25_000L) {
                     YTPlayerUtils.playerResponseForPlayback(
                         mediaId,
-                        audioQuality = audioQuality,
+                        audioQuality = currentQuality,
                         connectivityManager = connectivityManager,
-                        // Pass context so the JioSaavn intercept fires when the toggle is ON
                         context = appContext,
-                        // Lossless is streaming-only for now: downloads stay YouTube so the
-                        // offline cache (keyed by videoId) never mixes FLAC and Opus bytes.
+                        // Downloads stay YouTube so the offline cache (keyed by videoId)
+                        // never mixes FLAC and Opus bytes.
                         allowLossless = false,
                     )
                 }
             }.getOrThrow()
             val format = playbackData.format
 
-            database.query {
+            val fallbackThumb = playbackData.videoDetails?.thumbnail?.thumbnails?.lastOrNull()?.url?.resize(1200, 1200)
+            var resolvedThumb: String? = null
+            database.transaction {
+                // Always persist the actual downloaded stream format so offline playback
+                // metadata matches the bytes stored in downloadCache (never keep stale FLAC info).
                 upsert(
                     FormatEntity(
                         id = mediaId,
@@ -222,112 +269,66 @@ constructor(
                 )
 
                 val now = LocalDateTime.now()
-                val existing = getSongByIdBlocking(mediaId)?.song
-
-                val updatedSong = if (existing != null) {
-                    existing.copy(
-                        dateDownload = existing.dateDownload ?: now,
-                        // Rows inserted before a full metadata fetch (search-result add, queue
-                        // add, local-scan hybrid) can have a null thumbnailUrl; backfill it here
-                        // or a downloaded song is left with no thumbnail to show or pre-cache.
-                        thumbnailUrl = existing.thumbnailUrl
-                            ?: playbackData.videoDetails?.thumbnail?.thumbnails?.lastOrNull()?.url?.resize(1200, 1200),
-                    )
-                } else {
-                    SongEntity(
-                        id = mediaId,
-                        title = playbackData.videoDetails?.title ?: "Unknown",
-                        duration = playbackData.videoDetails?.lengthSeconds?.toIntOrNull() ?: 0,
-                        thumbnailUrl = playbackData.videoDetails?.thumbnail?.thumbnails?.lastOrNull()?.url?.resize(1200, 1200),
-                        dateDownload = now,
-                        isDownloaded = false
+                // Targeted UPDATE avoids read-modify-write races that could clobber `liked` or `totalPlayTime`.
+                val updatedRows = updateDownloadStartInfo(mediaId, now, fallbackThumb)
+                if (updatedRows == 0) {
+                    insert(
+                        SongEntity(
+                            id = mediaId,
+                            title = playbackData.videoDetails?.title ?: "Unknown",
+                            duration = playbackData.videoDetails?.lengthSeconds?.toIntOrNull() ?: 0,
+                            thumbnailUrl = fallbackThumb,
+                            dateDownload = now,
+                            isDownloaded = false,
+                        )
                     )
                 }
 
-                upsert(updatedSong)
+                resolvedThumb = getSongByIdBlocking(mediaId)?.song?.thumbnailUrl ?: fallbackThumb
+            }
 
-                // Pre-cache the high-res thumbnail immediately when download starts.
-                // Keyed on the raw (un-resized) URL, not the default (the actual
-                // request data, which is this same string): every UI thumbnail
-                // request instead resizes this URL to its own target decode size
-                // first, so without a shared stable key this entry sits under a
-                // URL nothing else ever asks for and is invisible offline despite
-                // being cached. ItemThumbnail/LocalThumbnail below key their
-                // requests the same way, off the same DB-stored thumbnailUrl.
-                updatedSong.thumbnailUrl?.let { url ->
-                    val request = ImageRequest.Builder(context)
-                        .data(url)
-                        .diskCacheKey(url)
+            // Enqueue Coil pre-cache outside Room transaction lock so SQLite writes never stall on DiskCache init.
+            resolvedThumb?.let { url ->
+                val imageLoader = SingletonImageLoader.get(context)
+                val fullUrl = url.resize(1200, 1200)
+                imageLoader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(fullUrl)
+                        .diskCacheKey(fullResArtworkDiskCacheKey(fullUrl))
                         .memoryCachePolicy(CachePolicy.ENABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .build()
-                    SingletonImageLoader.get(context).enqueue(request)
-                }
-
-                // --- CANVAS CACHING ---
-                scope.launch {
-                    val canvasSource = context.dataStore.data.map { it[CanvasSourceKey] ?: CanvasSource.AUTO.name }.first().let { name -> CanvasSource.entries.find { it.name == name } ?: CanvasSource.AUTO }
-
-                    val storefront = Locale.getDefault().country.lowercase(Locale.ROOT).takeIf { it.length == 2 } ?: "us"
-                    val requestedTitle = playbackData.videoDetails?.title.orEmpty()
-                    val requestedArtist = playbackData.videoDetails?.author.orEmpty()
-                    
-                    val s = normalizeCanvasSongTitle(requestedTitle)
-                    val a = normalizeCanvasArtistName(requestedArtist)
-
-                    val canvas = when (canvasSource) {
-                        CanvasSource.AUTO -> {
-                            EchoMusicCanvasProvider.getBySongArtist(s, a)?.preferredAnimationUrl
-                                ?: AppleMusicCanvasProvider.getBySongArtist(s, a, "", storefront)?.preferredAnimationUrl
-                                ?: ViviMusicCanvasProvider.getBySongArtist(s, a)?.preferredAnimationUrl
-                                ?: TidalCanvasProvider.getBySongArtist(s, a, "")?.preferredAnimationUrl
-                        }
-                        CanvasSource.ECHO_MUSIC -> EchoMusicCanvasProvider.getBySongArtist(s, a)?.preferredAnimationUrl
-                        CanvasSource.APPLE_MUSIC -> AppleMusicCanvasProvider.getBySongArtist(s, a, "", storefront)?.preferredAnimationUrl
-                        CanvasSource.VIVIMUSIC -> ViviMusicCanvasProvider.getBySongArtist(s, a)?.preferredAnimationUrl
-                        CanvasSource.TIDAL -> TidalCanvasProvider.getBySongArtist(s, a, "")?.preferredAnimationUrl
+                )
+                val listThumbPx = (48f * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+                listOf(url.resize(544, 544), url.resize(listThumbPx, listThumbPx))
+                    .distinct()
+                    .forEach { sizedUrl ->
+                        imageLoader.enqueue(
+                            ImageRequest.Builder(context)
+                                .data(sizedUrl)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        )
                     }
-
-                    canvas?.let { url ->
-                        val dataSpec = DataSpec.Builder()
-                            .setUri(url.toUri())
-                            .setKey("$mediaId#canvas")
-                            .setFlags(DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION)
-                            .build()
-                            
-                        val dataSource = CacheDataSource.Factory()
-                            .setCache(downloadCache)
-                            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(context))
-                            .setCacheWriteDataSinkFactory(null)
-                            .createDataSource()
-                        
-                        kotlin.runCatching {
-                            val writer = CacheWriter(
-                                dataSource,
-                                dataSpec,
-                                null,
-                                null
-                            )
-                            writer.cache()
-                            Timber.tag("CanvasDownload").d("Successfully cached canvas for $mediaId")
-                        }.onFailure { e ->
-                            Timber.tag("CanvasDownload").e(e, "Failed to cache canvas for $mediaId")
-                        }
-                    }
-                }
             }
 
             // Stream URL for caching and downloading — ExoPlayer's CacheWriter handles
             // progressive range requests via standard HTTP Range headers; do not append &range=
             // which conflicts with Google Video CDN and stalls or truncates downloads.
             val streamUrl = playbackData.streamUrl
+            val clientUa = playbackData.clientUserAgent
 
-            // Absolute deadline, not a bare duration — the read above compares this
-            // against System.currentTimeMillis(). MusicService's resolver already
-            // stored it this way; this one was ~6h past the epoch, i.e. always stale.
-            songUrlCache[mediaId] =
-                streamUrl to System.currentTimeMillis() + (playbackData.streamExpiresInSeconds * 1000L)
-            dataSpec.withUri(streamUrl.toUri())
+            songUrlCache[mediaId] = CachedStreamUrl(
+                url = streamUrl,
+                userAgent = clientUa,
+                quality = currentQuality,
+                expiresAtMs = System.currentTimeMillis() + (playbackData.streamExpiresInSeconds * 1000L),
+            )
+            dataSpec.buildUpon()
+                .setUri(streamUrl.toUri())
+                .setHttpRequestHeaders(mapOf("User-Agent" to clientUa))
+                .build()
         }
 
     val downloadNotificationHelper =
@@ -340,7 +341,7 @@ constructor(
             databaseProvider,
             downloadCache,
             dataSourceFactory,
-            Executor(Runnable::run)
+            Executors.newFixedThreadPool(3),
         ).apply {
             maxParallelDownloads = 3
             // Built to post a notification on a failed download but never actually
@@ -375,6 +376,7 @@ constructor(
                         // Timber so it lands in the in-app log viewer (Settings ->
                         // Content -> Logs) and can be read off a user's device.
                         if (download.state == Download.STATE_FAILED) {
+                            songUrlCache.remove(download.request.id)
                             Timber.e(
                                 finalException,
                                 "Download failed: id=%s title=%s reason=%d",
@@ -384,35 +386,94 @@ constructor(
                             )
                         }
 
-                        scope.launch {
-                            when (download.state) {
-                                Download.STATE_COMPLETED -> {
-                                    database.updateDownloadedInfo(download.request.id, true, LocalDateTime.now())
-                                }
-                                Download.STATE_FAILED,
-                                Download.STATE_STOPPED,
-                                Download.STATE_REMOVING -> {
-                                    database.updateDownloadedInfo(download.request.id, false, null)
-                                }
-                                else -> {
-                                }
+                        when (download.state) {
+                            Download.STATE_COMPLETED -> {
+                                dbUpdateChannel.trySend(
+                                    DownloadDbOp.SingleUpdate(download.request.id, true, LocalDateTime.now())
+                                )
+                            }
+                            Download.STATE_FAILED,
+                            Download.STATE_STOPPED,
+                            Download.STATE_REMOVING -> {
+                                dbUpdateChannel.trySend(
+                                    DownloadDbOp.SingleUpdate(download.request.id, false, null)
+                                )
+                            }
+                            else -> {
                             }
                         }
+                    }
+
+                    override fun onDownloadRemoved(
+                        downloadManager: DownloadManager,
+                        download: Download,
+                    ) {
+                        val id = download.request.id
+                        songUrlCache.remove(id)
+                        if (!downloadsLoaded.isCompleted) {
+                            removedDuringInit.add(id)
+                        }
+                        downloads.update { map ->
+                            if (id !in map) map else map.toMutableMap().apply { remove(id) }
+                        }
+                        dbUpdateChannel.trySend(DownloadDbOp.SingleUpdate(id, false, null))
                     }
                 }
             )
         }
 
     init {
-        val result = mutableMapOf<String, Download>()
-        val cursor = downloadManager.downloadIndex.getDownloads()
-        while (cursor.moveToNext()) {
-            result[cursor.download.request.id] = cursor.download
+        scope.launch {
+            for (op in dbUpdateChannel) {
+                when (op) {
+                    is DownloadDbOp.SingleUpdate -> {
+                        runCatching {
+                            database.updateDownloadedInfo(op.songId, op.isDownloaded, op.dateDownload)
+                        }.onFailure {
+                            Timber.e(it, "Failed to update download info in DB for %s", op.songId)
+                        }
+                    }
+                    is DownloadDbOp.ReconcileStartup -> {
+                        runCatching {
+                            val roomDownloadedIds = database.downloadedSongIdsBlocking().toSet()
+                            val reconciliation = computeDownloadDbReconciliation(
+                                roomDownloadedIds = roomDownloadedIds,
+                                downloadStates = op.downloadStates,
+                            )
+                            if (reconciliation.idsToClearInDb.isNotEmpty()) {
+                                database.clearDownloadedInfo(reconciliation.idsToClearInDb)
+                            }
+                            if (reconciliation.idsToMarkDownloadedInDb.isNotEmpty()) {
+                                database.markDownloadedInfo(reconciliation.idsToMarkDownloadedInDb, LocalDateTime.now())
+                            }
+                        }.onFailure {
+                            Timber.e(it, "Failed to reconcile download states with DB on startup")
+                        }
+                    }
+                }
+            }
         }
-        downloads.value = result
+        scope.launch {
+            try {
+                val result = mutableMapOf<String, Download>()
+                downloadManager.downloadIndex.getDownloads().use { cursor ->
+                    while (cursor.moveToNext()) {
+                        result[cursor.download.request.id] = cursor.download
+                    }
+                }
+                downloads.update { existing ->
+                    (result - removedDuringInit) + existing
+                }
+                removedDuringInit.clear()
+            } finally {
+                downloadsLoaded.complete(Unit)
+            }
+            val snapshotStates = downloads.value.mapValues { it.value.state }
+            dbUpdateChannel.trySend(DownloadDbOp.ReconcileStartup(snapshotStates))
+        }
     }
 
-    fun getDownload(songId: String): Flow<Download?> = downloads.map { it[songId] }
+    fun getDownload(songId: String): Flow<Download?> = downloads.map { it[songId] }.distinctUntilChanged()
 
     fun release() {
         scope.cancel()

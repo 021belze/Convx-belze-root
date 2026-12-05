@@ -38,10 +38,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.convx.music.LocalDatabase
 import com.convx.music.R
 import com.convx.music.ai.AiPlaylistModifier
 import com.convx.music.db.entities.PlaylistSong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AiModifyPlaylistDialog(
@@ -50,6 +53,7 @@ fun AiModifyPlaylistDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val database = LocalDatabase.current
     val coroutineScope = rememberCoroutineScope()
 
     var prompt by remember { mutableStateOf("") }
@@ -123,17 +127,22 @@ fun AiModifyPlaylistDialog(
                                     isProcessing = true
                                     logs = "Starting modification...\n"
                                     coroutineScope.launch {
-                                        AiPlaylistModifier.modifyPlaylist(
+                                        val succeeded = AiPlaylistModifier.modifyPlaylist(
                                             context = context,
                                             playlistId = playlistId,
                                             currentSongs = currentSongs,
                                             userPrompt = prompt,
                                             onLog = { newLog ->
-                                                logs = newLog + "\n" + logs
-                                            }
+                                                withContext(Dispatchers.Main) {
+                                                    logs = newLog + "\n" + logs
+                                                }
+                                            },
+                                            database = database,
                                         )
                                         isProcessing = false
-                                        onDismiss()
+                                        if (succeeded) {
+                                            onDismiss()
+                                        }
                                     }
                                 }
                             },

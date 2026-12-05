@@ -21,6 +21,8 @@ import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
+import com.convx.music.utils.ArtworkProcessing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -57,35 +59,40 @@ fun rememberArtworkTint(thumbnailUrl: String?): List<Color> {
     }
 
     LaunchedEffect(thumbnailUrl) {
-        if (thumbnailUrl == null) return@LaunchedEffect
-        if (artworkTintCache.get(thumbnailUrl) != null) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            try {
-                val request = ImageRequest.Builder(context)
-                    .data(thumbnailUrl)
-                    .size(100, 100)
-                    .allowHardware(false)
-                    .build()
-                val result = context.imageLoader.execute(request)
-                val bitmap = result.image?.toBitmap()
+        val url = thumbnailUrl ?: return@LaunchedEffect
+        val colors = try {
+            ArtworkProcessing.cached(
+                key = "artTint:$url",
+                lookup = { artworkTintCache.get(url) },
+            ) {
+                val bitmap = withContext(Dispatchers.IO) {
+                    val request = ImageRequest.Builder(context)
+                        .data(url)
+                        .size(100, 100)
+                        .allowHardware(false)
+                        .build()
+                    context.imageLoader.execute(request).image?.toBitmap()
+                } ?: return@cached null
 
-                if (bitmap != null) {
-                    val palette = withContext(Dispatchers.Default) {
-                        Palette.from(bitmap)
-                            .maximumColorCount(8)
-                            .resizeBitmapArea(100 * 100)
-                            .generate()
-                    }
-                    val colors = PlayerColorExtractor.extractGradientColors(
+                withContext(ArtworkProcessing.dispatcher) {
+                    val palette = Palette.from(bitmap)
+                        .maximumColorCount(8)
+                        .resizeBitmapArea(100 * 100)
+                        .generate()
+                    PlayerColorExtractor.extractGradientColors(
                         palette = palette,
                         fallbackColor = fallbackColorInt
                     )
-                    artworkTintCache.put(thumbnailUrl, colors)
-                    extractedColors = colors
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
+                }.also { artworkTintCache.put(url, it) }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+        if (colors != null) {
+            extractedColors = colors
         }
     }
 

@@ -42,7 +42,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -101,8 +100,8 @@ import com.convx.music.ui.menu.YouTubePlaylistMenu
 import com.convx.music.ui.menu.YouTubeSongMenu
 import com.convx.music.utils.listItemShape
 import com.convx.music.viewmodels.OnlineSearchViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import java.net.URLDecoder
 import com.convx.music.ui.utils.heroPullZoom
 import com.convx.music.ui.utils.listOverscroll
 import com.convx.music.ui.utils.rememberHeroZoom
@@ -135,14 +134,7 @@ fun OnlineSearchResult(
     // Deep-link safety net: if this screen was reached without going through
     // the nav bar's own field first (e.g. a direct navigate to search/{query}
     // from search history elsewhere), seed the shared query from the nav arg.
-    val encodedQuery = navController.currentBackStackEntry?.arguments?.getString("query") ?: ""
-    val decodedQuery = remember(encodedQuery) {
-        try {
-            URLDecoder.decode(encodedQuery, "UTF-8")
-        } catch (e: Exception) {
-            encodedQuery
-        }
-    }
+    val decodedQuery = navController.currentBackStackEntry?.arguments?.getString("query") ?: ""
     LaunchedEffect(decodedQuery) {
         if (navSearch.query.text != decodedQuery) {
             navSearch.onQueryChange(TextFieldValue(decodedQuery, TextRange(decodedQuery.length)))
@@ -165,7 +157,7 @@ fun OnlineSearchResult(
     LaunchedEffect(lazyListState) {
         snapshotFlow {
             lazyListState.layoutInfo.visibleItemsInfo.any { it.key == "loading" }
-        }.collect { shouldLoadMore ->
+        }.distinctUntilChanged().collect { shouldLoadMore ->
             if (!shouldLoadMore) return@collect
             viewModel.loadMore()
         }
@@ -255,7 +247,7 @@ fun OnlineSearchResult(
         )
     }
 
-    val heroUrl = remember(searchSummary, itemsPage) {
+    val heroUrl = remember(searchFilter, searchSummary, itemsPage) {
         if (searchFilter == null) {
             searchSummary?.summaries?.firstOrNull()?.items?.firstOrNull()?.thumbnail
         } else {
@@ -268,7 +260,7 @@ fun OnlineSearchResult(
     // The suggestions/"hint" overlay below (shown while re-typing on this results
     // page) tints from the app's home background image, not this page's own
     // search-result hero — matching the initial SearchScreen's header tint.
-    val hintTint = rememberAppBackgroundColor(AppleTokens.BgElevated)
+    val hintTint = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
     val hintOnTint = AppleTokens.onColor(hintTint)
 
     val heroBackdrop = rememberLayerBackdrop()
@@ -283,21 +275,22 @@ fun OnlineSearchResult(
         if (hasCustomHomeBackground()) {
             // Matches Home/Library: the user's own picture, not this screen's
             // auto-generated hero blur, once a custom background is set.
-            HomeImageBackground(withGradient = true)
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.convx.music.ui.component.LocalHomeVideoBackgroundPaused provides
+                    (com.convx.music.ui.component.LocalHomeVideoBackgroundPaused.current || navSearch.keyboardActive)
+            ) {
+                HomeImageBackground(withGradient = true)
+            }
         } else {
             // Blurred hero artwork background
             if (heroUrl != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(heroUrl)
-                        .size(100, 100)
-                        .allowHardware(false)
-                        .build(),
+                com.convx.music.ui.component.BlurredBackdropImage(
+                    model = heroUrl,
+                    screenBlurRadiusDp = 150f,
+                    decodeSize = 100,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(150.dp)
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
             // Dark overlay for readability
@@ -307,15 +300,17 @@ fun OnlineSearchResult(
                     .background(Color.Black.copy(alpha = 0.4f))
             )
             // Primary-color wash at the bottom
+            val primaryColor = MaterialTheme.colorScheme.primary
+            val searchBottomBrush = remember(primaryColor) {
+                Brush.verticalGradient(
+                    0.55f to Color.Transparent,
+                    1f to primaryColor.copy(alpha = 0.55f),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.55f to Color.Transparent,
-                            1f to MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                        )
-                    )
+                    .background(searchBottomBrush)
             )
         }
 

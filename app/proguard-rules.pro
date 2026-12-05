@@ -15,6 +15,9 @@
 -keepclassmembers class com.convx.music.utils.potoken.PoTokenWebView {
     @android.webkit.JavascriptInterface public *;
 }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
 # Keep streaming utility classes
 -keep class com.convx.music.utils.cipher.** { *; }
@@ -117,16 +120,24 @@
 
 ## Queue Persistence Rules
 # Keep queue-related classes to prevent serialization issues in release builds
+-keep class com.convx.music.models.MediaMetadata { *; }
+-keep class com.convx.music.models.MediaMetadata$* { *; }
 -keep class com.convx.music.models.PersistQueue { *; }
+-keep class com.convx.music.models.PersistQueue$* { *; }
 -keep class com.convx.music.models.PersistPlayerState { *; }
+-keep class com.convx.music.models.PersistPlayerState$* { *; }
 -keep class com.convx.music.models.QueueData { *; }
+-keep class com.convx.music.models.QueueData$* { *; }
 -keep class com.convx.music.models.QueueType { *; }
+-keep class com.convx.music.models.QueueType$* { *; }
 -keep class com.convx.music.playback.queues.** { *; }
 
-# Keep serialization methods for queue persistence
+# Keep serialization methods and serialVersionUID for queue persistence
 -keepclassmembers class * implements java.io.Serializable {
+    static final long serialVersionUID;
     private void writeObject(java.io.ObjectOutputStream);
     private void readObject(java.io.ObjectInputStream);
+    java.lang.Object readResolve();
 }
 
 ## UCrop Rules
@@ -178,6 +189,10 @@
 -keepclassmembers class com.convx.music.listentogether.** {
     *;
 }
+
+## LrcLib Serialization Models
+-keep class com.music.lrclib.models.** { *; }
+-keepclassmembers class com.music.lrclib.models.** { *; }
 -keepclassmembers class com.convx.music.listentogether.** {
     *** Companion;
 }

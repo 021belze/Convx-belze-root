@@ -127,12 +127,12 @@ fun ChangelogScreen(
         else LinearOutSlowInEasing.transform(pullToRefreshState.distanceFraction).coerceIn(0f, 1f)
     }
 
-    fun fetchChangelog(tag: String) {
+    fun fetchChangelog(tag: String, forceRefresh: Boolean = false) {
         isLoading = true
         hasError = false
         coroutineScope.launch(Dispatchers.IO) {
             try {
-                val cachedData = loadChangelogFromCache(context, tag)
+                val cachedData = if (!forceRefresh) loadChangelogFromCache(context, tag) else null
                 if (cachedData != null) {
                     withContext(Dispatchers.Main) {
                         changelogSections = cachedData.sections
@@ -144,12 +144,16 @@ fun ChangelogScreen(
                     }
                 } else {
                     var loaded = false
+                    var connection: HttpURLConnection? = null
                     try {
                         val changelogUrl = URL("https://github.com/$GITHUB_REPO/releases/download/$tag/changelog.json")
-                        val connection = changelogUrl.openConnection() as HttpURLConnection
-                        connection.setRequestProperty("User-Agent", "Convx-Changelog-App")
-                        connection.setRequestProperty("Accept", "application/json")
-                        
+                        connection = (changelogUrl.openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 15_000
+                            setRequestProperty("User-Agent", "Convx-Changelog-App")
+                            setRequestProperty("Accept", "application/json")
+                        }
+
                         if (connection.responseCode == 200) {
                             val changelogJson = connection.inputStream.bufferedReader().use { it.readText() }
                             val changelogData = JSONObject(changelogJson)
@@ -201,15 +205,21 @@ fun ChangelogScreen(
                         }
                     } catch (e: Exception) {
                         Timber.tag("ChangelogScreen").d("changelog.json not available: ${e.message}")
+                    } finally {
+                        connection?.disconnect()
                     }
 
                     if (!loaded) {
                         // Fallback: Fetch release from GitHub API and parse body
+                        var releaseConn: HttpURLConnection? = null
                         try {
                             val releaseApiUrl = URL("https://api.github.com/repos/$GITHUB_REPO/releases/tags/$tag")
-                            val releaseConn = releaseApiUrl.openConnection() as HttpURLConnection
-                            releaseConn.setRequestProperty("User-Agent", "Convx-Changelog-App")
-                            releaseConn.setRequestProperty("Accept", "application/vnd.github+json")
+                            releaseConn = (releaseApiUrl.openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 15_000
+                                readTimeout = 15_000
+                                setRequestProperty("User-Agent", "Convx-Changelog-App")
+                                setRequestProperty("Accept", "application/vnd.github+json")
+                            }
                             if (releaseConn.responseCode == 200) {
                                 val json = releaseConn.inputStream.bufferedReader().use { it.readText() }
                                 val obj = JSONObject(json)
@@ -230,6 +240,8 @@ fun ChangelogScreen(
                             }
                         } catch (e: Exception) {
                             Timber.tag("ChangelogScreen").e(e, "Error fetching release body: ${e.message}")
+                        } finally {
+                            releaseConn?.disconnect()
                         }
                     }
 
@@ -251,11 +263,15 @@ fun ChangelogScreen(
         if (isFetchingOldReleases) return
         isFetchingOldReleases = true
         coroutineScope.launch(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
             try {
                 val releasesUrl = URL("https://api.github.com/repos/$GITHUB_REPO/releases")
-                val connection = releasesUrl.openConnection() as HttpURLConnection
-                connection.setRequestProperty("User-Agent", "Convx-Changelog-App")
-                connection.setRequestProperty("Accept", "application/vnd.github+json")
+                connection = (releasesUrl.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    setRequestProperty("User-Agent", "Convx-Changelog-App")
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                }
                 
                 if (connection.responseCode == 200) {
                     val json = connection.inputStream.bufferedReader().use { it.readText() }
@@ -285,6 +301,8 @@ fun ChangelogScreen(
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { isFetchingOldReleases = false }
+            } finally {
+                connection?.disconnect()
             }
         }
     }
@@ -302,7 +320,7 @@ fun ChangelogScreen(
         modifier = Modifier.pullToRefresh(
             state = pullToRefreshState,
             isRefreshing = isRefreshing,
-            onRefresh = { fetchChangelog(currentVersionTag) }
+            onRefresh = { fetchChangelog(currentVersionTag, forceRefresh = true) }
         ),
         topBar = {
             TopAppBar(
@@ -443,9 +461,10 @@ fun ChangelogScreen(
                                         }
                                         
                                         section.items.forEach { item ->
-                                            val urls = item.extractUrls()
+                                            val trimmedItem = item.trim()
+                                            val urls = trimmedItem.extractUrls()
                                             val annotatedText = buildAnnotatedString {
-                                                append(item.trim())
+                                                append(trimmedItem)
                                                 urls.forEach { (range, url) ->
                                                     addStringAnnotation("URL", url, range.first, range.last + 1)
                                                     addStyle(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline), range.first, range.last + 1)

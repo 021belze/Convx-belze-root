@@ -9,6 +9,8 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.convx.music.db.MusicDatabase
+import com.convx.music.utils.ResolvedRingtoneSource
 import com.convx.music.utils.RingtoneHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,10 +53,24 @@ class RingtoneViewModel : ViewModel() {
     }
 
     suspend fun getStreamUrl(context: Context, songId: String): String? {
-        return RingtoneHelper.getStreamUrl(context, songId)
+        return RingtoneHelper.getStreamUrl(context.applicationContext, songId)
     }
 
-    fun setAsRingtone(context: Context, startMs: Long, endMs: Long) {
+    suspend fun resolveStreamSource(
+        context: Context,
+        songId: String,
+        database: MusicDatabase? = null,
+    ): ResolvedRingtoneSource? {
+        return RingtoneHelper.resolveStreamSource(context.applicationContext, songId, database)
+    }
+
+    fun setAsRingtone(
+        context: Context,
+        startMs: Long,
+        endMs: Long,
+        database: MusicDatabase? = null,
+    ) {
+        val appContext = context.applicationContext
         val state = _uiState.value
         val songId = state.targetSongId ?: return
         val title = state.targetSongTitle ?: "Unknown"
@@ -75,7 +91,7 @@ class RingtoneViewModel : ViewModel() {
 
         viewModelScope.launch {
             RingtoneHelper.downloadAndTrimAsRingtone(
-                context = context,
+                context = appContext,
                 songId = songId,
                 title = title,
                 artist = artist,
@@ -95,7 +111,8 @@ class RingtoneViewModel : ViewModel() {
                             ringtoneUri = uri
                         )
                     }
-                }
+                },
+                database = database,
             )
         }
     }

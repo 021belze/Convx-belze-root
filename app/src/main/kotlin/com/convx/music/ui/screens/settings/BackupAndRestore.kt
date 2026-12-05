@@ -6,108 +6,59 @@
 package com.convx.music.ui.screens.settings
 
 import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.activity.compose.rememberLauncherForActivityResult
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.activity.result.contract.ActivityResultContracts
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Column
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.only
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.padding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.windowInsetsPadding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.rememberScrollState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.verticalScroll
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ExperimentalMaterial3Api
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Icon
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Text
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBar
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBarScrollBehavior
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.Composable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.LaunchedEffect
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.getValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableIntStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableStateListOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.remember
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.rememberCoroutineScope
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.setValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Modifier
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.platform.LocalContext
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.painterResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.stringResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.navigation.NavController
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.LocalPlayerAwareWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.R
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.db.entities.Song
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.IconButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsGroup
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsItem
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.menu.AddToPlaylistDialogOnline
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.menu.CsvColumnMappingDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.menu.CsvImportProgressDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.menu.LoadingScreen
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.viewmodels.BackupRestoreViewModel
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.viewmodels.ConvertedSongLog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.viewmodels.CsvImportState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.widget.Toast
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import java.time.LocalDateTime
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -158,18 +109,26 @@ fun BackupAndRestore(
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             pendingCsvUri = uri
-            val previewState = viewModel.previewCsvFile(context, uri)
-            csvImportState = previewState
-            showCsvColumnMapping = true
+            coroutineScope.launch {
+                val previewState = withContext(Dispatchers.IO) {
+                    viewModel.previewCsvFile(context, uri)
+                }
+                csvImportState = previewState
+                showCsvColumnMapping = true
+            }
         }
     val importM3uLauncherOnline = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val result = viewModel.loadM3UOnline(context, uri)
-        importedSongs.clear()
-        importedSongs.addAll(result)
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                viewModel.loadM3UOnline(context, uri)
+            }
+            importedSongs.clear()
+            importedSongs.addAll(result)
 
-        if (importedSongs.isNotEmpty()) {
-            showChoosePlaylistDialogOnline = true
+            if (importedSongs.isNotEmpty()) {
+                showChoosePlaylistDialogOnline = true
+            }
         }
     }
 
@@ -235,7 +194,7 @@ fun BackupAndRestore(
     }
 
     TopAppBar(
-            windowInsets = appTopBarWindowInsets(),
+        windowInsets = appTopBarWindowInsets(),
         title = { Text(stringResource(R.string.backup_restore)) },
         navigationIcon = {
             IconButton(
@@ -247,7 +206,8 @@ fun BackupAndRestore(
                     contentDescription = null,
                 )
             }
-        }
+        },
+        scrollBehavior = scrollBehavior,
     )
 
     AddToPlaylistDialogOnline(
@@ -289,33 +249,34 @@ fun BackupAndRestore(
                 csvImportState = mappingState
                 pendingCsvUri?.let { uri ->
                     showCsvImportProgress = true
-                    coroutineScope.launch(Dispatchers.Default) {
-                        val result = viewModel.importPlaylistFromCsv(
-                            context,
-                            uri,
-                            mappingState,
-                            onProgress = { progress ->
-                                csvImportProgress = progress
-                            },
-                            onLogUpdate = { logs ->
-                                csvRecentLogs.clear()
-                                csvRecentLogs.addAll(logs)
-                            },
-                        )
+                    coroutineScope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            viewModel.importPlaylistFromCsv(
+                                context,
+                                uri,
+                                mappingState,
+                                onProgress = { progress ->
+                                    coroutineScope.launch(Dispatchers.Main.immediate) {
+                                        csvImportProgress = progress
+                                    }
+                                },
+                                onLogUpdate = { logs ->
+                                    coroutineScope.launch(Dispatchers.Main.immediate) {
+                                        csvRecentLogs.clear()
+                                        csvRecentLogs.addAll(logs)
+                                    }
+                                },
+                            )
+                        }
                         importedSongs.clear()
                         importedSongs.addAll(result)
+                        showCsvImportProgress = false
+                        csvImportProgress = 0
+                        csvRecentLogs.clear()
                         if (result.isNotEmpty()) {
-                            showCsvImportProgress = false
-                            csvImportProgress = 0
-                            csvRecentLogs.clear()
                             showChoosePlaylistDialogOnline = true
                         } else {
-                            showCsvImportProgress = false
-                            csvImportProgress = 0
-                            csvRecentLogs.clear()
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(context, context.getString(R.string.playlist_not_found), Toast.LENGTH_SHORT).show()
-                            }
+                            Toast.makeText(context, context.getString(R.string.playlist_not_found), Toast.LENGTH_SHORT).show()
                         }
                     }
                 }

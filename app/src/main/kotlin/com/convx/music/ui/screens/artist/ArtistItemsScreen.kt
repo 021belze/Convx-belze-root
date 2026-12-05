@@ -390,6 +390,7 @@ fun ArtistItemsScreen(
                 isGrid = itemsPage?.items?.firstOrNull() !is SongItem,
                 itemCount = distinctItems.size,
                 sectionIndexMap = null,
+                headerCount = 0,
             )
 
             // `align` is resolved here, in BoxScope, because the provider

@@ -152,15 +152,18 @@ object MediaImport {
             out.outputStream().use { stream ->
                 scaled.compress(webpFormat(kind.lossless), kind.quality, stream)
             }
+            val outWidth = scaled.width
+            val outHeight = scaled.height
             // Re-encoding through Bitmap drops every EXIF/XMP/ICC chunk the source carried,
             // which is how location data in a user's photo stops travelling with a shared preset.
-            Result.Ok(out, scaled.width, scaled.height, isVector = false)
+            Result.Ok(out, outWidth, outHeight, isVector = false)
         } catch (_: Exception) {
             out.delete()
             Result.Failed(Error.IO)
         } finally {
-            if (scaled !== oriented) oriented.recycle()
-            if (oriented !== decoded) decoded.recycle()
+            scaled.recycle()
+            if (oriented !== scaled) oriented.recycle()
+            if (decoded !== oriented && decoded !== scaled) decoded.recycle()
         }
     }
 

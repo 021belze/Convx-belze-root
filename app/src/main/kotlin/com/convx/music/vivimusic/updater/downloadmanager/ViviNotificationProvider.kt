@@ -81,22 +81,15 @@ class ViviNotificationProvider(
             val notification = mediaNotification.notification
             val builder = Notification.Builder.recoverBuilder(context, notification)
 
-            // Essential for Android 16 Status Chips (Live Updates)
-            builder.setOngoing(true)
+            // Only keep ongoing / promoted live-update lock while actively playing; when paused,
+            // Android 16 users must be able to swipe away the notification cleanly.
+            builder.setOngoing(isPlaying)
             builder.setCategory(Notification.CATEGORY_TRANSPORT)
-
-            // Research suggests colorized should be false for promoted notifications in some cases
-            // but for music it might be okay. Let's try false first for better promotion.
             builder.setColorized(false)
-
-            // Ensure we have a small icon (required for chip)
             builder.setSmallIcon(R.drawable.icon)
 
-            // Promote to Live Update
-            setRequestPromotedOngoingSafely(builder, true)
-
-            // Fallback: also set via extras just in case reflection fails
-            builder.getExtras().putBoolean("android.requestPromotedOngoing", true)
+            setRequestPromotedOngoingSafely(builder, isPlaying)
+            builder.getExtras().putBoolean("android.requestPromotedOngoing", isPlaying)
 
             if (isPlaying) {
                 // Set the chip text (e.g., the track duration)

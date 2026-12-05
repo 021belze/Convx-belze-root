@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Convx Project (C) 2026
  * Licensed under GPL-3.0 | See git history for contributors
  */
@@ -29,8 +29,8 @@ import com.convx.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import java.net.URLDecoder
 import javax.inject.Inject
 
 @HiltViewModel
@@ -40,20 +40,17 @@ constructor(
     @ApplicationContext val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    val query = try {
-        URLDecoder.decode(savedStateHandle.get<String>("query")!!, "UTF-8")
-    } catch (e: IllegalArgumentException) {
-        savedStateHandle.get<String>("query")!!
-    }
+    val query = savedStateHandle.get<String>("query") ?: ""
     val filter = MutableStateFlow<YouTube.SearchFilter?>(null)
     var summaryPage by mutableStateOf<SearchSummaryPage?>(null)
     val viewStateMap = mutableStateMapOf<String, ItemsPage?>()
+    private val loadingMoreFilters = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
             // Only fetches what isn't cached yet â€” switching filters back and forth
             // must not re-hit the network. refresh() drops the cache entry first.
-            filter.collect { load(it) }
+            filter.collectLatest { load(it) }
         }
     }
 
@@ -112,25 +109,29 @@ constructor(
     }
 
     fun loadMore() {
-        val filter = filter.value?.value
+        val filter = filter.value?.value ?: return
+        if (!loadingMoreFilters.add(filter)) return
         viewModelScope.launch {
-            if (filter == null) return@launch
-            val viewState = viewStateMap[filter] ?: return@launch
-            val continuation = viewState.continuation
-            if (continuation != null) {
-                val searchResult =
-                    YouTube.searchContinuation(continuation).getOrNull() ?: return@launch
-                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
-                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
-                val newItems = searchResult.items
-                    .filterExplicit(hideExplicit)
-                    .filterVideoSongs(hideVideoSongs)
-                    .filterYoutubeShorts(hideYoutubeShorts)
-                viewStateMap[filter] = ItemsPage(
-                    (viewState.items + newItems).distinctBy { it.id },
-                    searchResult.continuation
-                )
+            try {
+                val viewState = viewStateMap[filter] ?: return@launch
+                val continuation = viewState.continuation
+                if (continuation != null) {
+                    val searchResult =
+                        YouTube.searchContinuation(continuation).getOrNull() ?: return@launch
+                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                    val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
+                    val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+                    val newItems = searchResult.items
+                        .filterExplicit(hideExplicit)
+                        .filterVideoSongs(hideVideoSongs)
+                        .filterYoutubeShorts(hideYoutubeShorts)
+                    viewStateMap[filter] = ItemsPage(
+                        (viewState.items + newItems).distinctBy { it.id },
+                        searchResult.continuation
+                    )
+                }
+            } finally {
+                loadingMoreFilters.remove(filter)
             }
         }
     }

@@ -81,6 +81,8 @@ fun markMorphDirection(isPop: Boolean) {
     isMorphClosing.value = isPop
 }
 
+fun lastNavWasPop(): Boolean = isMorphClosing.value
+
 private val MorphBoundsTransform = BoundsTransform { _, _ ->
     if (isMorphClosing.value) Motion.morphExit() else Motion.morphEnter()
 }
@@ -212,7 +214,10 @@ fun Modifier.sharedArtworkSource(id: String?, thumbnailUrl: String? = null): Mod
         Modifier.onPlaced { placedArtwork[id] = it to thumbnailUrl }
     }
 
-    return if (pendingSharedArtworkId.value != id) {
+    val isPending by remember(id) {
+        androidx.compose.runtime.derivedStateOf { pendingSharedArtworkId.value == id }
+    }
+    return if (!isPending) {
         then(track)
     } else {
         then(track).morphContainer(id, isSource = true)

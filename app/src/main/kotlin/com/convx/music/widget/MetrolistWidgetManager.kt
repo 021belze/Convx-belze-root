@@ -47,9 +47,12 @@ import com.convx.music.lyrics.LyricsUtils
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToInt
 
 @Singleton
 class vivimusicWidgetManager @Inject constructor(
@@ -62,10 +65,21 @@ class vivimusicWidgetManager @Inject constructor(
             .build()
     }
 
-    // Cache for album art to avoid reloading
+    // Cache for album art, background bitmaps, palette tints, and parsed lyrics
+    private val artCacheLock = Any()
     private var cachedArtworkUri: String? = null
     private var cachedAlbumArt: Bitmap? = null
     private var cachedCircularAlbumArt: Bitmap? = null
+    private var cachedRoundedAlbumArt: Bitmap? = null
+    private val tintColorCache = object : android.util.LruCache<String, Int>(16) {}
+    private val cardBgCache = object : android.util.LruCache<String, Bitmap>(16) {}
+    private val configuredBgCache = object : android.util.LruCache<String, Bitmap>(6) {}
+    private val lyricsCacheLock = Any()
+    private val updateMutex = Mutex()
+    private var cachedLyricsMediaId: String? = null
+    private var cachedLyricsLines: List<LyricsEntry> = emptyList()
+    private val cachedLyricsLineIndexByWidget = mutableMapOf<Int, Int>()
+    private val cachedNowPlayingProgressBucket = mutableMapOf<Int, Int>()
 
     suspend fun updateWidgets(
         title: String,
@@ -76,91 +90,169 @@ class vivimusicWidgetManager @Inject constructor(
         duration: Long = 0,
         currentPosition: Long = 0,
         mediaId: String? = null,
-    ) {
+        progressOnly: Boolean = false,
+        shouldSkip: () -> Boolean = { false },
+    ) = withContext(Dispatchers.Default) {
+        updateMutex.withLock {
+        if (shouldSkip()) return@withLock
         val appWidgetManager = AppWidgetManager.getInstance(context)
+
+        val widgetIds = appWidgetManager.getAppWidgetIds(ComponentName(context, MusicWidgetReceiver::class.java))
+        val nowPlayingIds = appWidgetManager.getAppWidgetIds(ComponentName(context, NowPlayingWidgetReceiver::class.java))
+        val lyricsWidgetIds = appWidgetManager.getAppWidgetIds(ComponentName(context, LyricsWidgetReceiver::class.java))
+        val turntableWidgetIds = appWidgetManager.getAppWidgetIds(ComponentName(context, TurntableWidgetReceiver::class.java))
+
+        // Early return if the user has no widgets placed on the home screen
+        if (widgetIds.isEmpty() && nowPlayingIds.isEmpty() && lyricsWidgetIds.isEmpty() && turntableWidgetIds.isEmpty()) {
+            return@withContext
+        }
 
         // Use cached album art if URI hasn't changed, otherwise load new one
         val albumArt: Bitmap?
         val circularAlbumArt: Bitmap?
-        
-        if (artworkUri != null && artworkUri == cachedArtworkUri && cachedAlbumArt != null) {
-            albumArt = cachedAlbumArt
-            circularAlbumArt = cachedCircularAlbumArt
+
+        val cachedPair = synchronized(artCacheLock) {
+            if (artworkUri != null && artworkUri == cachedArtworkUri && cachedAlbumArt != null) {
+                cachedAlbumArt to cachedCircularAlbumArt
+            } else {
+                null
+            }
+        }
+        if (cachedPair != null) {
+            albumArt = cachedPair.first
+            circularAlbumArt = cachedPair.second
         } else {
             albumArt = artworkUri?.let { loadAlbumArt(it, 300) }
             circularAlbumArt = albumArt?.let { getCircularBitmap(it) }
-            // Update cache
-            cachedArtworkUri = artworkUri
-            cachedAlbumArt = albumArt
-            cachedCircularAlbumArt = circularAlbumArt
+            synchronized(artCacheLock) {
+                cachedArtworkUri = artworkUri
+                cachedAlbumArt = albumArt
+                cachedCircularAlbumArt = circularAlbumArt
+                cachedRoundedAlbumArt = null
+            }
+        }
+
+        if (!progressOnly) {
+            synchronized(lyricsCacheLock) {
+                cachedLyricsLineIndexByWidget.clear()
+                cachedNowPlayingProgressBucket.clear()
+            }
         }
 
         // Update main music player widgets
-        val componentName = ComponentName(context, MusicWidgetReceiver::class.java)
-        val widgetIds = appWidgetManager.getAppWidgetIds(componentName)
         if (widgetIds.isNotEmpty()) {
+            val level = if (duration > 0) {
+                ((currentPosition.toDouble() / duration.toDouble()) * 10000).toInt().coerceIn(0, 10000)
+            } else {
+                0
+            }
             widgetIds.forEach { widgetId ->
                 val options = appWidgetManager.getAppWidgetOptions(widgetId)
-                val views = createRemoteViewsForSize(
-                    options,
-                    title,
-                    artist,
-                    albumArt,
-                    isPlaying,
-                    isLiked,
-                    duration,
-                    currentPosition
-                )
-                appWidgetManager.updateAppWidget(widgetId, views)
+                val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH)
+                val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
+                val isFullLayout = !(minWidth < 180 && minHeight < 100) && !(minWidth >= 180 && minHeight < 100)
+                if (progressOnly) {
+                    if (isFullLayout) {
+                        val deltaViews = RemoteViews(context.packageName, R.layout.widget_music_player).apply {
+                            setInt(R.id.widget_progress_fill, "setImageLevel", level)
+                        }
+                        appWidgetManager.partiallyUpdateAppWidget(widgetId, deltaViews)
+                    }
+                } else {
+                    val views = createRemoteViewsForSize(
+                        options,
+                        title,
+                        artist,
+                        albumArt,
+                        isPlaying,
+                        isLiked,
+                        duration,
+                        currentPosition
+                    )
+                    appWidgetManager.updateAppWidget(widgetId, views)
+                }
             }
         }
 
         // Update Apple Music styled "Now Playing" widgets. Layout is chosen per
         // widget instance from its own size, same as the main widget above.
-        val nowPlayingComponent = ComponentName(context, NowPlayingWidgetReceiver::class.java)
-        appWidgetManager.getAppWidgetIds(nowPlayingComponent).forEach { widgetId ->
-            val options = appWidgetManager.getAppWidgetOptions(widgetId)
-            appWidgetManager.updateAppWidget(
-                widgetId,
-                createNowPlayingRemoteViews(
-                    options,
-                    WidgetConfig.load(context, widgetId),
-                    title,
-                    artist,
-                    albumArt,
-                    isPlaying,
-                    duration,
-                    currentPosition,
-                ),
-            )
-        }
-
-        // Update lyrics widgets
-        val lyricsComponent = ComponentName(context, LyricsWidgetReceiver::class.java)
-        val lyricsWidgetIds = appWidgetManager.getAppWidgetIds(lyricsComponent)
-        if (lyricsWidgetIds.isNotEmpty()) {
-            val lines = loadLyricLines(mediaId)
-            lyricsWidgetIds.forEach { widgetId ->
+        if (nowPlayingIds.isNotEmpty()) {
+            val level = if (duration > 0) {
+                ((currentPosition.toDouble() / duration.toDouble()) * 10000).toInt().coerceIn(0, 10000)
+            } else {
+                0
+            }
+            val bucket = level / 100 // 1% progress steps to avoid 3x bitmap Binder IPC every second
+            nowPlayingIds.forEach { widgetId ->
+                if (progressOnly) {
+                    val prevBucket = synchronized(lyricsCacheLock) { cachedNowPlayingProgressBucket[widgetId] }
+                    if (prevBucket == bucket) return@forEach
+                }
+                synchronized(lyricsCacheLock) {
+                    cachedNowPlayingProgressBucket[widgetId] = bucket
+                }
+                val options = appWidgetManager.getAppWidgetOptions(widgetId)
                 appWidgetManager.updateAppWidget(
                     widgetId,
-                    createLyricsRemoteViews(
-                        appWidgetManager.getAppWidgetOptions(widgetId),
+                    createNowPlayingRemoteViews(
+                        options,
                         WidgetConfig.load(context, widgetId),
                         title,
                         artist,
                         albumArt,
                         isPlaying,
-                        lines,
+                        duration,
                         currentPosition,
                     ),
                 )
             }
         }
 
-        // Update turntable widgets
-        val turntableComponentName = ComponentName(context, TurntableWidgetReceiver::class.java)
-        val turntableWidgetIds = appWidgetManager.getAppWidgetIds(turntableComponentName)
-        if (turntableWidgetIds.isNotEmpty()) {
+        // Update lyrics widgets (on ticker ticks, only send text delta when the active line changes)
+        if (lyricsWidgetIds.isNotEmpty()) {
+            val lines = loadLyricLines(mediaId, forceReload = !progressOnly)
+            val lineIndex = if (lines.isEmpty()) {
+                -1
+            } else {
+                LyricsUtils.findCurrentLineIndex(lines, currentPosition).coerceIn(0, lines.lastIndex)
+            }
+            lyricsWidgetIds.forEach { widgetId ->
+                if (progressOnly) {
+                    val prevIndex = synchronized(lyricsCacheLock) { cachedLyricsLineIndexByWidget[widgetId] }
+                    if (prevIndex == lineIndex) return@forEach
+                    synchronized(lyricsCacheLock) { cachedLyricsLineIndexByWidget[widgetId] = lineIndex }
+                    val deltaViews = RemoteViews(context.packageName, R.layout.widget_lyrics)
+                    if (lines.isEmpty()) {
+                        deltaViews.setTextViewText(R.id.widget_lyr_prev, "")
+                        deltaViews.setTextViewText(R.id.widget_lyr_current, context.getString(R.string.widget_no_lyrics))
+                        deltaViews.setTextViewText(R.id.widget_lyr_next, "")
+                    } else {
+                        deltaViews.setTextViewText(R.id.widget_lyr_prev, lines.getOrNull(lineIndex - 1)?.text ?: "")
+                        deltaViews.setTextViewText(R.id.widget_lyr_current, lines[lineIndex].text)
+                        deltaViews.setTextViewText(R.id.widget_lyr_next, lines.getOrNull(lineIndex + 1)?.text ?: "")
+                    }
+                    appWidgetManager.partiallyUpdateAppWidget(widgetId, deltaViews)
+                } else {
+                    synchronized(lyricsCacheLock) { cachedLyricsLineIndexByWidget[widgetId] = lineIndex }
+                    appWidgetManager.updateAppWidget(
+                        widgetId,
+                        createLyricsRemoteViews(
+                            appWidgetManager.getAppWidgetOptions(widgetId),
+                            WidgetConfig.load(context, widgetId),
+                            title,
+                            artist,
+                            albumArt,
+                            isPlaying,
+                            lines,
+                            currentPosition,
+                        ),
+                    )
+                }
+            }
+        }
+
+        // Update turntable widgets (no progress bar or lyrics, so skip 1s ticker ticks)
+        if (!progressOnly && turntableWidgetIds.isNotEmpty()) {
             val turntableViews = createTurntableRemoteViews(
                 circularAlbumArt,
                 isPlaying,
@@ -169,6 +261,7 @@ class vivimusicWidgetManager @Inject constructor(
             turntableWidgetIds.forEach { widgetId ->
                 appWidgetManager.updateAppWidget(widgetId, turntableViews)
             }
+        }
         }
     }
 
@@ -321,7 +414,6 @@ class vivimusicWidgetManager @Inject constructor(
                     .data(artworkUri)
                     .size(size, size)
                     .allowHardware(false)
-                    .crossfade(300)
                     .build()
                 val result = imageLoader.execute(request)
                 result.image?.toBitmap()
@@ -343,6 +435,13 @@ class vivimusicWidgetManager @Inject constructor(
         bitmap: Bitmap,
         cornerFraction: Float = ART_CORNER_FRACTION,
     ): Bitmap {
+        if (cornerFraction == ART_CORNER_FRACTION) {
+            synchronized(artCacheLock) {
+                if (bitmap === cachedAlbumArt) {
+                    cachedRoundedAlbumArt?.let { if (!it.isRecycled) return it }
+                }
+            }
+        }
         // Ensure the bitmap is square for thumbnails
         val size = minOf(bitmap.width, bitmap.height)
         val xOffset = (bitmap.width - size) / 2
@@ -361,7 +460,14 @@ class vivimusicWidgetManager @Inject constructor(
         if (squareBitmap != bitmap) {
             squareBitmap.recycle()
         }
-        
+
+        if (cornerFraction == ART_CORNER_FRACTION) {
+            synchronized(artCacheLock) {
+                if (bitmap === cachedAlbumArt) {
+                    cachedRoundedAlbumArt = output
+                }
+            }
+        }
         return output
     }
 
@@ -516,7 +622,11 @@ class vivimusicWidgetManager @Inject constructor(
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, size, size)
         drawable.draw(canvas)
-        return getCircularBitmap(bitmap)
+        val result = getCircularBitmap(bitmap)
+        if (result !== bitmap) {
+            bitmap.recycle()
+        }
+        return result
     }
     
     private fun getRoundedDefaultIcon(
@@ -529,7 +639,11 @@ class vivimusicWidgetManager @Inject constructor(
         val canvas = Canvas(bitmap)
         drawable.setBounds(0, 0, size, size)
         drawable.draw(canvas)
-        return getRoundedCornerBitmap(bitmap, cornerFraction)
+        val result = getRoundedCornerBitmap(bitmap, cornerFraction)
+        if (result !== bitmap) {
+            bitmap.recycle()
+        }
+        return result
     }
 
     /**
@@ -555,12 +669,47 @@ class vivimusicWidgetManager @Inject constructor(
      * reboot or a deleted file must fall back to the colour card rather than render
      * blank.
      */
+    private fun calculateInSampleSize(srcWidth: Int, srcHeight: Int, reqWidth: Int, reqHeight: Int): Int {
+        var inSampleSize = 1
+        if (srcHeight > reqHeight || srcWidth > reqWidth) {
+            val halfHeight = srcHeight / 2
+            val halfWidth = srcWidth / 2
+            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize.coerceAtLeast(1)
+    }
+
     private fun loadConfiguredBackground(config: WidgetConfig, card: CardSize): Bitmap? {
         if (config.background != WidgetBackground.IMAGE) return null
-        val uri = config.imageUri ?: return null
+        val uriString = config.imageUri ?: return null
+        val cacheKey = "$uriString|${card.width}x${card.height}|${card.cornerPx.roundToInt()}"
+        configuredBgCache.get(cacheKey)?.let { cached ->
+            if (!cached.isRecycled) return cached
+        }
+
+        val parsedUri = Uri.parse(uriString)
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val opened = runCatching {
+            context.contentResolver.openInputStream(parsedUri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+                true
+            }
+        }.getOrNull() ?: false
+        if (!opened || boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(
+                boundsOpts.outWidth,
+                boundsOpts.outHeight,
+                card.width,
+                card.height,
+            )
+        }
         val source = runCatching {
-            context.contentResolver.openInputStream(Uri.parse(uri)).use { stream ->
-                BitmapFactory.decodeStream(stream)
+            context.contentResolver.openInputStream(parsedUri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
             }
         }.getOrNull() ?: return null
 
@@ -590,23 +739,33 @@ class vivimusicWidgetManager @Inject constructor(
             card.cornerPx,
             paint,
         )
+        source.recycle()
+        configuredBgCache.put(cacheKey, output)
         return output
     }
 
     private fun tintColorFor(albumArt: Bitmap?): Int {
         val fallback = Color.parseColor("#B03A3A")
         val bitmap = albumArt ?: return fallback
+        val artKey = "${bitmap.generationId}:${bitmap.width}x${bitmap.height}"
+        tintColorCache.get(artKey)?.let { return it }
+
         val swatch = Palette.from(bitmap).clearFilters().generate().let { palette ->
             palette.vibrantSwatch ?: palette.dominantSwatch ?: palette.mutedSwatch
-        } ?: return fallback
-
-        val hsl = FloatArray(3)
-        ColorUtils.colorToHSL(swatch.rgb, hsl)
-        // Keep some saturation so it reads as "the album's colour", but pin
-        // lightness into a band that white text survives.
-        hsl[1] = hsl[1].coerceIn(0.35f, 0.85f)
-        hsl[2] = hsl[2].coerceIn(0.32f, 0.52f)
-        return ColorUtils.HSLToColor(hsl)
+        }
+        val color = if (swatch == null) {
+            fallback
+        } else {
+            val hsl = FloatArray(3)
+            ColorUtils.colorToHSL(swatch.rgb, hsl)
+            // Keep some saturation so it reads as "the album's colour", but pin
+            // lightness into a band that white text survives.
+            hsl[1] = hsl[1].coerceIn(0.35f, 0.85f)
+            hsl[2] = hsl[2].coerceIn(0.32f, 0.52f)
+            ColorUtils.HSLToColor(hsl)
+        }
+        tintColorCache.put(artKey, color)
+        return color
     }
 
     /**
@@ -644,7 +803,13 @@ class vivimusicWidgetManager @Inject constructor(
      * ellipses — that is what made them look far too round on square tiles. Drawing
      * at the widget's real size makes that scale 1:1 and the radius exact.
      */
-    private data class CardSize(val width: Int, val height: Int, val cornerPx: Float)
+    private data class CardSize(
+        val width: Int,
+        val height: Int,
+        val cornerPx: Float,
+        val widthDp: Float,
+        val heightDp: Float,
+    )
 
     /**
      * Card geometry for a widget instance.
@@ -669,8 +834,13 @@ class vivimusicWidgetManager @Inject constructor(
         )
         // A widget that has never reported a size — freshly restored, or a launcher
         // that omits the extras — still has to render, so fall back to a 4x2 tile.
-        val width = ((if (widthDp > 0) widthDp else 250) * density).toInt().coerceIn(1, 1600)
-        val height = ((if (heightDp > 0) heightDp else 110) * density).toInt().coerceIn(1, 1600)
+        val effectiveWidthDp = (if (widthDp > 0) widthDp else 250).toFloat()
+        val effectiveHeightDp = (if (heightDp > 0) heightDp else 110).toFloat()
+        val rawWidth = effectiveWidthDp * density
+        val rawHeight = effectiveHeightDp * density
+        val scale = minOf(1f, 720f / maxOf(rawWidth, rawHeight, 1f))
+        val width = (rawWidth * scale).roundToInt().coerceAtLeast(1)
+        val height = (rawHeight * scale).roundToInt().coerceAtLeast(1)
 
         val radiusDp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
@@ -680,7 +850,13 @@ class vivimusicWidgetManager @Inject constructor(
         } else {
             CARD_CORNER_DP
         }
-        return CardSize(width, height, radiusDp.coerceIn(8f, 28f) * density)
+        return CardSize(
+            width = width,
+            height = height,
+            cornerPx = radiusDp.coerceIn(8f, 28f) * density * scale,
+            widthDp = effectiveWidthDp,
+            heightDp = effectiveHeightDp,
+        )
     }
 
     /**
@@ -716,6 +892,10 @@ class vivimusicWidgetManager @Inject constructor(
         val (top, bottom) = gradientColorsFor(config, albumArt)
         val width = card.width
         val height = card.height
+        val cacheKey = "${config.background}|$top|$bottom|${width}x${height}|${card.cornerPx}"
+        cardBgCache.get(cacheKey)?.let { cached ->
+            if (!cached.isRecycled) return cached
+        }
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
@@ -737,6 +917,7 @@ class vivimusicWidgetManager @Inject constructor(
             )
         }
         drawContinuousRoundedRect(canvas, width.toFloat(), height.toFloat(), card.cornerPx, rim)
+        cardBgCache.put(cacheKey, bitmap)
         return bitmap
     }
 
@@ -969,9 +1150,8 @@ class vivimusicWidgetManager @Inject constructor(
         card: CardSize,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val density = context.resources.displayMetrics.density
-        val widthDp = card.width / density
-        val heightDp = card.height / density
+        val widthDp = card.widthDp
+        val heightDp = card.heightDp
         val artDp = when (form) {
             // Fills the row's height inside its padding.
             NowPlayingForm.ROW -> (heightDp - 2 * ROW_PADDING_DP).coerceIn(36f, 72f)
@@ -989,11 +1169,26 @@ class vivimusicWidgetManager @Inject constructor(
      * they're unsynced. Unsynced lyrics have no timestamps, so there is no
      * "current line" to show and the widget says so rather than showing line 1.
      */
-    private suspend fun loadLyricLines(mediaId: String?): List<LyricsEntry> {
+    private suspend fun loadLyricLines(mediaId: String?, forceReload: Boolean = false): List<LyricsEntry> {
         if (mediaId == null) return emptyList()
+        if (!forceReload) {
+            synchronized(lyricsCacheLock) {
+                if (mediaId == cachedLyricsMediaId) {
+                    return cachedLyricsLines
+                }
+            }
+        }
         val raw = runCatching { database.lyrics(mediaId).first()?.lyrics }.getOrNull()
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching { LyricsUtils.parseLyrics(raw) }.getOrDefault(emptyList())
+        val parsed = if (raw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching { LyricsUtils.parseLyrics(raw) }.getOrDefault(emptyList())
+        }
+        synchronized(lyricsCacheLock) {
+            cachedLyricsMediaId = mediaId
+            cachedLyricsLines = parsed
+        }
+        return parsed
     }
 
     /**

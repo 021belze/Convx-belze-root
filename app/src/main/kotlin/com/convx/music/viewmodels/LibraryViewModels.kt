@@ -176,6 +176,7 @@ constructor(
     }
 
     init {
+        val processedArtists = mutableSetOf<String>()
         viewModelScope.launch(Dispatchers.IO) {
             allArtists.collect { artists ->
                 artists
@@ -183,7 +184,7 @@ constructor(
                     // A local artist has no YouTube page to fetch — asking for one is
                     // a guaranteed round trip to nothing, and in local-only mode it is
                     // network traffic the mode exists to avoid.
-                    .filter { !it.isLocal }
+                    .filter { !it.isLocal && processedArtists.add(it.id) }
                     .filter {
                         it.thumbnailUrl == null || Duration.between(
                             it.lastUpdateTime,
@@ -237,11 +238,12 @@ constructor(
     }
 
     init {
+        val processedAlbums = mutableSetOf<String>()
         viewModelScope.launch(Dispatchers.IO) {
             allAlbums.collect { albums ->
                 albums
                     .filter {
-                        it.album.songCount == 0 && !it.album.isLocal
+                        it.album.songCount == 0 && !it.album.isLocal && processedAlbums.add(it.id)
                     }.forEach { album ->
                         YouTube
                             .album(album.id)
@@ -348,8 +350,11 @@ constructor(
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
             _isRefreshing.value = true
-            syncUtils.performFullSyncSuspend()
-            _isRefreshing.value = false
+            try {
+                syncUtils.performFullSyncSuspend()
+            } finally {
+                _isRefreshing.value = false
+            }
         }
     }
 

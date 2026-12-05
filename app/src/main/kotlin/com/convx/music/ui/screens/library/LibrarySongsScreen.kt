@@ -560,14 +560,26 @@ fun LibrarySongsScreen(
         // Fast-scrub rail. Present at every sort: letters when the list is ordered by
         // name, a proportional thumb otherwise. A scrubber that vanishes when you change
         // the sort order is one nobody can rely on.
+        val rawSectionMap = if (sortType == SongSortType.NAME) {
+            remember(filteredSongs) { buildAlphabetSectionIndex(filteredSongs) { it.title } }
+        } else {
+            null
+        }
+        val railSectionMap = remember(rawSectionMap, isTablet) {
+            rawSectionMap?.let {
+                if (isTablet) com.convx.music.ui.component.mapSectionIndexForColumns(it, 2) else it
+            }
+        }
+        val headerItemCount = 3 +
+            (if (!localOnly) 1 else 0) +
+            (if (filter == SongFilter.LOCAL && filteredSongs.isEmpty() && !isScanning) 1 else 0) +
+            (if (filter == SongFilter.LOCAL && isScanning) 1 else 0) +
+            (if (filter == SongFilter.LOCAL && hasStoragePermission && filteredSongs.isNotEmpty() && !isScanning) 1 else 0)
         ListScrollRail(
             lazyListState = lazyListState,
-            itemCount = filteredSongs.size,
-            sectionIndexMap = if (sortType == SongSortType.NAME) {
-                remember(filteredSongs) { buildAlphabetSectionIndex(filteredSongs) { it.title } }
-            } else {
-                null
-            },
+            itemCount = if (isTablet) songPairs.size else filteredSongs.size,
+            sectionIndexMap = railSectionMap,
+            headerCount = headerItemCount,
         )
 
         HideOnScrollFAB(

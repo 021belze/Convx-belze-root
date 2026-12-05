@@ -10,6 +10,7 @@ import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.content.Intent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -73,8 +74,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -216,6 +219,20 @@ fun OnlinePlaylistScreen(
     val lazyListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    LaunchedEffect(lazyListState, songs.size) {
+        snapshotFlow {
+            val info = lazyListState.layoutInfo
+            info.totalItemsCount > 0 &&
+                (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 5
+        }
+            .distinctUntilChanged()
+            .collect { nearEnd ->
+                if (nearEnd && !isLoadingMore && viewModel.continuation != null) {
+                    viewModel.loadMoreSongs()
+                }
+            }
+    }
+
     var isSearching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val downloadUtil = LocalDownloadUtil.current
@@ -265,7 +282,11 @@ fun OnlinePlaylistScreen(
     }
 
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(isSearching) { if (isSearching) focusRequester.requestFocus() }
+    LaunchedEffect(isSearching, inSelectMode) {
+        if (isSearching && !inSelectMode) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(filteredSongs) {
         selection.fastForEachReversed { songId ->
@@ -349,13 +370,6 @@ fun OnlinePlaylistScreen(
             .background(tint),
     ) {
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
-        // Built INSIDE the provider so liquidGlass captures heroBackdrop, not the
-        // root appBackdrop — sampling appBackdrop here is the RenderNode cycle.
-        val chromeBackgroundModifier = if (useGlass) {
-            Modifier.liquidGlass(config = glassConfig, shape = chromeShape, highlightAlpha = 0.3f)
-        } else {
-            Modifier.background(LocalContentColor.current.copy(alpha = 0.15f), chromeShape)
-        }
         // Capture from a plain Box wrapping the LazyColumn, not the LazyColumn's
         // own modifier: LazyColumn promotes its items to their own RenderNodes
         // for scroll recycling, which a capture attached directly to it doesn't
@@ -398,6 +412,26 @@ fun OnlinePlaylistScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator()
+                        }
+                    }
+                } else if (error != null) {
+                    item(key = "error_placeholder") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 64.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = error ?: stringResource(R.string.error_unknown),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LocalContentColor.current.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center,
+                            )
+                            Button(onClick = { viewModel.retry() }) {
+                                Text(text = stringResource(R.string.retry))
+                            }
                         }
                     }
                 }
@@ -458,7 +492,7 @@ fun OnlinePlaylistScreen(
                                                     playlistId = playlist.id,
                                                     playlistTitle = playlist.title,
                                                     initialSongs = filteredSongs.map { it.second },
-                                                    initialContinuation = viewModel.continuation,
+                                                    initialContinuation = if (query.text.isEmpty()) viewModel.continuation else null,
                                                     startIndex = index
                                                 )
                                             )
@@ -521,7 +555,7 @@ fun OnlinePlaylistScreen(
                                     .fillMaxWidth()
                                     .animateItem()
                             ) {
-                                items(relatedItems, key = { it.id }) { item ->
+                                items(relatedItems.distinctBy { it.id }, key = { it.id }) { item ->
                                     YouTubeGridItem(
                                         item = item,
                                         modifier = Modifier
@@ -582,15 +616,15 @@ fun OnlinePlaylistScreen(
         // thumb rather than letters.
         ListScrollRail(
             lazyListState = lazyListState,
-            itemCount = songs.size,
+            itemCount = filteredSongs.size,
             sectionIndexMap = null,
+            headerCount = 1,
         )
 
         // Floating glass chrome over the tinted background, replacing the
         // Material TopAppBar. Select mode and in-place search keep their exact
         // prior behavior, just restyled containers; the title still only fades
         // in once scrolled past the hero, same as before.
-        val chromeScrimProgress = rememberChromeScrimProgress(lazyListState)
         // Built INSIDE the provider so liquidGlass captures listBackdrop (the
         // LazyColumn's own recorded content, a sibling — see its declaration
         // above), not the root appBackdrop — sampling appBackdrop here is the
@@ -598,12 +632,17 @@ fun OnlinePlaylistScreen(
         // this chrome actually shows blurred list/hero content, not just a
         // flat tinted fallback.
         CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+        val chromeBackgroundModifier = if (useGlass) {
+            Modifier.liquidGlass(config = glassConfig, shape = chromeShape, highlightAlpha = 0.3f)
+        } else {
+            Modifier.background(LocalContentColor.current.copy(alpha = 0.15f), chromeShape)
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
         ) {
-        ChromeScrim(progress = chromeScrimProgress)
+        ChromeScrim(lazyListState = lazyListState)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -937,8 +976,20 @@ private fun OnlinePlaylistHeader(
                                 if (dbPlaylist != null) {
                                     database.withTransaction {
                                         val currentPlaylist = dbPlaylist.playlist
-                                        update(currentPlaylist, playlist)
-                                        update(currentPlaylist.toggleLike())
+                                        update(
+                                            currentPlaylist.copy(
+                                                name = playlist.title,
+                                                browseId = playlist.id,
+                                                thumbnailUrl = playlist.thumbnail,
+                                                isEditable = playlist.isEditable,
+                                                remoteSongCount = playlist.songCountText?.let {
+                                                    Regex("""\d+""").find(it)?.value?.toIntOrNull()
+                                                },
+                                                playEndpointParams = playlist.playEndpoint?.params,
+                                                shuffleEndpointParams = playlist.shuffleEndpoint?.params,
+                                                radioEndpointParams = playlist.radioEndpoint?.params,
+                                            ).toggleLike()
+                                        )
                                     }
                                 } else {
                                     database.withTransaction {

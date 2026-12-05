@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Convx Project (C) 2026
  * Licensed under GPL-3.0 | See git history for contributors
  */
@@ -34,11 +34,12 @@ constructor(
     @ApplicationContext val context: Context,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val browseId = savedStateHandle.get<String>("browseId")!!
+    private val browseId = savedStateHandle.get<String>("browseId").orEmpty()
     private val params = savedStateHandle.get<String>("params")
 
     val title = MutableStateFlow("")
     val itemsPage = MutableStateFlow<ItemsPage?>(null)
+    private val isLoadingMore = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         refresh()
@@ -46,6 +47,7 @@ constructor(
 
     /** Re-fetches this artist item list. Bound to the pull-to-refresh gesture. */
     fun refresh() {
+        if (browseId.isBlank()) return
         viewModelScope.launch {
             YouTube
                 .artistItems(
@@ -72,27 +74,33 @@ constructor(
     }
 
     fun loadMore() {
+        val oldItemsPage = itemsPage.value ?: return
+        val continuation = oldItemsPage.continuation ?: return
+        if (!isLoadingMore.compareAndSet(false, true)) return
         viewModelScope.launch {
-            val oldItemsPage = itemsPage.value ?: return@launch
-            val continuation = oldItemsPage.continuation ?: return@launch
-            YouTube
-                .artistItemsContinuation(continuation)
-                .onSuccess { artistItemsContinuationPage ->
-                    val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-                    val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
-                    itemsPage.update {
-                        ItemsPage(
-                            items =
-                            (oldItemsPage.items + artistItemsContinuationPage.items)
-                                .distinctBy { it.id }
-                                .filterExplicit(hideExplicit)
-                                .filterVideoSongs(hideVideoSongs),
-                            continuation = artistItemsContinuationPage.continuation,
-                        )
+            try {
+                YouTube
+                    .artistItemsContinuation(continuation)
+                    .onSuccess { artistItemsContinuationPage ->
+                        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
+                        itemsPage.update { current ->
+                            val baseItems = (current ?: oldItemsPage).items
+                            ItemsPage(
+                                items =
+                                (baseItems + artistItemsContinuationPage.items)
+                                    .distinctBy { it.id }
+                                    .filterExplicit(hideExplicit)
+                                    .filterVideoSongs(hideVideoSongs),
+                                continuation = artistItemsContinuationPage.continuation,
+                            )
+                        }
+                    }.onFailure {
+                        reportException(it)
                     }
-                }.onFailure {
-                    reportException(it)
-                }
+            } finally {
+                isLoadingMore.set(false)
+            }
         }
     }
 }

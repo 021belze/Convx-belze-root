@@ -1,8 +1,11 @@
 package com.convx.music.ui.screens.settings
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
 import com.convx.music.R
+import com.convx.music.constants.UseAppleMusicPlayerKey
+import com.convx.music.utils.rememberPreference
 
 data class SearchableSetting(
     val title: String,
@@ -13,26 +16,29 @@ data class SearchableSetting(
 
 @Composable
 fun getAllSearchableSettings(): List<SearchableSetting> {
-    return listOf(
+    val (useAppleMusicPlayer) = rememberPreference(UseAppleMusicPlayerKey, defaultValue = true)
+    return listOfNotNull(
         SearchableSetting(stringResource(R.string.about), null, "About", "settings/about"),
         SearchableSetting(stringResource(R.string.account), null, "Account", "settings/account"),
         SearchableSetting(stringResource(R.string.system_update), null, "General", "settings/update"),
         SearchableSetting(stringResource(R.string.appearance), null, "General", "settings/appearance"),
         SearchableSetting(stringResource(R.string.player_and_audio), null, "General", "settings/player"),
         SearchableSetting(stringResource(R.string.theme), null, "Appearance", "settings/appearance/theme"),
-        SearchableSetting("App Font", null, "Appearance", "settings/appearance/font"),
-        SearchableSetting("Canvas", null, "Appearance", "settings/appearance/canvas"),
-        SearchableSetting("Player Theme", null, "Appearance", "settings/appearance/playertheme"),
-        SearchableSetting("Liquid Glass", null, "Appearance", "settings/appearance/liquidglass"),
+        SearchableSetting(stringResource(R.string.app_font), null, "Appearance", "settings/appearance/font"),
+        SearchableSetting(stringResource(R.string.vivimusic_canvas), null, "Appearance", "settings/appearance/canvas"),
+        SearchableSetting(stringResource(R.string.player_theme), null, "Appearance", "settings/appearance/playertheme"),
+        SearchableSetting(stringResource(R.string.liquid_glass), null, "Appearance", "settings/appearance/liquidglass"),
+        SearchableSetting(stringResource(R.string.home_background), null, "Appearance", "settings/appearance/homebackground"),
+        SearchableSetting(stringResource(R.string.home_feed_order), null, "Appearance", "settings/appearance/homefeedorder"),
         SearchableSetting(stringResource(R.string.app_icon), null, "Appearance", "settings/appearance/appicon"),
         SearchableSetting(stringResource(R.string.presets), null, "Appearance", "settings/appearance/presets"),
         SearchableSetting(stringResource(R.string.player_icons), null, "Appearance", "settings/appearance/playericons"),
-        SearchableSetting(stringResource(R.string.diy), null, "Appearance", "settings/appearance/diy"),
-        SearchableSetting("Equalizer", null, "Player and audio", "settings/equalizer"),
+        if (!useAppleMusicPlayer) SearchableSetting(stringResource(R.string.diy), null, "Appearance", "settings/appearance/diy") else null,
+        SearchableSetting(stringResource(R.string.equalizer), null, "Player and audio", "settings/equalizer"),
         SearchableSetting(stringResource(R.string.content), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.content_language), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.content_country), null, "Content", "settings/content"),
-        SearchableSetting("Suggestions Region", null, "Content", "settings/content"),
+        SearchableSetting(stringResource(R.string.suggestions_region), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.hide_explicit), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.hide_video_songs), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.data_saver_mode), null, "Content", "settings/content"),
@@ -40,7 +46,6 @@ fun getAllSearchableSettings(): List<SearchableSetting> {
         SearchableSetting(stringResource(R.string.show_artist_description), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.show_artist_subscriber_count), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.show_artist_monthly_listeners), null, "Content", "settings/content"),
-        SearchableSetting(stringResource(R.string.show_artist_video), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.show_artist_background_video), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.show_album_canvas), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.app_language), null, "Content", "settings/content"),
@@ -52,9 +57,6 @@ fun getAllSearchableSettings(): List<SearchableSetting> {
         SearchableSetting(stringResource(R.string.randomize_home_order), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.set_quick_picks), null, "Content", "settings/content"),
         SearchableSetting(stringResource(R.string.playback_logs), null, "Content", "settings/content"),
-        SearchableSetting("YouLyPlus", null, "Content", "settings/content"),
-        SearchableSetting("PaxSenix", null, "Content", "settings/content"),
-        SearchableSetting(stringResource(R.string.modules), null, "Content", "settings/modules"),
         SearchableSetting(stringResource(R.string.ai_lyrics_translation), null, "Content", "settings/ai"),
         SearchableSetting(stringResource(R.string.ai_api_key), null, "AI Lyrics Translation", "settings/ai"),
         SearchableSetting(stringResource(R.string.ai_model), null, "AI Lyrics Translation", "settings/ai"),
@@ -62,10 +64,10 @@ fun getAllSearchableSettings(): List<SearchableSetting> {
         SearchableSetting(stringResource(R.string.ai_target_language), null, "AI Lyrics Translation", "settings/ai"),
         SearchableSetting(stringResource(R.string.ai_base_url), null, "AI Lyrics Translation", "settings/ai"),
         SearchableSetting(stringResource(R.string.ai_setup_guide), null, "AI Lyrics Translation", "settings/ai"),
-        SearchableSetting("JioSaavn", null, "Player and audio", "settings/player/jio"),
         SearchableSetting(stringResource(R.string.audio_normalization), null, "Player and audio", "settings/player"),
         SearchableSetting(stringResource(R.string.audio_offload), null, "Player and audio", "settings/player"),
         SearchableSetting(stringResource(R.string.audio_quality), null, "Player and audio", "settings/player"),
+        SearchableSetting(stringResource(R.string.download_quality), null, "Player and audio", "settings/player"),
         SearchableSetting(stringResource(R.string.crossfade), null, "Player and audio", "settings/player"),
         SearchableSetting(stringResource(R.string.crossfade_duration), null, "Player and audio", "settings/player"),
         SearchableSetting(stringResource(R.string.crossfade_gapless), null, "Player and audio", "settings/player"),
@@ -108,8 +110,8 @@ fun getAllSearchableSettings(): List<SearchableSetting> {
         SearchableSetting(stringResource(R.string.downloaded_songs), null, "Storage", "settings/storage"),
         SearchableSetting(stringResource(R.string.clear_all_downloads), null, "Storage", "settings/storage"),
         SearchableSetting(stringResource(R.string.backup_restore), null, "Backup & Restore", "settings/backup_restore"),
-        SearchableSetting("Import from Spotify", null, "Backup & Restore", "settings/spotify"),
-        SearchableSetting("Import from local file", null, "Backup & Restore", "settings/backup_restore"),
+        SearchableSetting(stringResource(R.string.import_from_spotify), null, "Backup & Restore", "settings/spotify"),
+        SearchableSetting(stringResource(R.string.import_from_local_file), null, "Backup & Restore", "settings/backup_restore"),
         SearchableSetting(stringResource(R.string.integrations), null, "Account", "settings/integrations"),
         SearchableSetting(stringResource(R.string.listen_together), null, "Integrations", "settings/integrations/listen_together"),
         SearchableSetting(stringResource(R.string.yt_sync), null, "Account", "settings/account"),

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.Spacer
 import com.convx.music.ui.component.ScrollingWaveformSeekBar
 import com.convx.music.ui.component.rememberPlaybackFraction
 import com.convx.music.ui.component.thumbnailPx
+import com.convx.music.utils.ArtworkProcessing
 import com.convx.music.constants.MiniPlayerWaveformKey
 import com.convx.music.constants.PlayerGradientAngleKey
 import com.convx.music.constants.PlayerGradientStopsKey
@@ -44,6 +45,7 @@ import com.convx.music.ui.theme.tiltedGradient
 import com.convx.music.constants.PlayerStaticColorKey
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,8 +79,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import com.convx.music.ui.component.BlurredBackdropImage
+import com.convx.music.ui.component.LocalAppMotionFrozen
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -93,6 +96,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -324,25 +328,31 @@ private fun NewMiniPlayer(
         else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
     }
     val isDynamicBackground = miniPlayerBackground != PlayerBackgroundStyle.DEFAULT
+    val staticColor by rememberPreference(PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt())
 
     val glassConfig = LocalGlassEffectConfig.current
-    val dynamicContentColor = if (
-        glassConfig.isEnabledFor(GlassComponent.MINI_PLAYER) &&
-        isGlassAllowed()
-    ) {
-        glassConfig.textColor
-    } else {
-        Color.White
+    val dynamicContentColor = when {
+        miniPlayerBackground == PlayerBackgroundStyle.STATIC ->
+            if (Color(staticColor).luminance() > 0.45f) Color(0xFF1A1A1A) else Color.White
+        glassConfig.isEnabledFor(GlassComponent.MINI_PLAYER) && isGlassAllowed() ->
+            glassConfig.textColor
+        else -> Color.White
     }
-    val primaryColor = if (isDynamicBackground) dynamicContentColor else MaterialTheme.colorScheme.primary
-    val outlineColor = if (isDynamicBackground) dynamicContentColor.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
-    val onSurfaceColor = if (isDynamicBackground) dynamicContentColor else MaterialTheme.colorScheme.onSurface
+    val useDynamicColors = isDynamicBackground || usesGlassSurface
+    val primaryColor = if (useDynamicColors) dynamicContentColor else MaterialTheme.colorScheme.primary
+    val outlineColor = if (useDynamicColors) dynamicContentColor.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
+    val onSurfaceColor = if (useDynamicColors) dynamicContentColor else MaterialTheme.colorScheme.onSurface
     val errorColor = MaterialTheme.colorScheme.error
 
     // Same finger-tracking glow as the nav bar's drag puck (ported from Kyant0's
     // catalog). Its gesture tracking never consumes pointer events, so it's safe
     // stacked alongside the swipe-to-skip drag detector.
     val interactiveHighlight = remember(coroutineScope) { InteractiveHighlight(animationScope = coroutineScope) }
+
+    val latestLayoutDirection by rememberUpdatedState(layoutDirection)
+    val latestAutoSwipeThreshold by rememberUpdatedState(autoSwipeThreshold)
+    val latestCanSkipPrevious by rememberUpdatedState(canSkipPrevious)
+    val latestCanSkipNext by rememberUpdatedState(canSkipNext)
 
     Box(
         modifier = modifier
@@ -365,17 +375,17 @@ private fun NewMiniPlayer(
                             },
                             onHorizontalDrag = { _, dragAmount ->
                                 val adjustedDragAmount =
-                                    if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
-                                val canSkipPrevious = playerConnection.player.previousMediaItemIndex != -1
-                                val canSkipNext = playerConnection.player.nextMediaItemIndex != -1
+                                    if (latestLayoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
+                                val canSkipPreviousLocal = playerConnection.player.previousMediaItemIndex != -1
+                                val canSkipNextLocal = playerConnection.player.nextMediaItemIndex != -1
                                 val tryingToSwipeRight = adjustedDragAmount > 0
                                 val tryingToSwipeLeft = adjustedDragAmount < 0
-                                val allowLeft = tryingToSwipeLeft && canSkipNext
-                                val allowRight = tryingToSwipeRight && canSkipPrevious
+                                val allowLeft = tryingToSwipeLeft && canSkipNextLocal
+                                val allowRight = tryingToSwipeRight && canSkipPreviousLocal
 
                                 val canReturnToCenter =
-                                    (tryingToSwipeRight && !canSkipPrevious && offsetXAnimatable.value < 0) ||
-                                            (tryingToSwipeLeft && !canSkipNext && offsetXAnimatable.value > 0)
+                                    (tryingToSwipeRight && !canSkipPreviousLocal && offsetXAnimatable.value < 0) ||
+                                            (tryingToSwipeLeft && !canSkipNextLocal && offsetXAnimatable.value > 0)
 
                                 if (allowLeft || allowRight || canReturnToCenter) {
                                     totalDragDistance += kotlin.math.abs(adjustedDragAmount)
@@ -395,17 +405,17 @@ private fun NewMiniPlayer(
 
                                 // Either drag past the commit distance, or flick: a short
                                 // fast throw should not have to cross the full distance.
-                                val shouldChangeSong = dragged > autoSwipeThreshold ||
-                                    (velocity > 0.55f && dragged > autoSwipeThreshold * 0.25f)
+                                val shouldChangeSong = dragged > latestAutoSwipeThreshold ||
+                                    (velocity > 0.55f && dragged > latestAutoSwipeThreshold * 0.25f)
 
                                 if (shouldChangeSong) {
                                     // Through the connection, not player directly: the wrapper
                                     // is what routes to Cast when casting, re-prepares a player
                                     // sitting in ENDED/IDLE, and fires the skip callbacks. The
                                     // raw calls silently did nothing in all of those states.
-                                    if (currentOffset > 0 && canSkipPrevious) {
+                                    if (currentOffset > 0 && latestCanSkipPrevious) {
                                         playerConnection.seekToPrevious()
-                                    } else if (currentOffset <= 0 && canSkipNext) {
+                                    } else if (currentOffset <= 0 && latestCanSkipNext) {
                                         playerConnection.seekToNext()
                                     }
                                 }
@@ -424,6 +434,17 @@ private fun NewMiniPlayer(
                 .height(64.dp)
                 .offset { IntOffset(offsetXAnimatable.value.roundToInt(), 0) }
                 .clip(RoundedCornerShape(32.dp))
+                .then(
+                    if (usesGlassSurface) {
+                        Modifier.liquidGlass(
+                            config = miniPlayerGlass,
+                            shape = RoundedCornerShape(32.dp),
+                            highlightAlpha = 0.3f,
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .background(color = backgroundColor)
                 .border(1.dp, outlineColor.copy(alpha = 0.3f), RoundedCornerShape(32.dp))
                 .then(interactiveHighlight.modifier)
@@ -437,7 +458,7 @@ private fun NewMiniPlayer(
                 isPlaying = isPlaying,
             )
 
-            val waveColor = LocalGlassEffectConfig.current.textColor
+            val waveColor = onSurfaceColor
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -854,6 +875,11 @@ private fun LegacyMiniPlayer(
     val primaryColor = MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
 
+    val latestLegacyLayoutDirection by rememberUpdatedState(layoutDirection)
+    val latestLegacyAutoSwipeThreshold by rememberUpdatedState(autoSwipeThreshold)
+    val latestLegacyCanSkipPrevious by rememberUpdatedState(canSkipPrevious)
+    val latestLegacyCanSkipNext by rememberUpdatedState(canSkipNext)
+
     Box(
         modifier = modifier
             .then(if (isTablet) Modifier.width(500.dp) else Modifier.fillMaxWidth())
@@ -877,17 +903,17 @@ private fun LegacyMiniPlayer(
                             },
                             onHorizontalDrag = { _, dragAmount ->
                                 val adjustedDragAmount =
-                                    if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
-                                val canSkipPrevious = playerConnection.player.previousMediaItemIndex != -1
-                                val canSkipNext = playerConnection.player.nextMediaItemIndex != -1
+                                    if (latestLegacyLayoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
+                                val canSkipPreviousLocal = playerConnection.player.previousMediaItemIndex != -1
+                                val canSkipNextLocal = playerConnection.player.nextMediaItemIndex != -1
                                 val tryingToSwipeRight = adjustedDragAmount > 0
                                 val tryingToSwipeLeft = adjustedDragAmount < 0
-                                val allowLeft = tryingToSwipeLeft && canSkipNext
-                                val allowRight = tryingToSwipeRight && canSkipPrevious
+                                val allowLeft = tryingToSwipeLeft && canSkipNextLocal
+                                val allowRight = tryingToSwipeRight && canSkipPreviousLocal
 
                                 val canReturnToCenter =
-                                    (tryingToSwipeRight && !canSkipPrevious && offsetXAnimatable.value < 0) ||
-                                            (tryingToSwipeLeft && !canSkipNext && offsetXAnimatable.value > 0)
+                                    (tryingToSwipeRight && !canSkipPreviousLocal && offsetXAnimatable.value < 0) ||
+                                            (tryingToSwipeLeft && !canSkipNextLocal && offsetXAnimatable.value > 0)
 
                                 if (allowLeft || allowRight || canReturnToCenter) {
                                     totalDragDistance += kotlin.math.abs(adjustedDragAmount)
@@ -907,17 +933,17 @@ private fun LegacyMiniPlayer(
 
                                 // Either drag past the commit distance, or flick: a short
                                 // fast throw should not have to cross the full distance.
-                                val shouldChangeSong = dragged > autoSwipeThreshold ||
-                                    (velocity > 0.55f && dragged > autoSwipeThreshold * 0.25f)
+                                val shouldChangeSong = dragged > latestLegacyAutoSwipeThreshold ||
+                                    (velocity > 0.55f && dragged > latestLegacyAutoSwipeThreshold * 0.25f)
 
                                 if (shouldChangeSong) {
                                     // Through the connection, not player directly: the wrapper
                                     // is what routes to Cast when casting, re-prepares a player
                                     // sitting in ENDED/IDLE, and fires the skip callbacks. The
                                     // raw calls silently did nothing in all of those states.
-                                    if (currentOffset > 0 && canSkipPrevious) {
+                                    if (currentOffset > 0 && latestLegacyCanSkipPrevious) {
                                         playerConnection.seekToPrevious()
-                                    } else if (currentOffset <= 0 && canSkipNext) {
+                                    } else if (currentOffset <= 0 && latestLegacyCanSkipNext) {
                                         playerConnection.seekToNext()
                                     }
                                 }
@@ -1181,52 +1207,46 @@ internal fun MiniPlayerColorExtractor(
 
     LaunchedEffect(mediaMetadata?.id, miniPlayerBackground) {
         if (miniPlayerBackground == PlayerBackgroundStyle.GRADIENT || miniPlayerBackground == PlayerBackgroundStyle.GLOW_ANIMATED) {
-            val currentMetadata = mediaMetadata
-            if (currentMetadata?.thumbnailUrl != null) {
-                // Keyed on id + style: the two styles extract different color sets,
-                // so the same song must cache one entry per style.
-                val cacheKey = "${currentMetadata.id}_$miniPlayerBackground"
-                miniPlayerGradientCache.get(cacheKey)?.let {
-                    onGradientColorsChange(it)
-                    return@LaunchedEffect
-                }
-                withContext(Dispatchers.IO) {
+            val url = mediaMetadata?.thumbnailUrl ?: return@LaunchedEffect
+            val songId = mediaMetadata.id
+            val cacheKey = "${songId}_$miniPlayerBackground"
+            val extractedColors = ArtworkProcessing.cached(
+                key = "miniGrad:$cacheKey",
+                lookup = { miniPlayerGradientCache.get(cacheKey) },
+            ) {
+                val bitmap = withContext(Dispatchers.IO) {
                     val request = ImageRequest.Builder(context)
-                        .data(currentMetadata.thumbnailUrl)
+                        .data(url)
                         .size(100, 100)
                         .allowHardware(false)
                         .build()
+                    runCatching { context.imageLoader.execute(request).image?.toBitmap() }.getOrNull()
+                } ?: return@cached null
 
-                    val result = runCatching { context.imageLoader.execute(request) }.getOrNull()
-                    if (result != null) {
-                        val bitmap = result.image?.toBitmap()
-                        if (bitmap != null) {
-                            val palette = withContext(Dispatchers.Default) {
-                                Palette.from(bitmap)
-                                    .maximumColorCount(8)
-                                    .resizeBitmapArea(100 * 100)
-                                    .generate()
-                            }
-                            val extractedColors = if (miniPlayerBackground == PlayerBackgroundStyle.GLOW_ANIMATED) {
-                                listOfNotNull(
-                                    palette.getVibrantColor(fallbackColor).let { Color(it) },
-                                    palette.getLightVibrantColor(fallbackColor).let { Color(it) },
-                                    palette.getDarkVibrantColor(fallbackColor).let { Color(it) },
-                                    palette.getMutedColor(fallbackColor).let { Color(it) },
-                                    palette.getLightMutedColor(fallbackColor).let { Color(it) },
-                                    palette.getDarkMutedColor(fallbackColor).let { Color(it) }
-                                ).distinct()
-                            } else {
-                                PlayerColorExtractor.extractGradientColors(
-                                    palette = palette,
-                                    fallbackColor = fallbackColor
-                                )
-                            }
-                            miniPlayerGradientCache.put(cacheKey, extractedColors)
-                            withContext(Dispatchers.Main) { onGradientColorsChange(extractedColors) }
-                        }
+                withContext(ArtworkProcessing.dispatcher) {
+                    val palette = Palette.from(bitmap)
+                        .maximumColorCount(8)
+                        .resizeBitmapArea(100 * 100)
+                        .generate()
+                    if (miniPlayerBackground == PlayerBackgroundStyle.GLOW_ANIMATED) {
+                        listOfNotNull(
+                            palette.getVibrantColor(fallbackColor).let { Color(it) },
+                            palette.getLightVibrantColor(fallbackColor).let { Color(it) },
+                            palette.getDarkVibrantColor(fallbackColor).let { Color(it) },
+                            palette.getMutedColor(fallbackColor).let { Color(it) },
+                            palette.getLightMutedColor(fallbackColor).let { Color(it) },
+                            palette.getDarkMutedColor(fallbackColor).let { Color(it) }
+                        ).distinct()
+                    } else {
+                        PlayerColorExtractor.extractGradientColors(
+                            palette = palette,
+                            fallbackColor = fallbackColor
+                        )
                     }
-                }
+                }.also { miniPlayerGradientCache.put(cacheKey, it) }
+            }
+            if (extractedColors != null) {
+                onGradientColorsChange(extractedColors)
             }
         } else {
             onGradientColorsChange(emptyList())
@@ -1248,33 +1268,23 @@ internal fun MiniPlayerBackgroundLayer(
     gradientColors: List<Color>,
     isPlaying: Boolean = true,
 ) {
-    val context = LocalContext.current
-    
+    val motionFrozen by LocalAppMotionFrozen.current
+    val shouldAnimate = isPlaying && !motionFrozen
+
     when (style) {
         PlayerBackgroundStyle.BLUR -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(mediaMetadata?.thumbnailUrl)
-                        .size(128, 128)
-                        .allowHardware(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(30.dp)
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.45f))
-                )
-            } else {
-                // Modifier.blur no-ops below API 31 — without this fallback the
-                // gate above left nothing drawn at all. Solid black instead.
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black))
-            }
+            BlurredBackdropImage(
+                model = mediaMetadata?.thumbnailUrl,
+                screenBlurRadiusDp = 30f,
+                decodeSize = 128,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+            )
         }
         PlayerBackgroundStyle.GRADIENT -> {
             if (gradientColors.isNotEmpty()) {
@@ -1288,7 +1298,12 @@ internal fun MiniPlayerBackgroundLayer(
         }
         PlayerBackgroundStyle.GLOW_ANIMATED -> {
             if (gradientColors.isNotEmpty()) {
-                val progress: ComposeState<Float> = if (isPlaying) {
+                val pausedOffset = remember { mutableFloatStateOf(0f) }
+                val lastRendered = remember { mutableFloatStateOf(0f) }
+                LaunchedEffect(shouldAnimate) {
+                    if (!shouldAnimate) pausedOffset.floatValue = lastRendered.floatValue
+                }
+                val progress: ComposeState<Float> = if (shouldAnimate) {
                     val infiniteTransition = rememberInfiniteTransition(label = "GlowAnimation")
                     infiniteTransition.animateFloat(
                         initialValue = 0f,
@@ -1308,7 +1323,13 @@ internal fun MiniPlayerBackgroundLayer(
                     modifier = Modifier
                         .fillMaxSize()
                         .drawBehind {
-                            val p = progress.value
+                            val p = if (shouldAnimate) {
+                                ((pausedOffset.floatValue + progress.value) % 1f).also {
+                                    lastRendered.floatValue = it
+                                }
+                            } else {
+                                pausedOffset.floatValue
+                            }
                             val width = size.width
                             val height = size.height
                             
@@ -1354,7 +1375,12 @@ internal fun MiniPlayerBackgroundLayer(
         }
 
         PlayerBackgroundStyle.LIVE_MESH -> {
-            val rotation: ComposeState<Float> = if (isPlaying) {
+            val pausedOffset = remember { mutableFloatStateOf(0f) }
+            val lastRendered = remember { mutableFloatStateOf(0f) }
+            LaunchedEffect(shouldAnimate) {
+                if (!shouldAnimate) pausedOffset.floatValue = lastRendered.floatValue
+            }
+            val rotation: ComposeState<Float> = if (shouldAnimate) {
                 val infiniteTransition = rememberInfiniteTransition(label = "liveMesh")
                 infiniteTransition.animateFloat(
                     initialValue = 0f,
@@ -1377,27 +1403,27 @@ internal fun MiniPlayerBackgroundLayer(
                         scaleY = 1.5f
                     }
             ) {
-                // Modifier.blur no-ops below API 31 — an unblurred rotating 128x128
-                // crop is glitchy, so fall back to solid black there instead.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val matrix = remember { ColorMatrix().apply { setToSaturation(1.6f) } }
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(mediaMetadata?.thumbnailUrl)
-                            .size(128, 128)
-                            .allowHardware(false)
-                            .build(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        colorFilter = ColorFilter.colorMatrix(matrix),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .blur(40.dp)
-                            .graphicsLayer { rotationZ = rotation.value }
-                    )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize().background(Color.Black))
+                val colorFilter = remember {
+                    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(1.6f) })
                 }
+                BlurredBackdropImage(
+                    model = mediaMetadata?.thumbnailUrl,
+                    screenBlurRadiusDp = 40f,
+                    decodeSize = 128,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = colorFilter,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            rotationZ = if (shouldAnimate) {
+                                ((pausedOffset.floatValue + rotation.value) % 360f).also {
+                                    lastRendered.floatValue = it
+                                }
+                            } else {
+                                pausedOffset.floatValue
+                            }
+                        },
+                )
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
             }
         }

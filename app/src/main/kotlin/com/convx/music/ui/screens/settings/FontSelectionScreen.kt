@@ -59,6 +59,7 @@ import com.convx.music.ui.theme.OutfitFontFamily
 import com.convx.music.ui.theme.PlusJakartaSansFontFamily
 import com.convx.music.ui.theme.SansFlexFontFamily
 import com.convx.music.ui.theme.copyCustomFont
+import com.convx.music.ui.theme.rememberCustomFontFamily
 import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
 import com.convx.music.utils.rememberPreference
@@ -109,12 +110,20 @@ fun FontSelectionScreen(
                 onCustomFontPathChange(newPath)
                 onCustomFontNameChange(displayName)
                 onCustomFontEnabledChange(true)
+            } else {
+                android.widget.Toast.makeText(
+                    context,
+                    context.getString(R.string.error_unknown),
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
 
-    val activeFontFamily = remember(selectedFont) {
-        when (AppFont.fromValue(selectedFont)) {
+    val customFontFamily = rememberCustomFontFamily()
+    val isCustomFontActive = customFontFamily != null
+    val activeFontFamily = remember(selectedFont, customFontFamily) {
+        customFontFamily ?: when (AppFont.fromValue(selectedFont)) {
             AppFont.SYSTEM -> FontFamily.Default
             AppFont.GOOGLE_SANS -> GoogleSansFontFamily
             AppFont.SANS_FLEX -> SansFlexFontFamily
@@ -203,7 +212,7 @@ fun FontSelectionScreen(
                     Material3SettingsItem(
                         leadingContent = {
                             RadioButton(
-                                selected = selectedFont == AppFont.SYSTEM.value,
+                                selected = !isCustomFontActive && selectedFont == AppFont.SYSTEM.value,
                                 onClick = null
                             )
                         },
@@ -219,12 +228,15 @@ fun FontSelectionScreen(
                                 fontFamily = FontFamily.Default
                             )
                         },
-                        onClick = { onSelectedFontChange(AppFont.SYSTEM.value) }
+                        onClick = {
+                            if (isCustomFontActive) onCustomFontEnabledChange(false)
+                            onSelectedFontChange(AppFont.SYSTEM.value)
+                        }
                     ),
                     Material3SettingsItem(
                         leadingContent = {
                             RadioButton(
-                                selected = selectedFont == AppFont.GOOGLE_SANS.value,
+                                selected = !isCustomFontActive && (selectedFont == AppFont.GOOGLE_SANS.value || selectedFont == AppFont.SANS_FLEX.value),
                                 onClick = null
                             )
                         },
@@ -240,33 +252,15 @@ fun FontSelectionScreen(
                                 fontFamily = GoogleSansFontFamily
                             )
                         },
-                        onClick = { onSelectedFontChange(AppFont.GOOGLE_SANS.value) }
+                        onClick = {
+                            if (isCustomFontActive) onCustomFontEnabledChange(false)
+                            onSelectedFontChange(AppFont.GOOGLE_SANS.value)
+                        }
                     ),
                     Material3SettingsItem(
                         leadingContent = {
                             RadioButton(
-                                selected = selectedFont == AppFont.SANS_FLEX.value,
-                                onClick = null
-                            )
-                        },
-                        title = {
-                            Text(
-                                text = stringResource(R.string.font_sans_flex),
-                                fontFamily = SansFlexFontFamily
-                            )
-                        },
-                        description = {
-                            Text(
-                                text = stringResource(R.string.font_sans_flex_desc),
-                                fontFamily = SansFlexFontFamily
-                            )
-                        },
-                        onClick = { onSelectedFontChange(AppFont.SANS_FLEX.value) }
-                    ),
-                    Material3SettingsItem(
-                        leadingContent = {
-                            RadioButton(
-                                selected = selectedFont == AppFont.OUTFIT.value,
+                                selected = !isCustomFontActive && selectedFont == AppFont.OUTFIT.value,
                                 onClick = null
                             )
                         },
@@ -282,12 +276,15 @@ fun FontSelectionScreen(
                                 fontFamily = OutfitFontFamily
                             )
                         },
-                        onClick = { onSelectedFontChange(AppFont.OUTFIT.value) }
+                        onClick = {
+                            if (isCustomFontActive) onCustomFontEnabledChange(false)
+                            onSelectedFontChange(AppFont.OUTFIT.value)
+                        }
                     ),
                     Material3SettingsItem(
                         leadingContent = {
                             RadioButton(
-                                selected = selectedFont == AppFont.PLUS_JAKARTA_SANS.value,
+                                selected = !isCustomFontActive && selectedFont == AppFont.PLUS_JAKARTA_SANS.value,
                                 onClick = null
                             )
                         },
@@ -303,7 +300,10 @@ fun FontSelectionScreen(
                                 fontFamily = PlusJakartaSansFontFamily
                             )
                         },
-                        onClick = { onSelectedFontChange(AppFont.PLUS_JAKARTA_SANS.value) }
+                        onClick = {
+                            if (isCustomFontActive) onCustomFontEnabledChange(false)
+                            onSelectedFontChange(AppFont.PLUS_JAKARTA_SANS.value)
+                        }
                     )
                 )
             )

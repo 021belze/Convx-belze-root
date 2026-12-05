@@ -48,3 +48,11 @@ fun String.resize(
 
     return this
 }
+
+/**
+ * Namespaced Coil disk-cache key for full-resolution (1200px) player artwork.
+ * Isolates player covers from smaller list/grid thumbnails and bypasses any
+ * previously poisoned bare-URL cache entries on upgrade.
+ */
+fun fullResArtworkDiskCacheKey(url: String?): String? =
+    url?.takeIf { it.isNotBlank() }?.let { "fullres:$it" }

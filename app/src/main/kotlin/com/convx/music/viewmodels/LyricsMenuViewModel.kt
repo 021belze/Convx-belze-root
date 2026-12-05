@@ -5,6 +5,7 @@
 
 package com.convx.music.viewmodels
 
+import android.content.Context
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
@@ -17,6 +18,7 @@ import com.convx.music.lyrics.LyricsResult
 import com.convx.music.models.MediaMetadata
 import com.convx.music.utils.NetworkConnectivityObserver
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,13 +26,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import javax.inject.Inject
 
 @HiltViewModel
 class LyricsMenuViewModel
 @Inject
 constructor(
+    @ApplicationContext private val context: Context,
     private val lyricsHelper: LyricsHelper,
     val database: MusicDatabase,
     private val networkConnectivity: NetworkConnectivityObserver,
@@ -75,12 +77,15 @@ constructor(
         job?.cancel()
         job =
             viewModelScope.launch(Dispatchers.IO) {
-                lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
-                    results.update {
-                        it + result
+                try {
+                    lyricsHelper.getAllLyrics(mediaId, title, artist, duration, album) { result ->
+                        results.update {
+                            it + result
+                        }
                     }
+                } finally {
+                    isLoading.value = false
                 }
-                isLoading.value = false
             }
     }
 
@@ -93,13 +98,18 @@ constructor(
         mediaMetadata: MediaMetadata,
         lyricsEntity: LyricsEntity?,
     ) {
-        val artistTitleKey = "${mediaMetadata.artists.joinToString { it.name }}-${mediaMetadata.title}".replace(" ", "")
+        val artistTitleKey = LyricsHelper.buildCacheKey(
+            mediaMetadata.artists.joinToString { it.name },
+            mediaMetadata.title
+        )
         lyricsHelper.evictCache(mediaMetadata.id, artistTitleKey)
         viewModelScope.launch(Dispatchers.IO) {
             val lyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
-            database.query {
-                lyricsEntity?.let(::delete)
-                upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
+            if (lyricsWithProvider.lyrics.isNotBlank() && lyricsWithProvider.lyrics != LyricsEntity.LYRICS_NOT_FOUND) {
+                database.query {
+                    upsert(LyricsEntity(mediaMetadata.id, lyricsWithProvider.lyrics, lyricsWithProvider.provider))
+                    updateLyricsOffset(mediaMetadata.id, 0)
+                }
             }
         }
     }
@@ -109,23 +119,39 @@ constructor(
         lyricsEntity: LyricsEntity?,
     ) {
         val artistsString = mediaMetadata.artists.joinToString { it.name }
-        val artistTitleKey = "$artistsString ${mediaMetadata.title}".lowercase().replace(Regex("[^a-z0-9]"), "")
+        val artistTitleKey = LyricsHelper.buildCacheKey(artistsString, mediaMetadata.title)
         lyricsHelper.evictCache(mediaMetadata.id, artistTitleKey)
         viewModelScope.launch(Dispatchers.IO) {
-            // Explicitly try LrcLib first for karaoke priority
-            val lrcLibResult = try {
-                com.convx.music.lyrics.LrcLibLyricsProvider.getLyrics(
-                    id = mediaMetadata.id,
-                    title = mediaMetadata.title,
-                    artist = artistsString,
-                    duration = mediaMetadata.duration,
-                    album = mediaMetadata.album?.title
-                ).getOrNull()
-            } catch (e: Exception) {
+            val wordSyncRegex = Regex("""<\d{1,2}:\d{2}\.\d{2,3}>|<[^:>]+:\d+(?:\.\d+)?:\d+(?:\.\d+)?>""")
+            // Try LrcLib first only if enabled in user settings
+            val lrcLibResult = if (com.convx.music.lyrics.LrcLibLyricsProvider.isEnabled(context)) {
+                try {
+                    com.convx.music.lyrics.LrcLibLyricsProvider.getLyrics(
+                        id = mediaMetadata.id,
+                        title = mediaMetadata.title,
+                        artist = artistsString,
+                        duration = mediaMetadata.duration,
+                        album = mediaMetadata.album?.title
+                    ).getOrNull()
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
                 null
             }
 
-            val (finalLyrics, finalProvider) = if (!lrcLibResult.isNullOrBlank() && lrcLibResult != LyricsEntity.LYRICS_NOT_FOUND) {
+            val finalPair: Pair<String, String>? = if (!lrcLibResult.isNullOrBlank() &&
+                lrcLibResult != LyricsEntity.LYRICS_NOT_FOUND &&
+                wordSyncRegex.containsMatchIn(lrcLibResult)
+            ) {
+                lrcLibResult to "LrcLib"
+            } else {
+                null
+            }
+
+            val (finalLyrics, finalProvider) = finalPair ?: if (!lrcLibResult.isNullOrBlank() &&
+                lrcLibResult != LyricsEntity.LYRICS_NOT_FOUND
+            ) {
                 lrcLibResult to "LrcLib"
             } else {
                 val fallback = lyricsHelper.getLyrics(mediaMetadata)
@@ -135,6 +161,7 @@ constructor(
             if (finalLyrics.isNotBlank() && finalLyrics != LyricsEntity.LYRICS_NOT_FOUND) {
                 database.query {
                     upsert(LyricsEntity(mediaMetadata.id, finalLyrics, finalProvider))
+                    updateLyricsOffset(mediaMetadata.id, 0)
                 }
             }
         }

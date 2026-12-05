@@ -12,15 +12,19 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.minutes
 
 class SleepTimer(
-    private val scope: CoroutineScope,
     var player: Player,
+    private val onPausePlayback: (() -> Unit)? = null,
 ) : Player.Listener {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var sleepTimerJob: Job? = null
     var triggerTime by mutableLongStateOf(-1L)
         private set
@@ -28,6 +32,10 @@ class SleepTimer(
         private set
     val isActive: Boolean
         get() = triggerTime != -1L || pauseWhenSongEnd
+
+    private fun pausePlayback() {
+        onPausePlayback?.invoke() ?: player.pause()
+    }
 
     fun start(minute: Int) {
         sleepTimerJob?.cancel()
@@ -37,11 +45,17 @@ class SleepTimer(
             triggerTime = -1L
         } else {
             pauseWhenSongEnd = false
-            triggerTime = System.currentTimeMillis() + minute.minutes.inWholeMilliseconds
+            val durationMs = minute.minutes.inWholeMilliseconds
+            val elapsedDeadline = android.os.SystemClock.elapsedRealtime() + durationMs
+            triggerTime = System.currentTimeMillis() + durationMs
             sleepTimerJob =
                 scope.launch {
-                    delay(minute.minutes)
-                    player.pause()
+                    while (true) {
+                        val remainingMs = elapsedDeadline - android.os.SystemClock.elapsedRealtime()
+                        if (remainingMs <= 0L) break
+                        delay(minOf(remainingMs, 30_000L))
+                    }
+                    pausePlayback()
                     triggerTime = -1L
                 }
         }
@@ -55,7 +69,7 @@ class SleepTimer(
     fun notifySongTransition() {
         if (pauseWhenSongEnd) {
             pauseWhenSongEnd = false
-            player.pause()
+            pausePlayback()
         }
     }
 
@@ -66,13 +80,21 @@ class SleepTimer(
         triggerTime = -1L
     }
 
+    fun release() {
+        clear()
+        scope.cancel()
+    }
+
     override fun onMediaItemTransition(
         mediaItem: MediaItem?,
         reason: Int,
     ) {
-        if (pauseWhenSongEnd) {
+        if (pauseWhenSongEnd &&
+            (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+        ) {
             pauseWhenSongEnd = false
-            player.pause()
+            pausePlayback()
         }
     }
 
@@ -81,7 +103,7 @@ class SleepTimer(
     ) {
         if (playbackState == Player.STATE_ENDED && pauseWhenSongEnd) {
             pauseWhenSongEnd = false
-            player.pause()
+            pausePlayback()
         }
     }
 }

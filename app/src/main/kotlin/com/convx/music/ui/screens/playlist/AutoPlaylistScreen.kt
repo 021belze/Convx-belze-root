@@ -50,6 +50,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -90,9 +91,17 @@ import androidx.compose.ui.util.fastForEachReversed
 import androidx.compose.ui.util.fastSumBy
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
+import com.convx.music.LocalDatabase
+import com.convx.music.LocalDownloadUtil
 import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.LocalPlayerConnection
 import com.convx.music.R
+import androidx.media3.exoplayer.offline.Download
+import com.convx.music.playback.DownloadTarget
+import com.convx.music.playback.cancelDownloads
+import com.convx.music.playback.downloadSongs
+import com.convx.music.playback.removeDownloadsAndClearDb
+import com.convx.music.playback.summarizeCollectionDownloads
 import com.convx.music.constants.SongSortDescendingKey
 import com.convx.music.constants.SongSortType
 import com.convx.music.constants.SongSortTypeKey
@@ -103,6 +112,7 @@ import com.convx.music.playback.queues.ListQueue
 import com.convx.music.ui.component.buildAlphabetSectionIndex
 import com.convx.music.ui.component.ListScrollRail
 import com.convx.music.ui.component.AnimatedPlayPauseIcon
+import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.ExpandableText
 import com.convx.music.ui.component.GlassCircleButton
@@ -416,6 +426,7 @@ fun AutoPlaylistScreen(
                                     iconRes = iconRes,
                                     context = context,
                                     menuState = menuState,
+                                    isDownloaded = viewModel.playlist == "downloaded",
                                     modifier = Modifier,
                                 )
                             }
@@ -521,6 +532,7 @@ fun AutoPlaylistScreen(
                 ListScrollRail(
                     lazyListState = lazyListState,
                     itemCount = filteredSongs.size,
+                    headerCount = if (isSearching) 2 else 3,
                     sectionIndexMap = when (sortType) {
                         SongSortType.NAME ->
                             remember(filteredSongs) {
@@ -539,7 +551,6 @@ fun AutoPlaylistScreen(
                 )
 
                 // Top bar
-                val chromeScrimProgress = rememberChromeScrimProgress(lazyListState)
                 // Sample the list's own attached capture (a sibling, so no
                 // RenderNode cycle) rather than the ambient unattached
                 // heroBackdrop, whose drawBackdrop early-returns and left this
@@ -559,7 +570,7 @@ fun AutoPlaylistScreen(
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
                 ) {
-                ChromeScrim(progress = chromeScrimProgress)
+                ChromeScrim(lazyListState = lazyListState)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -686,7 +697,13 @@ fun AutoPlaylistScreen(
 
                         if (isLocal) {
                             GlassCircleButton(
-                                onClick = { if (!isScanning) viewModel.scanLocal(context) },
+                                onClick = {
+                                    if (!hasAudioPermission) {
+                                        scanPermissionLauncher.launch(audioPermission)
+                                    } else if (!isScanning) {
+                                        viewModel.scanLocal(context)
+                                    }
+                                },
                             ) {
                                 if (isScanning) {
                                     CircularProgressIndicator(
@@ -727,12 +744,51 @@ private fun AutoPlaylistHeader(
     iconRes: Int,
     context: android.content.Context,
     menuState: MenuState,
+    isDownloaded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
+    val database = LocalDatabase.current
+    val downloadUtil = LocalDownloadUtil.current
+    val downloads by downloadUtil.downloads.collectAsState()
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
     val totalLength = remember(songs) { songs.fastSumBy { it.song.duration } }
+    val downloadSummary = remember(songs, downloads) {
+        summarizeCollectionDownloads(songs, downloads)
+    }
+    val downloadState = downloadSummary.aggregateState
+
+    var showRemoveDownloadDialog by remember { mutableStateOf(false) }
+    if (showRemoveDownloadDialog) {
+        DefaultDialog(
+            onDismiss = { showRemoveDownloadDialog = false },
+            content = {
+                Text(
+                    text = stringResource(
+                        R.string.remove_download_playlist_confirm,
+                        stringResource(titleRes)
+                    ),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+            },
+            buttons = {
+                TextButton(onClick = { showRemoveDownloadDialog = false }) {
+                    Text(text = stringResource(android.R.string.cancel))
+                }
+                TextButton(
+                    onClick = {
+                        showRemoveDownloadDialog = false
+                        val ids = songs.filterNot { it.song.isLocal }.map { it.id }
+                        removeDownloadsAndClearDb(context, ids, database)
+                    },
+                ) {
+                    Text(text = stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
 
     val heroUrl = songs.firstOrNull()?.thumbnailUrl
     val tint = rememberHeroTint(heroUrl)
@@ -879,11 +935,26 @@ private fun AutoPlaylistHeader(
                 onClick = {
                     menuState.show {
                         AutoPlaylistMenu(
-                            downloadState = androidx.media3.exoplayer.offline.Download.STATE_STOPPED,
+                            downloadState = downloadState,
+                            showDownloadItem = downloadSummary.hasDownloadable || isDownloaded,
+                            hasCompletedDownloads = downloadSummary.hasCompleted || (isDownloaded && songs.isNotEmpty()),
+                            onRemoveDownload = { showRemoveDownloadDialog = true },
                             onQueue = {
                                 playerConnection.addToQueue(songs.map { it.toMediaItem() })
                             },
-                            onDownload = { },
+                            onDownload = {
+                                val downloadable = songs.filterNot { it.song.isLocal }
+                                if (downloadable.isEmpty()) return@AutoPlaylistMenu
+                                when (downloadState) {
+                                    Download.STATE_COMPLETED -> showRemoveDownloadDialog = true
+                                    Download.STATE_DOWNLOADING -> cancelDownloads(context, downloadable.map { it.id }, downloads)
+                                    else -> downloadSongs(
+                                        context,
+                                        downloadable.map { DownloadTarget(it.id, it.song.title) },
+                                        downloads,
+                                    )
+                                }
+                            },
                             onDismiss = { menuState.dismiss() },
                         )
                     }

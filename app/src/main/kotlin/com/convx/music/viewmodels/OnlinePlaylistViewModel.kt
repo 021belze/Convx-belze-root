@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 data class CachedPlaylistData(
@@ -84,11 +86,18 @@ class OnlinePlaylistViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     database: MusicDatabase
 ) : ViewModel() {
-    private val playlistId = savedStateHandle.get<String>("playlistId")!!
+    private val playlistId = savedStateHandle.get<String>("playlistId").orEmpty()
 
     val playlist = MutableStateFlow<PlaylistItem?>(null)
     val playlistSongs = MutableStateFlow<List<SongItem>>(emptyList())
     val relatedItems = MutableStateFlow<List<YTItem>>(emptyList())
+    private val rawSongs = MutableStateFlow<List<SongItem>>(emptyList())
+    private val loadMutex = Mutex()
+
+    companion object {
+        private const val MAX_PROACTIVE_PAGES = 10
+        private const val MAX_PROACTIVE_SONGS = 1000
+    }
 
     private val _isLoading = MutableStateFlow(true)
     val isLoading = _isLoading.asStateFlow()
@@ -102,6 +111,7 @@ class OnlinePlaylistViewModel @Inject constructor(
     val dbPlaylist = database.playlistByBrowseId(playlistId)
         .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
+    @Volatile
     var continuation: String? = null
         private set
 
@@ -112,6 +122,7 @@ class OnlinePlaylistViewModel @Inject constructor(
         val cached = PlaylistMemoryCache.get(playlistId)
         if (cached != null) {
             playlist.value = cached.playlist
+            rawSongs.value = cached.songs
             playlistSongs.value = applySongFilters(cached.songs)
             relatedItems.value = cached.related
             continuation = cached.continuation
@@ -121,6 +132,10 @@ class OnlinePlaylistViewModel @Inject constructor(
     }
 
     private fun fetchInitialPlaylistData() {
+        if (playlistId.isBlank()) {
+            _isLoading.value = false
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (playlistSongs.value.isEmpty() && playlist.value == null) {
                 _isLoading.value = true
@@ -130,21 +145,23 @@ class OnlinePlaylistViewModel @Inject constructor(
 
             YouTube.playlist(playlistId)
                 .onSuccess { playlistPage ->
-                    playlist.value = playlistPage.playlist
-                    val filteredSongs = applySongFilters(playlistPage.songs)
-                    playlistSongs.value = filteredSongs
-                    val related = playlistPage.related ?: emptyList()
-                    relatedItems.value = related
-                    continuation = playlistPage.songsContinuation
-                    _isLoading.value = false
+                    loadMutex.withLock {
+                        playlist.value = playlistPage.playlist
+                        rawSongs.value = playlistPage.songs
+                        playlistSongs.value = applySongFilters(playlistPage.songs)
+                        val related = playlistPage.related ?: emptyList()
+                        relatedItems.value = related
+                        continuation = playlistPage.songsContinuation
+                        _isLoading.value = false
 
-                    PlaylistMemoryCache.put(
-                        playlistId = playlistId,
-                        playlist = playlistPage.playlist,
-                        songs = playlistPage.songs,
-                        related = related,
-                        continuation = playlistPage.songsContinuation,
-                    )
+                        PlaylistMemoryCache.put(
+                            playlistId = playlistId,
+                            playlist = playlistPage.playlist,
+                            songs = playlistPage.songs,
+                            related = related,
+                            continuation = playlistPage.songsContinuation,
+                        )
+                    }
 
                     if (continuation != null) {
                         startProactiveBackgroundLoading()
@@ -162,34 +179,39 @@ class OnlinePlaylistViewModel @Inject constructor(
     private fun startProactiveBackgroundLoading() {
         proactiveLoadJob?.cancel() // Cancel previous job if any
         proactiveLoadJob = viewModelScope.launch(Dispatchers.IO) {
-            var currentProactiveToken = continuation
-            while (currentProactiveToken != null && isActive) {
+            var pagesLoaded = 0
+            while (isActive && pagesLoaded < MAX_PROACTIVE_PAGES) {
                 // If a manual loadMore is happening, pause proactive loading
                 if (_isLoadingMore.value) {
-                    break 
+                    break
                 }
+                val token = loadMutex.withLock {
+                    if (rawSongs.value.size >= MAX_PROACTIVE_SONGS) null else continuation
+                } ?: break
 
-                YouTube.playlistContinuation(currentProactiveToken)
+                YouTube.playlistContinuation(token)
                     .onSuccess { playlistContinuationPage ->
-                        val currentSongs = playlistSongs.value.toMutableList()
-                        currentSongs.addAll(playlistContinuationPage.songs)
-                        val filteredSongs = applySongFilters(currentSongs)
-                        playlistSongs.value = filteredSongs
-                        currentProactiveToken = playlistContinuationPage.continuation
-                        this@OnlinePlaylistViewModel.continuation = currentProactiveToken
+                        pagesLoaded++
+                        loadMutex.withLock {
+                            if (continuation != token) return@withLock
+                            val mergedRaw = (rawSongs.value + playlistContinuationPage.songs).distinctBy { it.id }
+                            rawSongs.value = mergedRaw
+                            playlistSongs.value = applySongFilters(mergedRaw)
+                            continuation = playlistContinuationPage.continuation
 
-                        playlist.value?.let { currentPlaylist ->
-                            PlaylistMemoryCache.put(
-                                playlistId = playlistId,
-                                playlist = currentPlaylist,
-                                songs = currentSongs,
-                                related = relatedItems.value,
-                                continuation = currentProactiveToken,
-                            )
+                            playlist.value?.let { currentPlaylist ->
+                                PlaylistMemoryCache.put(
+                                    playlistId = playlistId,
+                                    playlist = currentPlaylist,
+                                    songs = mergedRaw,
+                                    related = relatedItems.value,
+                                    continuation = continuation,
+                                )
+                            }
                         }
                     }.onFailure { throwable ->
                         reportException(throwable)
-                        currentProactiveToken = null // Stop proactive loading on error
+                        return@launch // Stop proactive loading on error
                     }
             }
         }
@@ -197,39 +219,42 @@ class OnlinePlaylistViewModel @Inject constructor(
 
     fun loadMoreSongs() {
         if (_isLoadingMore.value) return // Already loading more (manually)
-        
-        val tokenForManualLoad = continuation ?: return // No more songs to load
 
         proactiveLoadJob?.cancel() // Cancel proactive loading to prioritize manual scroll
         _isLoadingMore.value = true
 
         viewModelScope.launch(Dispatchers.IO) {
-            YouTube.playlistContinuation(tokenForManualLoad)
-                .onSuccess { playlistContinuationPage ->
-                    val currentSongs = playlistSongs.value.toMutableList()
-                    currentSongs.addAll(playlistContinuationPage.songs)
-                    val filteredSongs = applySongFilters(currentSongs)
-                    playlistSongs.value = filteredSongs
-                    continuation = playlistContinuationPage.continuation
+            try {
+                val tokenForManualLoad = loadMutex.withLock { continuation } ?: return@launch
+                YouTube.playlistContinuation(tokenForManualLoad)
+                    .onSuccess { playlistContinuationPage ->
+                        loadMutex.withLock {
+                            if (continuation != tokenForManualLoad) return@withLock
+                            val mergedRaw = (rawSongs.value + playlistContinuationPage.songs).distinctBy { it.id }
+                            rawSongs.value = mergedRaw
+                            playlistSongs.value = applySongFilters(mergedRaw)
+                            continuation = playlistContinuationPage.continuation
 
-                    playlist.value?.let { currentPlaylist ->
-                        PlaylistMemoryCache.put(
-                            playlistId = playlistId,
-                            playlist = currentPlaylist,
-                            songs = currentSongs,
-                            related = relatedItems.value,
-                            continuation = continuation,
-                        )
+                            playlist.value?.let { currentPlaylist ->
+                                PlaylistMemoryCache.put(
+                                    playlistId = playlistId,
+                                    playlist = currentPlaylist,
+                                    songs = mergedRaw,
+                                    related = relatedItems.value,
+                                    continuation = continuation,
+                                )
+                            }
+                        }
+                    }.onFailure { throwable ->
+                        reportException(throwable)
                     }
-                }.onFailure { throwable ->
-                    reportException(throwable)
-                }.also {
-                    _isLoadingMore.value = false
-                    // Resume proactive loading if there's still a continuation
-                    if (continuation != null && isActive) {
-                        startProactiveBackgroundLoading()
-                    }
+            } finally {
+                _isLoadingMore.value = false
+                // Resume proactive loading if there's still a continuation
+                if (continuation != null && isActive) {
+                    startProactiveBackgroundLoading()
                 }
+            }
         }
     }
 

@@ -188,7 +188,11 @@ fun OnlineSearchScreen(
             }
         }
 
-        itemsIndexed(viewState.suggestions, key = { _, it -> "suggestion_$it" }) { index, query ->
+        itemsIndexed(
+            items = viewState.suggestions.distinct(),
+            key = { _, it -> "suggestion_$it" },
+            contentType = { _, _ -> "suggestion" },
+        ) { index, query ->
             SuggestionItem(
                 query = query,
                 online = true,
@@ -226,7 +230,11 @@ fun OnlineSearchScreen(
             }
         }
 
-        itemsIndexed(viewState.items, key = { _, it -> "item_${it.id}" }) { index, item ->
+        itemsIndexed(
+            items = viewState.items.distinctBy { "${it::class.simpleName}_${it.id}" },
+            key = { _, it -> "item_${it::class.simpleName}_${it.id}" },
+            contentType = { _, _ -> "yt_item" },
+        ) { index, item ->
             YouTubeListItem(
                 item = item,
                 isActive = when (item) {

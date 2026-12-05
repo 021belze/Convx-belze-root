@@ -16,3 +16,12 @@ fun CastButton(
 ) {
     // No-op: Cast not available in FOSS build
 }
+
+@Composable
+fun CastRoutesPopoverContent(
+    onOpenAudioDevices: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
+    onDismiss: () -> Unit = {},
+) {
+    // No-op: Cast not available in FOSS build
+}

@@ -35,6 +35,9 @@ object ExternalTagEditor {
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         }
+        if (intent.resolveActivity(context.packageManager) == null) {
+            return false
+        }
         return try {
             // A chooser rather than the bare intent: ACTION_EDIT on audio is claimed by
             // players as well as editors, and without it the system's sticky default can

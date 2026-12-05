@@ -39,7 +39,12 @@ open class KizzyRPC(
     private val discordApiClient = HttpClient()
 
     fun closeRPC() {
-        discordWebSocket.close()
+        discordWebSocket.disconnect()
+    }
+
+    fun shutdownRPC() {
+        discordWebSocket.shutdown()
+        runCatching { discordApiClient.close() }
     }
 
     fun isRpcRunning(): Boolean {
@@ -48,7 +53,7 @@ open class KizzyRPC(
 
     open suspend fun close() {
         if (!isRpcRunning()) {
-            discordWebSocket.connect()
+            return
         }
         val presence = Presence(
             activities = emptyList()
@@ -143,26 +148,29 @@ open class KizzyRPC(
             superPropertiesBase64: String? = null
         ): Result<UserInfo> = runCatching {
             val client = HttpClient()
-            val response = client.get("https://discord.com/api/v9/users/@me") {
-                header("Authorization", token)
-                header("User-Agent", userAgent)
-                if (superPropertiesBase64 != null) {
-                    header("X-Super-Properties", superPropertiesBase64)
+            try {
+                val response = client.get("https://discord.com/api/v9/users/@me") {
+                    header("Authorization", token)
+                    header("User-Agent", userAgent)
+                    if (superPropertiesBase64 != null) {
+                        header("X-Super-Properties", superPropertiesBase64)
+                    }
+                }.bodyAsText()
+                val json = JSONObject(response)
+                val id = json.getString("id")
+                val username = json.getString("username")
+                val name = json.optString("global_name", username)
+                val avatarHash = json.optString("avatar")
+                val avatar = if (avatarHash.isNotEmpty() && avatarHash != "null") {
+                    "https://cdn.discordapp.com/avatars/$id/$avatarHash.png"
+                } else {
+                    null
                 }
-            }.bodyAsText()
-            val json = JSONObject(response)
-            val id = json.getString("id")
-            val username = json.getString("username")
-            val name = json.optString("global_name", username)
-            val avatarHash = json.optString("avatar")
-            val avatar = if (avatarHash.isNotEmpty() && avatarHash != "null") {
-                "https://cdn.discordapp.com/avatars/$id/$avatarHash.png"
-            } else {
-                null
-            }
-            client.close()
 
-            UserInfo(id, username, name, avatar)
+                UserInfo(id, username, name, avatar)
+            } finally {
+                runCatching { client.close() }
+            }
         }
     }
 }

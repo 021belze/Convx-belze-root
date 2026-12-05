@@ -7,6 +7,8 @@ package com.convx.music.ui.screens
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import com.convx.music.utils.NetworkConnectivityObserver
 
@@ -15,6 +17,7 @@ fun NetworkReload(
     onReload: () -> Unit
 ) {
     val context = LocalContext.current
+    val latestOnReload by rememberUpdatedState(onReload)
     LaunchedEffect(context) {
         val observer = NetworkConnectivityObserver(context.applicationContext)
         var wasOffline = false
@@ -22,7 +25,7 @@ fun NetworkReload(
             observer.networkStatus.collect { isConnected ->
                 if (isConnected) {
                     if (wasOffline) {
-                        onReload()
+                        latestOnReload()
                     }
                     wasOffline = false
                 } else {

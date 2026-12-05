@@ -5,6 +5,7 @@
 
 package com.convx.music.api
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -39,7 +40,8 @@ object OpenRouterStreamingService {
         apiKey: String,
         baseUrl: String,
         model: String,
-        mode: String
+        mode: String,
+        provider: String = "OpenRouter",
     ): Flow<StreamChunk> = flow {
         if (text.isBlank()) {
             emit(StreamChunk.Error("Input text is empty"))
@@ -48,8 +50,11 @@ object OpenRouterStreamingService {
 
         val lines = text.lines()
         val lineCount = lines.size
+        val resolvedUrl = baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" }
+        val isClaude = provider.equals("Claude", ignoreCase = true) ||
+            resolvedUrl.contains("api.anthropic.com", ignoreCase = true)
         
-        Timber.d("Starting streaming translation for $lineCount lines")
+        Timber.d("Starting streaming translation for $lineCount lines (claude=$isClaude)")
 
         try {
             val systemPrompt = """You are a precise lyrics translation assistant. Your output must ALWAYS be a valid JSON array of strings.
@@ -63,6 +68,23 @@ CRITICAL RULES:
 6. If uncertain, provide best approximation but maintain line count"""
 
             val userPrompt = when (mode) {
+                "Romanized" -> """Romanize/transliterate the following $lineCount lines into simple Latin script using ONLY basic English letters (a-z, A-Z).
+
+CRITICAL REQUIREMENTS:
+- Use ONLY simple ASCII characters (a-z, A-Z, 0-9, basic punctuation)
+- NO special characters like ā, ī, ū, ñ, ç, etc.
+- NO diacritics or accent marks
+- If text is already in Latin script, return it UNCHANGED
+- For non-Latin scripts (Hindi, Chinese, Japanese, Korean, Cyrillic, etc.), provide simple romanization
+- DO NOT translate meaning, only convert script to simple English letters
+- Keep all punctuation and formatting
+- Preserve line-by-line structure exactly
+
+Input ($lineCount lines):
+$text
+
+Output MUST be a JSON array with EXACTLY $lineCount strings using ONLY simple ASCII characters."""
+
                 "Transcribed" -> """Transcribe/transliterate the following $lineCount lines phonetically into $targetLanguage script.
 
 CRITICAL REQUIREMENTS:
@@ -91,37 +113,66 @@ $text
 Output MUST be a JSON array with EXACTLY $lineCount strings."""
             }
 
-            val messages = JSONArray().apply {
-                put(JSONObject().apply {
-                    put("role", "system")
-                    put("content", systemPrompt)
-                })
-                put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", userPrompt)
-                })
-            }
+            val cappedMaxTokens = (lineCount * 100).coerceIn(512, 8192)
 
-            val jsonBody = JSONObject().apply {
-                if (model.isNotBlank()) {
-                    put("model", model)
+            val jsonBody = if (isClaude) {
+                JSONObject().apply {
+                    put("model", model.ifBlank { "claude-3-5-haiku-latest" })
+                    put("system", systemPrompt)
+                    put(
+                        "messages",
+                        JSONArray().apply {
+                            put(
+                                JSONObject().apply {
+                                    put("role", "user")
+                                    put("content", userPrompt)
+                                }
+                            )
+                        }
+                    )
+                    put("stream", true)
+                    put("temperature", 0.3)
+                    put("max_tokens", cappedMaxTokens)
                 }
-                put("messages", messages)
-                put("stream", true)
-                put("temperature", 0.3)
-                put("max_tokens", lineCount * 100)
+            } else {
+                val messages = JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("role", "system")
+                        put("content", systemPrompt)
+                    })
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", userPrompt)
+                    })
+                }
+                JSONObject().apply {
+                    if (model.isNotBlank()) {
+                        put("model", model)
+                    }
+                    put("messages", messages)
+                    put("stream", true)
+                    put("temperature", 0.3)
+                    put("max_tokens", cappedMaxTokens)
+                }
             }
 
             val request = Request.Builder()
-                .url(baseUrl.ifBlank { "https://openrouter.ai/api/v1/chat/completions" })
+                .url(resolvedUrl)
                 .apply {
-                    if (apiKey.isNotBlank()) {
-                        addHeader("Authorization", "Bearer ${apiKey.trim()}")
+                    if (isClaude) {
+                        if (apiKey.isNotBlank()) {
+                            addHeader("x-api-key", apiKey.trim())
+                        }
+                        addHeader("anthropic-version", "2023-06-01")
+                    } else {
+                        if (apiKey.isNotBlank()) {
+                            addHeader("Authorization", "Bearer ${apiKey.trim()}")
+                        }
+                        addHeader("HTTP-Referer", "https://github.com/cosmictaserdev-creator/Convx")
+                        addHeader("X-Title", "Convx")
                     }
                 }
                 .addHeader("Content-Type", "application/json")
-                .addHeader("HTTP-Referer", "https://github.com/CryptoLiveApp/vivimusic")
-                .addHeader("X-Title", "vivimusic")
                 .post(jsonBody.toString().toRequestBody(JSON))
                 .build()
 
@@ -140,62 +191,100 @@ Output MUST be a JSON array with EXACTLY $lineCount strings."""
                     return@flow
                 }
 
-                val reader = BufferedReader(InputStreamReader(response.body?.byteStream()))
-                var line: String?
-                val contentBuilder = StringBuilder()
-                var chunkCount = 0
+                val stream = response.body?.byteStream()
+                if (stream == null) {
+                    emit(StreamChunk.Error("Empty response stream"))
+                    return@flow
+                }
 
-                while (reader.readLine().also { line = it } != null) {
-                    line?.let { currentLine ->
-                        if (currentLine.startsWith("data: ")) {
-                            val data = currentLine.substring(6)
-                            if (data == "[DONE]") {
-                                Timber.d("Streaming complete, received $chunkCount chunks")
-                                // Processing complete, parse the full content
-                                val fullContent = contentBuilder.toString()
-                                Timber.d("Full content length: ${fullContent.length}")
-                                val result = parseTranslationContent(fullContent, lineCount)
-                                result.onSuccess { translatedLines ->
-                                    Timber.d("Successfully parsed ${translatedLines.size} lines")
-                                    emit(StreamChunk.Complete(translatedLines))
-                                }.onFailure { error ->
-                                    Timber.e(error, "Failed to parse translation")
-                                    emit(StreamChunk.Error(error.message ?: "Parsing failed"))
+                BufferedReader(InputStreamReader(stream)).use { reader ->
+                    var line: String?
+                    val contentBuilder = StringBuilder()
+                    var chunkCount = 0
+
+                    while (reader.readLine().also { line = it } != null) {
+                        line?.let { currentLine ->
+                            if (currentLine.startsWith("data:")) {
+                                val data = currentLine.removePrefix("data:").trim()
+                                if (data.isEmpty()) return@let
+                                if (data == "[DONE]") {
+                                    Timber.d("Streaming complete, received $chunkCount chunks")
+                                    val fullContent = contentBuilder.toString()
+                                    val result = parseTranslationContent(fullContent, lineCount)
+                                    result.onSuccess { translatedLines ->
+                                        emit(StreamChunk.Complete(translatedLines))
+                                    }.onFailure { error ->
+                                        Timber.e(error, "Failed to parse translation")
+                                        emit(StreamChunk.Error(error.message ?: "Parsing failed"))
+                                    }
+                                    return@flow
                                 }
-                                return@flow
-                            }
 
-                            try {
-                                val jsonObject = json.parseToJsonElement(data).jsonObject
-                                val choices = jsonObject["choices"]?.jsonArray
-                                val delta = choices?.get(0)?.jsonObject?.get("delta")?.jsonObject
-                                val content = delta?.get("content")?.jsonPrimitive?.content
+                                try {
+                                    val jsonObject = json.parseToJsonElement(data).jsonObject
+                                    if (isClaude) {
+                                        val eventType = jsonObject["type"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull
+                                        if (eventType == "message_stop") {
+                                            val fullContent = contentBuilder.toString()
+                                            val result = parseTranslationContent(fullContent, lineCount)
+                                            result.onSuccess { translatedLines ->
+                                                emit(StreamChunk.Complete(translatedLines))
+                                            }.onFailure { error ->
+                                                emit(StreamChunk.Error(error.message ?: "Parsing failed"))
+                                            }
+                                            return@flow
+                                        }
+                                        val deltaText = jsonObject["delta"]
+                                            ?.takeIf { it !is JsonNull }
+                                            ?.jsonObject
+                                            ?.get("text")
+                                            ?.takeIf { it !is JsonNull }
+                                            ?.jsonPrimitive
+                                            ?.contentOrNull
+                                        if (!deltaText.isNullOrEmpty()) {
+                                            contentBuilder.append(deltaText)
+                                            chunkCount++
+                                            emit(StreamChunk.Content(deltaText))
+                                        }
+                                    } else {
+                                        val choices = jsonObject["choices"]?.takeIf { it !is JsonNull }?.jsonArray
+                                        val firstChoice = choices?.firstOrNull()?.takeIf { it !is JsonNull }?.jsonObject
+                                        val delta = firstChoice?.get("delta")?.takeIf { it !is JsonNull }?.jsonObject
+                                        val content = delta?.get("content")
+                                            ?.takeIf { it !is JsonNull }
+                                            ?.jsonPrimitive
+                                            ?.contentOrNull
 
-                                content?.let { chunk ->
-                                    contentBuilder.append(chunk)
-                                    chunkCount++
-                                    emit(StreamChunk.Content(chunk))
+                                        if (!content.isNullOrEmpty()) {
+                                            contentBuilder.append(content)
+                                            chunkCount++
+                                            emit(StreamChunk.Content(content))
+                                        }
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Timber.v("Ignored malformed chunk: ${e.message}")
                                 }
-                            } catch (e: Exception) {
-                                // Ignore malformed JSON chunks
-                                Timber.v("Ignored malformed chunk: ${e.message}")
                             }
                         }
                     }
-                }
-                
-                // If we got here without seeing [DONE], try to parse what we have
-                if (contentBuilder.isNotEmpty()) {
-                    Timber.w("Stream ended without [DONE] marker, attempting to parse content")
-                    val fullContent = contentBuilder.toString()
-                    val result = parseTranslationContent(fullContent, lineCount)
-                    result.onSuccess { translatedLines ->
-                        emit(StreamChunk.Complete(translatedLines))
-                    }.onFailure { error ->
-                        emit(StreamChunk.Error(error.message ?: "Parsing failed"))
+
+                    // If we got here without seeing [DONE]/message_stop, try to parse what we have
+                    if (contentBuilder.isNotEmpty()) {
+                        Timber.w("Stream ended without terminal marker, attempting to parse content")
+                        val fullContent = contentBuilder.toString()
+                        val result = parseTranslationContent(fullContent, lineCount)
+                        result.onSuccess { translatedLines ->
+                            emit(StreamChunk.Complete(translatedLines))
+                        }.onFailure { error ->
+                            emit(StreamChunk.Error(error.message ?: "Parsing failed"))
+                        }
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.e(e, "Streaming error")
             emit(StreamChunk.Error(e.message ?: "Unknown error"))

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
@@ -72,6 +73,7 @@ import com.convx.music.ui.component.Material3SettingsItem
 import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.utils.rememberPreference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -117,47 +119,70 @@ private suspend fun copyBackgroundMedia(
     isGif: Boolean = false,
     maxWidth: Int,
     maxHeight: Int,
-): String? = runCatching {
+    maxBytes: Long,
+): String? {
     val ext = if (isVideo) "mp4" else if (isGif) "gif" else "jpg"
     val dest = File(context.filesDir, "home_background_${System.currentTimeMillis()}.$ext")
+    return try {
+        val copyBounded: suspend () -> Boolean = {
+            val input = context.contentResolver.openInputStream(source)
+            if (input == null) {
+                false
+            } else {
+                input.use { stream ->
+                    dest.outputStream().use { out ->
+                        val buffer = ByteArray(16 * 1024)
+                        var total = 0L
+                        while (true) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxBytes) {
+                                throw IllegalStateException("HOME_BG_TOO_LARGE")
+                            }
+                            out.write(buffer, 0, read)
+                        }
+                    }
+                }
+                true
+            }
+        }
 
-    if (isVideo || isGif) {
-        // Raw copy, no bake: decoding a GIF down to one frame and re-encoding it as a JPEG
-        // (the still-image path below) throws the animation away permanently. Coil already
-        // has a GIF decoder registered (App.kt), so the file plays as-is once HomeImageBackground
-        // points AsyncImage at it — animation is only lost again if blur bakes it to a static
-        // file, which is an intentional perf tradeoff there, not this copy step's problem.
-        context.contentResolver.openInputStream(source)?.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
-        } ?: return null
-        return@runCatching dest.absolutePath
+        if (isVideo || isGif) {
+            if (!copyBounded()) {
+                dest.delete()
+                return null
+            }
+            return dest.absolutePath
+        }
+
+        val request = ImageRequest.Builder(context)
+            .data(source)
+            .size(maxWidth, maxHeight)
+            .allowHardware(false) // compress() needs readable pixels
+            .build()
+        val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap()
+
+        if (bitmap == null) {
+            if (!copyBounded()) {
+                dest.delete()
+                return null
+            }
+            return dest.absolutePath
+        }
+
+        dest.outputStream().use { output ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)
+        }
+        dest.absolutePath
+    } catch (t: Throwable) {
+        dest.delete()
+        if (t is kotlinx.coroutines.CancellationException) throw t
+        if (t.message == "HOME_BG_TOO_LARGE") throw t
+        null
     }
-
-    val request = ImageRequest.Builder(context)
-        .data(source)
-        .size(maxWidth, maxHeight)
-        .allowHardware(false) // compress() needs readable pixels
-        .build()
-    val bitmap = (context.imageLoader.execute(request) as? SuccessResult)?.image?.toBitmap()
-
-    if (bitmap == null) {
-        // Decode failed (exotic format, corrupt file). The raw copy still renders
-        // through Coil's own decoders, so fall back rather than losing the pick.
-        context.contentResolver.openInputStream(source)?.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
-        } ?: return null
-        return@runCatching dest.absolutePath
-    }
-
-    dest.outputStream().use { output ->
-        // Was 90 — fine at the old flat 1080x1920 cap, but now that the stored
-        // size can go up to full screen resolution, the same ratio leaves more
-        // visible blocking in smooth/gradient regions at the larger pixel
-        // count. Bump quality to match.
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 95, output)
-    }
-    dest.absolutePath
-}.getOrNull()
+}
 
 /**
  * Background-image controls (preview + enable/pick/blur/dim/animate/remove) —
@@ -187,9 +212,23 @@ fun HomeBackgroundControls() {
 
     fun applyPickedMedia(uri: Uri, video: Boolean, gif: Boolean = false) {
         val previous = path
+        val cap = if (video) MaxHomeBackgroundVideoBytes else MaxHomeBackgroundImageBytes
         scope.launch {
-            val newPath = withContext(Dispatchers.IO) {
-                copyBackgroundMedia(context, uri, video, gif, targetWidth, targetHeight)
+            val newPath = try {
+                withContext(Dispatchers.IO) {
+                    copyBackgroundMedia(context, uri, video, gif, targetWidth, targetHeight, cap)
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                if (t.message == "HOME_BG_TOO_LARGE") {
+                    val capMb = cap / (1024 * 1024)
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(R.string.home_background_too_large, "${capMb}MB"),
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                }
+                null
             }
             if (newPath != null) {
                 onPathChange(newPath)
@@ -259,7 +298,7 @@ fun HomeBackgroundControls() {
                 .clip(RoundedCornerShape(20.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         ) {
-            if (path.isNotEmpty() && isVideo) {
+            if (enabled && path.isNotEmpty() && isVideo) {
                 HomeVideoBackground(path = path, blur = blur, dim = dim)
             } else if (path.isNotEmpty()) {
                 // Mirrors HomeImageBackground's own steady state: a real live
@@ -294,7 +333,7 @@ fun HomeBackgroundControls() {
 
         Material3SettingsGroup(
             title = stringResource(R.string.home_background),
-            items = listOf(
+            items = listOfNotNull(
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.tune),
                     title = { Text(stringResource(R.string.home_background_enable)) },
@@ -333,11 +372,13 @@ fun HomeBackgroundControls() {
                         )
                     }
                 ),
-                Material3SettingsItem(
-                    icon = painterResource(R.drawable.sliders),
-                    title = { Text(stringResource(R.string.home_background_blur)) },
-                    onClick = { showBlurDialog = true }
-                ),
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.sliders),
+                        title = { Text(stringResource(R.string.home_background_blur)) },
+                        onClick = { showBlurDialog = true }
+                    )
+                } else null,
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.tune),
                     title = { Text(stringResource(R.string.home_background_dim)) },
@@ -349,27 +390,29 @@ fun HomeBackgroundControls() {
                     description = { Text(stringResource(R.string.home_background_quality_desc)) },
                     onClick = { showQualityDialog = true }
                 ),
-                Material3SettingsItem(
-                    icon = painterResource(R.drawable.tune),
-                    title = { Text(stringResource(R.string.home_background_animate)) },
-                    description = { Text(stringResource(R.string.home_background_animate_desc)) },
-                    trailingContent = {
-                        Switch(
-                            checked = animate,
-                            onCheckedChange = onAnimateChange,
-                            thumbContent = {
-                                Icon(
-                                    painter = painterResource(
-                                        id = if (animate) R.drawable.check else R.drawable.close
-                                    ),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = { onAnimateChange(!animate) }
-                ),
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && !isVideo) {
+                    Material3SettingsItem(
+                        icon = painterResource(R.drawable.tune),
+                        title = { Text(stringResource(R.string.home_background_animate)) },
+                        description = { Text(stringResource(R.string.home_background_animate_desc)) },
+                        trailingContent = {
+                            Switch(
+                                checked = animate,
+                                onCheckedChange = onAnimateChange,
+                                thumbContent = {
+                                    Icon(
+                                        painter = painterResource(
+                                            id = if (animate) R.drawable.check else R.drawable.close
+                                        ),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SwitchDefaults.IconSize)
+                                    )
+                                }
+                            )
+                        },
+                        onClick = { onAnimateChange(!animate) }
+                    )
+                } else null,
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.delete),
                     title = { Text(stringResource(R.string.home_background_remove)) },
@@ -429,12 +472,12 @@ fun HomeBackgroundControls() {
     }
 
     if (showBlurDialog) {
-        var tempValue by remember { mutableFloatStateOf(blur) }
+        var tempValue by rememberSaveable { mutableFloatStateOf(blur) }
         DefaultDialog(
             onDismiss = { tempValue = blur; showBlurDialog = false },
             buttons = {
                 TextButton(onClick = { tempValue = 20f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.width(8.dp))
                 TextButton(onClick = { tempValue = blur; showBlurDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onBlurChange(tempValue); showBlurDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -448,12 +491,12 @@ fun HomeBackgroundControls() {
     }
 
     if (showDimDialog) {
-        var tempValue by remember { mutableFloatStateOf(dim) }
+        var tempValue by rememberSaveable { mutableFloatStateOf(dim) }
         DefaultDialog(
             onDismiss = { tempValue = dim; showDimDialog = false },
             buttons = {
                 TextButton(onClick = { tempValue = 0.4f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.width(8.dp))
                 TextButton(onClick = { tempValue = dim; showDimDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onDimChange(tempValue); showDimDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -467,12 +510,12 @@ fun HomeBackgroundControls() {
     }
 
     if (showQualityDialog) {
-        var tempValue by remember { mutableFloatStateOf(quality) }
+        var tempValue by rememberSaveable { mutableFloatStateOf(quality) }
         DefaultDialog(
             onDismiss = { tempValue = quality; showQualityDialog = false },
             buttons = {
                 TextButton(onClick = { tempValue = 1f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.weight(1f))
+                Spacer(modifier = Modifier.width(8.dp))
                 TextButton(onClick = { tempValue = quality; showQualityDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onQualityChange(tempValue); showQualityDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }

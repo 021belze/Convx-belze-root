@@ -14,12 +14,12 @@ import java.util.Locale
 
 @Suppress("RegExpRedundantEscape")
 object LyricsUtils {
-    val LINE_REGEX = "((\\[\\d\\d:\\d\\d\\.\\d{2,3}\\] ?)+)(.+)".toRegex()
-    val TIME_REGEX = "\\[(\\d\\d):(\\d\\d)\\.(\\d{2,3})\\]".toRegex()
+    val LINE_REGEX = "((\\[\\d{1,3}:\\d{2}(?:\\.\\d{1,3})?\\] ?)+)(.*)".toRegex()
+    val TIME_REGEX = "\\[(\\d{1,3}):(\\d{2})(?:\\.(\\d{1,3}))?\\]".toRegex()
     
     // Regex for rich sync format: [MM:SS.mm]<MM:SS.mm> word <MM:SS.mm> word ...
-    private val RICH_SYNC_LINE_REGEX = "\\[(\\d{1,2}):(\\d{2})\\.(\\d{2,3})\\](.+)".toRegex()
-    private val RICH_SYNC_WORD_REGEX = "<(\\d{1,2}):(\\d{2})\\.(\\d{2,3})>\\s*([^<]+)".toRegex()
+    private val RICH_SYNC_LINE_REGEX = "\\[(\\d{1,3}):(\\d{2})(?:\\.(\\d{1,3}))?\\](.*)".toRegex()
+    private val RICH_SYNC_WORD_REGEX = "<(\\d{1,3}):(\\d{2})(?:\\.(\\d{1,3}))?>\\s*([^<]+)".toRegex()
     
     // Regex for agent and background markers
     private val AGENT_REGEX = "\\{agent:([^}]+)\\}".toRegex()
@@ -415,28 +415,60 @@ object LyricsUtils {
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
 
+    private fun parseFractionMillis(fractionStr: String): Long {
+        if (fractionStr.isEmpty()) return 0L
+        val value = fractionStr.toLongOrNull() ?: return 0L
+        return when (fractionStr.length) {
+            1 -> value * 100L
+            2 -> value * 10L
+            else -> value
+        }
+    }
+
+    private fun parseFractionSeconds(fractionStr: String): Double {
+        if (fractionStr.isEmpty()) return 0.0
+        val value = fractionStr.toDoubleOrNull() ?: return 0.0
+        return when (fractionStr.length) {
+            1 -> value / 10.0
+            2 -> value / 100.0
+            else -> value / 1000.0
+        }
+    }
+
     fun parseLyrics(lyrics: String): List<LyricsEntry> {
-        // Unescape JSON string if needed
-        val unescapedLyrics = lyrics
-            .trim()
-            .removePrefix("\"")
-            .removeSuffix("\"")
-            .replace("\\\\", "\\")
-            .replace("\\n", "\n")
-            .replace("\\r", "\r")
-            .replace("\\t", "\t")
+        // Unescape JSON string literal only when wrapped in matching outer quotes
+        // or when passed as a single-line escaped payload without actual newlines.
+        val trimmed = lyrics.trim()
+        val unescapedLyrics = when {
+            trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"") -> {
+                trimmed.substring(1, trimmed.length - 1)
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace("\\\"", "\"")
+                    .replace("\\\\", "\\")
+            }
+            !trimmed.contains('\n') && trimmed.contains("\\n") -> {
+                trimmed
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace("\\\\", "\\")
+            }
+            else -> trimmed
+        }
 
         // Decode HTML entities (e.g. &#x27; -> ', &amp; -> &)
         val decodedLyrics = decodeHtmlEntities(unescapedLyrics)
         
-        // Parse global LRC [offset:+/-ms] tag if present (+ delays lyrics, - advances lyrics)
+        // Standard LRC [offset:+/-ms]: positive advances lyrics earlier (-ms on timestamp), negative delays lyrics (+ms on timestamp)
         val lrcOffsetMs = decodedLyrics.lines()
             .firstNotNullOfOrNull { line ->
                 OFFSET_REGEX.find(line.trim())?.groupValues?.get(1)?.toLongOrNull()
             } ?: 0L
 
         val lines = decodedLyrics.lines()
-            .filter { it.isNotBlank() && !it.trim().startsWith("[offset:") }
+            .filter { it.isNotBlank() && !it.trim().startsWith("[offset:", ignoreCase = true) }
         
         // Check if this is rich sync format (contains <MM:SS.mm> patterns)
         val isRichSync = lines.any { line ->
@@ -453,7 +485,7 @@ object LyricsUtils {
     
     /**
      * Parse rich sync lyrics format: [MM:SS.mm]<MM:SS.mm> word <MM:SS.mm> word ...
-     * This format provides word-by-word timing for karaoke-style highlighting
+     * Also supports Enhanced LRC where the first word precedes the first <MM:SS.mm> tag.
      */
     private fun parseRichSyncLyrics(lines: List<String>, lrcOffsetMs: Long = 0L): List<LyricsEntry> {
         val result = mutableListOf<LyricsEntry>()
@@ -463,11 +495,10 @@ object LyricsUtils {
             if (matchResult != null) {
                 val minutes = matchResult.groupValues[1].toLongOrNull() ?: 0L
                 val seconds = matchResult.groupValues[2].toLongOrNull() ?: 0L
-                val centiseconds = matchResult.groupValues[3].toLongOrNull() ?: 0L
+                val millisPart = parseFractionMillis(matchResult.groupValues[3])
                 
                 // Convert to milliseconds and apply global [offset]
-                val millisPart = if (matchResult.groupValues[3].length == 3) centiseconds else centiseconds * 10
-                val lineTimeMs = (minutes * DateUtils.MINUTE_IN_MILLIS + seconds * DateUtils.SECOND_IN_MILLIS + millisPart + lrcOffsetMs).coerceAtLeast(0L)
+                val lineTimeMs = (minutes * DateUtils.MINUTE_IN_MILLIS + seconds * DateUtils.SECOND_IN_MILLIS + millisPart - lrcOffsetMs).coerceAtLeast(0L)
                 
                 var content = matchResult.groupValues[4].trimStart()
                 
@@ -485,10 +516,10 @@ object LyricsUtils {
                 }
                 
                 // Parse word-level timestamps from content
-                val wordTimings = parseRichSyncWords(content, index, lines, lrcOffsetMs)
+                val wordTimings = parseRichSyncWords(content, lineTimeMs, index, lines, lrcOffsetMs)
                 
                 // Extract plain text (remove all <MM:SS.mm> tags)
-                val plainText = content.replace(Regex("<\\d{1,2}:\\d{2}\\.\\d{2,3}>\\s*"), "").trim()
+                val plainText = content.replace(Regex("<\\d{1,3}:\\d{2}(?:\\.\\d{1,3})?>\\s*"), "").trim()
                 
                 if (plainText.isNotBlank()) {
                     result.add(LyricsEntry(lineTimeMs, plainText, wordTimings, agent = agent, isBackground = isBackground))
@@ -501,40 +532,60 @@ object LyricsUtils {
     
     /**
      * Parse word timestamps from rich sync content
-     * Format: <MM:SS.mm> word <MM:SS.mm> word ...
+     * Format: [MM:SS.mm] (optional leading word) <MM:SS.mm> word <MM:SS.mm> word ...
      */
-    private fun parseRichSyncWords(content: String, currentIndex: Int, allLines: List<String>, lrcOffsetMs: Long = 0L): List<WordTimestamp>? {
+    private fun parseRichSyncWords(
+        content: String,
+        lineTimeMs: Long,
+        currentIndex: Int,
+        allLines: List<String>,
+        lrcOffsetMs: Long = 0L,
+    ): List<WordTimestamp>? {
         val wordMatches = RICH_SYNC_WORD_REGEX.findAll(content).toList()
         
         if (wordMatches.isEmpty()) return null
         
         val wordTimings = mutableListOf<WordTimestamp>()
         val offsetSeconds = lrcOffsetMs / 1000.0
+
+        // Enhanced LRC: capture leading word(s) placed between [MM:SS.mm] and the first <MM:SS.mm> tag
+        val firstTagStart = wordMatches.first().range.first
+        if (firstTagStart > 0) {
+            val leadingText = content.substring(0, firstTagStart).trim()
+            if (leadingText.isNotEmpty()) {
+                val firstMatch = wordMatches.first()
+                val firstMin = firstMatch.groupValues[1].toLongOrNull() ?: 0L
+                val firstSec = firstMatch.groupValues[2].toLongOrNull() ?: 0L
+                val firstFrac = parseFractionSeconds(firstMatch.groupValues[3])
+                val firstWordStartSec = (firstMin * 60.0 + firstSec + firstFrac - offsetSeconds).coerceAtLeast(0.0)
+                val lineStartSec = lineTimeMs / 1000.0
+                val endSec = firstWordStartSec.coerceAtLeast(lineStartSec)
+                wordTimings.add(WordTimestamp(leadingText, lineStartSec, endSec))
+            }
+        }
         
         wordMatches.forEachIndexed { index, match ->
             val minutes = match.groupValues[1].toLongOrNull() ?: 0L
             val seconds = match.groupValues[2].toLongOrNull() ?: 0L
-            val fraction = match.groupValues[3].toLongOrNull() ?: 0L
-            
-            // Convert to seconds (Double) with offset
-            val fractionPart = if (match.groupValues[3].length == 3) fraction / 1000.0 else fraction / 100.0
-            val startTimeSeconds = (minutes * 60.0 + seconds + fractionPart + offsetSeconds).coerceAtLeast(0.0)
+            val fractionPart = parseFractionSeconds(match.groupValues[3])
+            val startTimeSeconds = (minutes * 60.0 + seconds + fractionPart - offsetSeconds).coerceAtLeast(0.0)
             
             val wordText = match.groupValues[4].trim()
             
-            // Calculate end time: use next word's start time, or estimate from next line
-            val endTimeSeconds = if (index < wordMatches.size - 1) {
+            // Calculate end time: use next word's start time, or estimate from next line,
+            // clamping to >= startTimeSeconds so out-of-order tags never invert highlight progress.
+            val rawEndTimeSeconds = if (index < wordMatches.size - 1) {
                 val nextMatch = wordMatches[index + 1]
                 val nextMinutes = nextMatch.groupValues[1].toLongOrNull() ?: 0L
                 val nextSeconds = nextMatch.groupValues[2].toLongOrNull() ?: 0L
-                val nextFraction = nextMatch.groupValues[3].toLongOrNull() ?: 0L
-                val nextFractionPart = if (nextMatch.groupValues[3].length == 3) nextFraction / 1000.0 else nextFraction / 100.0
-                (nextMinutes * 60.0 + nextSeconds + nextFractionPart + offsetSeconds).coerceAtLeast(0.0)
+                val nextFractionPart = parseFractionSeconds(nextMatch.groupValues[3])
+                (nextMinutes * 60.0 + nextSeconds + nextFractionPart - offsetSeconds).coerceAtLeast(0.0)
             } else {
                 // For last word, try to get next line's start time or add a default duration
                 val nextLineTime = getNextLineStartTime(currentIndex, allLines)
-                (nextLineTime?.plus(offsetSeconds) ?: (startTimeSeconds + 0.5)).coerceAtLeast(0.0)
+                (nextLineTime?.minus(offsetSeconds) ?: (startTimeSeconds + 0.5)).coerceAtLeast(0.0)
             }
+            val endTimeSeconds = rawEndTimeSeconds.coerceAtLeast(startTimeSeconds)
             
             if (wordText.isNotBlank()) {
                 wordTimings.add(WordTimestamp(wordText, startTimeSeconds, endTimeSeconds))
@@ -555,9 +606,7 @@ object LyricsUtils {
         
         val minutes = matchResult.groupValues[1].toLongOrNull() ?: return null
         val seconds = matchResult.groupValues[2].toLongOrNull() ?: return null
-        val fraction = matchResult.groupValues[3].toLongOrNull() ?: 0L
-        
-        val fractionPart = if (matchResult.groupValues[3].length == 3) fraction / 1000.0 else fraction / 100.0
+        val fractionPart = parseFractionSeconds(matchResult.groupValues[3])
         return minutes * 60.0 + seconds + fractionPart
     }
     
@@ -603,8 +652,8 @@ object LyricsUtils {
                 if (parts.size == 3) {
                     WordTimestamp(
                         text = parts[0],
-                        startTime = (parts[1].toDouble() + offsetSeconds).coerceAtLeast(0.0),
-                        endTime = (parts[2].toDouble() + offsetSeconds).coerceAtLeast(0.0)
+                        startTime = (parts[1].toDouble() - offsetSeconds).coerceAtLeast(0.0),
+                        endTime = (parts[2].toDouble() - offsetSeconds).coerceAtLeast(0.0)
                     )
                 } else null
             }
@@ -639,13 +688,9 @@ object LyricsUtils {
             .map { timeMatchResult ->
                 val min = timeMatchResult.groupValues[1].toLong()
                 val sec = timeMatchResult.groupValues[2].toLong()
-                val milString = timeMatchResult.groupValues[3]
-                var mil = milString.toLong()
-                if (milString.length == 2) {
-                    mil *= 10
-                }
-                val time = (min * DateUtils.MINUTE_IN_MILLIS + sec * DateUtils.SECOND_IN_MILLIS + mil + lrcOffsetMs).coerceAtLeast(0L)
-                LyricsEntry(time, text, words, agent = agent, isBackground = isBackground)
+                val mil = parseFractionMillis(timeMatchResult.groupValues[3])
+                val time = (min * DateUtils.MINUTE_IN_MILLIS + sec * DateUtils.SECOND_IN_MILLIS + mil - lrcOffsetMs).coerceAtLeast(0L)
+                LyricsEntry(time, text.trim(), words, agent = agent, isBackground = isBackground)
             }.toList()
     }
 
@@ -681,38 +726,6 @@ object LyricsUtils {
         KYRGYZ,
         MACEDONIAN
     } */
-
-    fun katakanaToRomaji(katakana: String?): String {
-        if (katakana.isNullOrEmpty()) return ""
-
-        val romajiBuilder = StringBuilder(katakana.length)
-        var i = 0
-        val n = katakana.length
-        while (i < n) {
-            var consumed = false
-            if (i + 1 < n) {
-                val twoCharCandidate = katakana.substring(i, i + 2)
-                val mappedTwoChar = KANA_ROMAJI_MAP[twoCharCandidate]
-                if (mappedTwoChar != null) {
-                    romajiBuilder.append(mappedTwoChar)
-                    i += 2
-                    consumed = true
-                }
-            }
-
-            if (!consumed) {
-                val oneCharCandidate = katakana[i].toString()
-                val mappedOneChar = KANA_ROMAJI_MAP[oneCharCandidate]
-                if (mappedOneChar != null) {
-                    romajiBuilder.append(mappedOneChar)
-                } else {
-                    romajiBuilder.append(oneCharCandidate)
-                }
-                i += 1
-            }
-        }
-        return romajiBuilder.toString().lowercase()
-    }
 
     suspend fun romanizeJapanese(text: String): String = withContext(Dispatchers.Default) {
         val tokens = kuromojiTokenizer.tokenize(text)
@@ -751,11 +764,18 @@ object LyricsUtils {
             }
 
             if (!consumed && katakana[i] == 'ッ') {
-                val nextCharToDouble = nextKatakana?.getOrNull(0)
-                if (nextCharToDouble != null) {
-                    val nextCharRomaji = KANA_ROMAJI_MAP[nextCharToDouble.toString()]?.getOrNull(0)?.toString()
-                        ?: nextCharToDouble.toString()
-                    romajiBuilder.append(nextCharRomaji.lowercase().trim())
+                val nextRomaji = if (i + 1 < n) {
+                    val twoNext = if (i + 2 < n) katakana.substring(i + 1, i + 3) else null
+                    (twoNext?.let { KANA_ROMAJI_MAP[it] } ?: KANA_ROMAJI_MAP[katakana[i + 1].toString()])
+                } else if (!nextKatakana.isNullOrEmpty()) {
+                    val twoNext = if (nextKatakana.length >= 2) nextKatakana.substring(0, 2) else null
+                    (twoNext?.let { KANA_ROMAJI_MAP[it] } ?: KANA_ROMAJI_MAP[nextKatakana[0].toString()])
+                } else {
+                    null
+                }
+                val consonant = nextRomaji?.firstOrNull()?.lowercaseChar()
+                if (consonant != null && consonant in 'a'..'z' && consonant !in setOf('a', 'e', 'i', 'o', 'u', 'n')) {
+                    romajiBuilder.append(consonant)
                 }
                 i += 1
                 consumed = true
@@ -772,7 +792,7 @@ object LyricsUtils {
                 i += 1
             }
         }
-        return romajiBuilder.toString().lowercase()
+        return romajiBuilder.toString().lowercase(Locale.ROOT)
     }
 
     suspend fun romanizeKorean(text: String): String = withContext(Dispatchers.Default) {
@@ -850,6 +870,7 @@ object LyricsUtils {
         }
 
         when {
+            isBulgarianSpecific(text) -> romanizeBulgarianInternal(text)
             isRussian(text) -> romanizeRussianInternal(text)
             isUkrainian(text) -> romanizeUkrainianInternal(text)
             isSerbian(text) -> romanizeSerbianInternal(text)
@@ -1164,6 +1185,24 @@ object LyricsUtils {
         }
     }
 
+    /**
+     * Bulgarian uses 'ъ'/'Ъ' as a full vowel (often before consonants or word-finally),
+     * whereas Russian only places 'ъ' immediately before iotated vowels (е, ё, ю, я).
+     */
+    private fun isBulgarianSpecific(text: String): Boolean {
+        if (!isBulgarian(text)) return false
+        for (i in text.indices) {
+            val ch = text[i]
+            if (ch == 'ъ' || ch == 'Ъ') {
+                val next = text.getOrNull(i + 1)?.lowercaseChar()
+                if (next !in setOf('е', 'ё', 'ю', 'я')) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     fun isBulgarian(text: String): Boolean {
         return text.any { char ->
             BULGARIAN_CYRILLIC_LETTERS.contains(char.toString()) // Bulgarian doesn't have any language specific letters
@@ -1330,6 +1369,8 @@ object LyricsUtils {
         return "АаЕеЄєИиІіЇїОоУуЮюЯяЫыЭэ".contains(char)
     }
 
+    private val LRC_TAG_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]""")
+
     /**
      * Fast sanity check for synced lyrics against target duration.
      * Prevents displaying or caching mismatched/corrupted lyrics (e.g. 290s club mix on 165s edit).
@@ -1337,19 +1378,30 @@ object LyricsUtils {
     fun isValidLrcForDuration(syncedLyrics: String?, duration: Int): Boolean {
         if (syncedLyrics.isNullOrBlank() || duration <= 0) return true
 
-        var firstTime: Double? = null
-        var lastTime: Double? = null
+        var minTime: Double? = null
+        var maxTime: Double? = null
 
         for (line in syncedLyrics.lineSequence()) {
-            if (!line.startsWith("[")) continue
-            val parsed = parseLrcTimestampSeconds(line) ?: continue
-            if (firstTime == null) {
-                firstTime = parsed
+            val trimmed = line.trim()
+            if (!trimmed.startsWith("[")) continue
+            for (match in LRC_TAG_REGEX.findAll(trimmed)) {
+                val mins = match.groupValues[1].toIntOrNull() ?: continue
+                val secs = match.groupValues[2].toIntOrNull() ?: continue
+                val fracStr = match.groupValues[3]
+                val frac = when (fracStr.length) {
+                    1 -> (fracStr.toIntOrNull() ?: 0) / 10.0
+                    2 -> (fracStr.toIntOrNull() ?: 0) / 100.0
+                    3 -> (fracStr.toIntOrNull() ?: 0) / 1000.0
+                    else -> 0.0
+                }
+                val parsed = mins * 60.0 + secs + frac
+                if (minTime == null || parsed < minTime) minTime = parsed
+                if (maxTime == null || parsed > maxTime) maxTime = parsed
             }
-            lastTime = parsed
         }
 
-        if (firstTime == null || lastTime == null) return true
+        val firstTime = minTime ?: return true
+        val lastTime = maxTime ?: return true
 
         // 1. Last timestamp cannot exceed song duration by more than 8 seconds
         if (lastTime > (duration + 8.0)) {
@@ -1362,20 +1414,5 @@ object LyricsUtils {
         }
 
         return true
-    }
-
-    private fun parseLrcTimestampSeconds(line: String): Double? {
-        val closeBracket = line.indexOf(']')
-        if (closeBracket <= 1 || !line.startsWith("[")) return null
-        val colon = line.indexOf(':')
-        if (colon <= 1 || colon >= closeBracket) return null
-
-        val minStr = line.substring(1, colon)
-        val secStr = line.substring(colon + 1, closeBracket)
-
-        val mins = minStr.toIntOrNull() ?: return null
-        val secs = secStr.toDoubleOrNull() ?: return null
-
-        return mins * 60.0 + secs
     }
 }

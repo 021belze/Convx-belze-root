@@ -53,6 +53,7 @@ data class YouTubeClient(
             clientVersion = "2.20260213.00.00",
             clientId = "1",
             userAgent = USER_AGENT_WEB,
+            useSignatureTimestamp = true,
         )
 
         val WEB_REMIX = YouTubeClient(

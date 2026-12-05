@@ -60,7 +60,9 @@ fun ArtistMenu(
     val playerConnection = LocalPlayerConnection.current ?: return
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
-    val artistState = database.artist(originalArtist.id).collectAsState(initial = originalArtist)
+    val artistState = androidx.compose.runtime.remember(database, originalArtist.id) {
+        database.artist(originalArtist.id)
+    }.collectAsState(initial = originalArtist)
     val artist = artistState.value ?: originalArtist
     val isPinned by database.speedDialDao.isPinned(artist.id).collectAsState(initial = false)
 
@@ -165,10 +167,13 @@ fun ArtistMenu(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             },
-                            text = if (isPinned) "Unpin" else "Pin",
+                            text = stringResource(
+                                if (isPinned) R.string.unpin_from_speed_dial else R.string.pin_to_speed_dial
+                            ),
                             onClick = {
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    if (isPinned) {
+                                val pinnedNow = isPinned
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                                    if (pinnedNow) {
                                         database.speedDialDao.delete(artist.id)
                                     } else {
                                         database.speedDialDao.insert(

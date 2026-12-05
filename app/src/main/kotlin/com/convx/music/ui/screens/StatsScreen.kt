@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -82,7 +83,7 @@ import com.convx.music.ui.component.ChoiceChipsRow
 import com.convx.music.ui.component.CollapsedTitleBar
 import com.convx.music.ui.component.HideOnScrollFAB
 import com.convx.music.ui.component.LargeScreenTitle
-import com.convx.music.ui.component.rememberTitleCollapseProgress
+import com.convx.music.ui.component.rememberTitleCollapseProgressState
 import com.convx.music.ui.component.LocalAlbumsGrid
 import com.convx.music.ui.component.LocalArtistsGrid
 import com.convx.music.ui.component.LocalMenuState
@@ -125,14 +126,15 @@ fun StatsScreen(
     val lazyListState = rememberLazyListState()
     val selectedOption by viewModel.selectedOption.collectAsState()
 
-    val weeklyDates =
-        if (currentDate != null && firstEvent != null) {
-            generateSequence(currentDate) { it.minusWeeks(1) }
-                .takeWhile { it.isAfter(firstEvent?.event?.timestamp?.minusWeeks(1)) }
+    val firstEventTimestamp = firstEvent?.event?.timestamp
+    val weeklyDates = remember(firstEventTimestamp) {
+        if (firstEventTimestamp != null) {
+            val now = LocalDateTime.now()
+            val formatter = DateTimeFormatter.ofPattern("dd MMM")
+            generateSequence(now) { it.minusWeeks(1) }
+                .takeWhile { it.isAfter(firstEventTimestamp.minusWeeks(1)) }
                 .mapIndexed { index, date ->
-                    val endDate = date.plusWeeks(1).minusDays(1).coerceAtMost(currentDate)
-                    val formatter = DateTimeFormatter.ofPattern("dd MMM")
-
+                    val endDate = date.plusWeeks(1).minusDays(1).coerceAtMost(now)
                     val startDateFormatted = formatter.format(date)
                     val endDateFormatted = formatter.format(endDate)
 
@@ -143,7 +145,7 @@ fun StatsScreen(
 
                     val text =
                         when {
-                            startYear != currentDate.year -> "$startDateFormatted, $startYear - $endDateFormatted, $endYear"
+                            startYear != now.year -> "$startDateFormatted, $startYear - $endDateFormatted, $endYear"
                             startMonth != endMonth -> "$startDateFormatted - $endDateFormatted"
                             else -> "${date.dayOfMonth} - $endDateFormatted"
                         }
@@ -152,24 +154,21 @@ fun StatsScreen(
         } else {
             emptyList()
         }
+    }
 
-    val monthlyDates =
-        if (currentDate != null && firstEvent != null) {
+    val monthlyDates = remember(firstEventTimestamp) {
+        if (firstEventTimestamp != null) {
+            val now = LocalDateTime.now()
+            val formatter = DateTimeFormatter.ofPattern("MMM")
+            val firstMonthStart = firstEventTimestamp.withDayOfMonth(1)
             generateSequence(
-                currentDate.plusMonths(1).withDayOfMonth(1).minusDays(1)
+                now.plusMonths(1).withDayOfMonth(1).minusDays(1)
             ) { it.minusMonths(1) }
-                .takeWhile {
-                    it.isAfter(
-                        firstEvent
-                            ?.event
-                            ?.timestamp
-                            ?.withDayOfMonth(1),
-                    )
-                }.mapIndexed { index, date ->
-                    val formatter = DateTimeFormatter.ofPattern("MMM")
+                .takeWhile { it.isAfter(firstMonthStart) }
+                .mapIndexed { index, date ->
                     val formattedDate = formatter.format(date)
                     val text =
-                        if (date.year != currentDate.year) {
+                        if (date.year != now.year) {
                             "$formattedDate ${date.year}"
                         } else {
                             formattedDate
@@ -179,27 +178,25 @@ fun StatsScreen(
         } else {
             emptyList()
         }
+    }
 
-    val yearlyDates =
-        if (currentDate != null && firstEvent != null) {
+    val yearlyDates = remember(firstEventTimestamp) {
+        if (firstEventTimestamp != null) {
+            val now = LocalDateTime.now()
             generateSequence(
-                currentDate
+                now
                     .plusYears(1)
                     .withDayOfYear(1)
                     .minusDays(1),
             ) { it.minusYears(1) }
-                .takeWhile {
-                    it.isAfter(
-                        firstEvent
-                            ?.event
-                            ?.timestamp,
-                    )
-                }.mapIndexed { index, date ->
+                .takeWhile { it.isAfter(firstEventTimestamp) }
+                .mapIndexed { index, date ->
                     Pair(index, "${date.year}")
                 }.toList()
         } else {
             emptyList()
         }
+    }
 
     val tint = AppleTokens.BgElevated
     val onTint = AppleTokens.onColor(tint)
@@ -220,6 +217,9 @@ fun StatsScreen(
     ) {
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
         val chromeShape = ContinuousRoundedRectangle(percent = 50)
+        val mostPlayedSongsById = remember(mostPlayedSongs) {
+            mostPlayedSongs.associateBy { it.id }
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
@@ -291,7 +291,7 @@ fun StatsScreen(
                     )
                 }
 
-                if (mostPlayedSongs.isNotEmpty()) {
+                if (mostPlayedSongsStats.isNotEmpty() && mostPlayedSongs.isNotEmpty()) {
                     item(key = "mostPlayedSongs") {
                         NavigationTitle(
                             title = "${mostPlayedSongsStats.size} ${stringResource(id = R.string.songs)}",
@@ -310,6 +310,7 @@ fun StatsScreen(
                                 items = mostPlayedSongsStats,
                                 key = { _, song -> song.id },
                             ) { index, song ->
+                                val fullSong = mostPlayedSongsById[song.id]
                                 LocalSongsGrid(
                                     title = "${index + 1}. ${song.title}",
                                     subtitle =
@@ -331,23 +332,32 @@ fun StatsScreen(
                                             onClick = {
                                                 if (song.id == mediaMetadata?.id) {
                                                     playerConnection.togglePlayPause()
+                                                } else if (fullSong != null && (fullSong.song.isLocal || song.id.startsWith("content://") || song.id.startsWith("file://"))) {
+                                                    playerConnection.playQueue(
+                                                        com.convx.music.playback.queues.ListQueue(
+                                                            title = fullSong.song.title,
+                                                            items = listOf(fullSong.toMediaItem()),
+                                                        ),
+                                                    )
                                                 } else {
                                                     playerConnection.playQueue(
                                                         YouTubeQueue(
                                                             endpoint = WatchEndpoint(song.id),
-                                                            preloadItem = mostPlayedSongs[index].toMediaMetadata(),
+                                                            preloadItem = fullSong?.toMediaMetadata(),
                                                         ),
                                                     )
                                                 }
                                             },
                                             onLongClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                menuState.show {
-                                                    SongMenu(
-                                                        originalSong = mostPlayedSongs[index],
-                                                        navController = navController,
-                                                        onDismiss = menuState::dismiss,
-                                                    )
+                                                fullSong?.let { targetSong ->
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    menuState.show {
+                                                        SongMenu(
+                                                            originalSong = targetSong,
+                                                            navController = navController,
+                                                            onDismiss = menuState::dismiss,
+                                                        )
+                                                    }
                                                 }
                                             },
 )
@@ -436,8 +446,8 @@ fun StatsScreen(
                                     joinByBullet(
                                         pluralStringResource(
                                             R.plurals.n_time,
-                                            album.songCountListened!!,
-                                            album.songCountListened
+                                            album.songCountListened ?: 0,
+                                            album.songCountListened ?: 0
                                         ),
                                         makeTimeString(album.timeListened),
                                     ),
@@ -489,7 +499,7 @@ fun StatsScreen(
             // Top bar logic
             CollapsedTitleBar(
                 title = stringResource(R.string.stats),
-                progress = rememberTitleCollapseProgress(lazyListState),
+                progressState = rememberTitleCollapseProgressState(lazyListState),
                 color = onTint,
                 modifier = Modifier.align(Alignment.TopCenter),
             )

@@ -10,6 +10,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.os.StrictMode
 import android.widget.Toast
 import androidx.datastore.preferences.core.edit
 import coil3.ImageLoader
@@ -29,27 +30,28 @@ import coil3.request.crossfade
 import com.music.innertube.YouTube
 import com.music.innertube.models.IpVersion
 import com.music.innertube.models.YouTubeLocale
-import com.music.kugou.KuGou
 import com.music.lastfm.LastFM
 import com.convx.music.constants.*
 import com.convx.music.di.ApplicationScope
 import com.convx.music.extensions.toEnum
 import com.convx.music.extensions.toInetSocketAddress
+import com.convx.music.utils.AuthSeedCache
+import com.convx.music.utils.AuthSeedSnapshot
 import com.convx.music.utils.CrashHandler
 import com.convx.music.utils.DebugLogs
 import com.convx.music.utils.cipher.CipherDeobfuscator
 import com.convx.music.utils.dataStore
 import com.convx.music.utils.get
 import com.convx.music.utils.reportException
+import com.convx.music.utils.warmPreferenceMirror
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import timber.log.Timber
@@ -57,6 +59,7 @@ import java.net.Authenticator
 import java.net.PasswordAuthentication
 import java.net.Proxy
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -66,21 +69,72 @@ class App : Application(), SingletonImageLoader.Factory {
     @ApplicationScope
     lateinit var applicationScope: CoroutineScope
 
+    private fun currentProcessName(): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return Application.getProcessName()
+        }
+        return runCatching {
+            java.io.File("/proc/self/cmdline").readText().trim { it <= ' ' || it == '\u0000' }
+        }.getOrElse { "" }
+    }
+
     override fun onCreate() {
         super.onCreate()
+        if (currentProcessName().endsWith(":crash")) return
 
-        // Restored synchronously, before anything else can start: the async
-        // DataStore collector further down (applicationScope.launch { ... }
-        // .collect { YouTube.cookie = ... }) doesn't land its first value until
-        // some time after onCreate() returns. MusicService can start resolving
-        // playback before that — sees YouTube.cookie == null (its default, not
-        // "genuinely logged out"), takes the guest-session branch in
-        // BotDetectionMitigator, and PERSISTS a freshly-fetched guest
-        // visitorData over the real logged-in session's value in DataStore.
-        // Every cold start was a fresh chance to re-corrupt it.
-        YouTube.cookie = dataStore.get(InnerTubeCookieKey, "").takeIf { it.isNotBlank() && it != "null" }
-        YouTube.visitorData = dataStore.get(VisitorDataKey, "").takeIf { it.isNotBlank() && it != "null" }
-        YouTube.dataSyncId = dataStore.get(DataSyncIdKey, "").takeIf { it.isNotBlank() && it != "null" }
+        // Start warming the process-wide DataStore snapshot asynchronously before anything reads it.
+        dataStore.warmPreferenceMirror()
+
+        // Restored synchronously from pure-JVM atomic properties file (<1ms) before MusicService
+        // can start playback and hit the guest-session fallback. Falls back once to DataStore
+        // when auth_seed.properties has not been seeded yet.
+        val authSeedCache = AuthSeedCache.forContext(this)
+        val seededAuth = authSeedCache.read()
+        if (seededAuth != null) {
+            YouTube.cookie = seededAuth.cookie
+            YouTube.visitorData = seededAuth.visitorData
+            YouTube.dataSyncId = seededAuth.dataSyncId
+            YouTube.useLoginForBrowse = seededAuth.useLoginForBrowse
+        } else {
+            val cookie = dataStore.get(InnerTubeCookieKey, "").takeIf { it.isNotBlank() && it != "null" }
+            val visitorData = dataStore.get(VisitorDataKey, "").takeIf { it.isNotBlank() && it != "null" }
+            val dataSyncId = dataStore.get(DataSyncIdKey, "").takeIf { it.isNotBlank() && it != "null" }
+            val useLoginForBrowse = dataStore.get(UseLoginForBrowse, true)
+            YouTube.cookie = cookie
+            YouTube.visitorData = visitorData
+            YouTube.dataSyncId = dataSyncId
+            YouTube.useLoginForBrowse = useLoginForBrowse
+            applicationScope.launch(Dispatchers.IO) {
+                authSeedCache.write(
+                    AuthSeedSnapshot(
+                        cookie = cookie,
+                        visitorData = visitorData,
+                        dataSyncId = dataSyncId,
+                        useLoginForBrowse = useLoginForBrowse,
+                    )
+                )
+            }
+        }
+
+        // StrictMode in debug builds only: logs main-thread IO/closable leaks without affecting release.
+        if (BuildConfig.DEBUG) {
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder()
+                    .detectDiskReads()
+                    .detectDiskWrites()
+                    .detectNetwork()
+                    .detectCustomSlowCalls()
+                    .penaltyLog()
+                    .build()
+            )
+            StrictMode.setVmPolicy(
+                StrictMode.VmPolicy.Builder()
+                    .detectLeakedClosableObjects()
+                    .detectActivityLeaks()
+                    .penaltyLog()
+                    .build()
+            )
+        }
 
         // Install crash handler first
         CrashHandler.install(this)
@@ -100,16 +154,18 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         // تهيئة إعدادات التطبيق عند الإقلاع
-        applicationScope.launch {
+        applicationScope.launch(Dispatchers.IO) {
             initializeSettings()
-
-            // Warm the cipher WebView off the first-play critical path
-            launch(Dispatchers.IO) {
-                delay(1500)
-                CipherDeobfuscator.prewarm()
-            }
-
             observeSettingsChanges()
+        }
+    }
+
+    private val postFirstDrawPrewarmStarted = AtomicBoolean(false)
+
+    internal fun schedulePostFirstDrawPrewarm() {
+        if (!postFirstDrawPrewarmStarted.compareAndSet(false, true)) return
+        applicationScope.launch(Dispatchers.IO) {
+            CipherDeobfuscator.prewarm()
         }
     }
 
@@ -128,42 +184,13 @@ class App : Application(), SingletonImageLoader.Factory {
                 ?: "en"
         )
 
-        if (languageTag == "zh-TW") {
-            KuGou.useTraditionalChinese = true
-        }
-
         // Initialize LastFM with API keys from BuildConfig (GitHub Secrets)
         LastFM.initialize(
             apiKey = BuildConfig.LASTFM_API_KEY.takeIf { it.isNotEmpty() } ?: "",
             secret = BuildConfig.LASTFM_SECRET.takeIf { it.isNotEmpty() } ?: ""
         )
 
-        if (settings[ProxyEnabledKey] == true) {
-            val username = settings[ProxyUsernameKey].orEmpty()
-            val password = settings[ProxyPasswordKey].orEmpty()
-            val type = settings[ProxyTypeKey].toEnum(defaultValue = Proxy.Type.HTTP)
-
-            if (username.isNotEmpty() || password.isNotEmpty()) {
-                if (type == Proxy.Type.HTTP) {
-                    YouTube.proxyAuth = Credentials.basic(username, password)
-                } else {
-                    Authenticator.setDefault(object : Authenticator() {
-                        override fun getPasswordAuthentication(): PasswordAuthentication =
-                            PasswordAuthentication(username, password.toCharArray())
-                    })
-                }
-            }
-            try {
-                settings[ProxyUrlKey]?.takeIf { it.isNotBlank() }?.let {
-                    YouTube.proxy = Proxy(type, it.toInetSocketAddress())
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(this@App, getString(R.string.failed_to_parse_proxy), Toast.LENGTH_SHORT).show()
-                }
-                reportException(e)
-            }
-        }
+        applyProxySettings(settings)
 
         YouTube.useLoginForBrowse = settings[UseLoginForBrowse] ?: true
         YouTube.ipVersion = settings[IpVersionKey]?.toEnum(defaultValue = IpVersion.AUTO) ?: IpVersion.AUTO
@@ -271,15 +298,94 @@ class App : Application(), SingletonImageLoader.Factory {
                     YouTube.ipVersion = ipVersion?.toEnum(defaultValue = IpVersion.AUTO) ?: IpVersion.AUTO
                 }
         }
+
+        applicationScope.launch(Dispatchers.IO) {
+            val authSeedCache = AuthSeedCache.forContext(this@App)
+            dataStore.data
+                .map { prefs ->
+                    AuthSeedSnapshot(
+                        cookie = prefs[InnerTubeCookieKey]?.takeIf { it.isNotBlank() && it != "null" },
+                        visitorData = prefs[VisitorDataKey]?.takeIf { it.isNotBlank() && it != "null" },
+                        dataSyncId = prefs[DataSyncIdKey]?.takeIf { it.isNotBlank() && it != "null" },
+                        useLoginForBrowse = prefs[UseLoginForBrowse] ?: true,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { snapshot ->
+                    YouTube.useLoginForBrowse = snapshot.useLoginForBrowse
+                    authSeedCache.write(snapshot)
+                }
+        }
+
+        applicationScope.launch(Dispatchers.IO) {
+            dataStore.data
+                .map { prefs ->
+                    listOf(
+                        prefs[ProxyEnabledKey],
+                        prefs[ProxyUrlKey],
+                        prefs[ProxyTypeKey],
+                        prefs[ProxyUsernameKey],
+                        prefs[ProxyPasswordKey],
+                    )
+                }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    applyProxySettings(dataStore.data.first())
+                }
+        }
+    }
+
+    private suspend fun applyProxySettings(settings: androidx.datastore.preferences.core.Preferences) {
+        if (settings[ProxyEnabledKey] != true) {
+            YouTube.proxy = null
+            YouTube.proxyAuth = null
+            Authenticator.setDefault(null)
+            return
+        }
+
+        val username = settings[ProxyUsernameKey].orEmpty()
+        val password = settings[ProxyPasswordKey].orEmpty()
+        val type = settings[ProxyTypeKey].toEnum(defaultValue = Proxy.Type.HTTP)
+
+        if (username.isNotEmpty() || password.isNotEmpty()) {
+            if (type == Proxy.Type.HTTP) {
+                YouTube.proxyAuth = Credentials.basic(username, password)
+                Authenticator.setDefault(null)
+            } else {
+                YouTube.proxyAuth = null
+                Authenticator.setDefault(object : Authenticator() {
+                    override fun getPasswordAuthentication(): PasswordAuthentication =
+                        PasswordAuthentication(username, password.toCharArray())
+                })
+            }
+        } else {
+            YouTube.proxyAuth = null
+            Authenticator.setDefault(null)
+        }
+
+        try {
+            YouTube.proxy = settings[ProxyUrlKey]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { Proxy(type, it.toInetSocketAddress()) }
+        } catch (e: Exception) {
+            YouTube.proxy = null
+            withContext(Dispatchers.Main) {
+                Toast.makeText(this@App, getString(R.string.failed_to_parse_proxy), Toast.LENGTH_SHORT).show()
+            }
+            reportException(e)
+        }
+    }
+
+    fun updateCachedCoilCacheSize(sizeMb: Int) {
+        cachedCoilCacheSize = sizeMb
     }
 
     @Volatile
     private var cachedCoilCacheSize: Int? = null
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val cacheSize = cachedCoilCacheSize ?: runBlocking {
-            dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
-        }
+        val cacheSize = cachedCoilCacheSize ?: 512
         return ImageLoader.Builder(this).apply {
             crossfade(false)
             // Use HARDWARE bitmap configuration for direct zero-copy GPU texture uploads
@@ -306,8 +412,9 @@ class App : Application(), SingletonImageLoader.Factory {
             }
             if (cacheSize == 0) {
                 diskCachePolicy(CachePolicy.DISABLED)
+                diskCache(null)
             } else {
-                diskCache(
+                diskCache {
                     DiskCache.Builder()
                         // filesDir, not cacheDir. cacheDir is reclaimable storage: the OS
                         // empties it whenever the device runs low, and any "clear cache"
@@ -320,7 +427,7 @@ class App : Application(), SingletonImageLoader.Factory {
                         .directory(filesDir.resolve("coil"))
                         .maxSizeBytes(cacheSize * 1024 * 1024L)
                         .build()
-                )
+                }
             }
         }.build()
     }
@@ -350,16 +457,20 @@ class App : Application(), SingletonImageLoader.Factory {
                 settings.remove(AccountNameKey)
                 settings.remove(AccountEmailKey)
                 settings.remove(AccountChannelHandleKey)
+                settings.remove(SavedAccountsKey)
+            }
+            withContext(Dispatchers.IO) {
+                AuthSeedCache.forContext(context).clear()
             }
             Timber.d("forgetAccount: DataStore preferences cleared")
 
             // Immediately clear YouTube object's auth state
             Timber.d("forgetAccount: Clearing YouTube object auth state")
-            Timber.d("forgetAccount: Before - cookie=${YouTube.cookie?.take(50)}, visitorData=${YouTube.visitorData?.take(20)}, dataSyncId=${YouTube.dataSyncId?.take(20)}")
+            Timber.d("forgetAccount: Before - hasCookie=${YouTube.cookie != null}, hasVisitorData=${YouTube.visitorData != null}, hasDataSyncId=${YouTube.dataSyncId != null}")
             YouTube.cookie = null
             YouTube.visitorData = null
             YouTube.dataSyncId = null
-            Timber.d("forgetAccount: After - cookie=${YouTube.cookie}, visitorData=${YouTube.visitorData}, dataSyncId=${YouTube.dataSyncId}")
+            Timber.d("forgetAccount: After - hasCookie=${YouTube.cookie != null}, hasVisitorData=${YouTube.visitorData != null}, hasDataSyncId=${YouTube.dataSyncId != null}")
 
             // Clear WebView cookies to prevent auto-relogin
             Timber.d("forgetAccount: Clearing WebView CookieManager")

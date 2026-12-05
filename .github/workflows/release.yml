@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - 'v*'
+    tags-ignore:
+      - '*-beta*'
+      - '*-nightly*'
   workflow_dispatch:
     inputs:
       tag:
@@ -45,18 +48,46 @@ jobs:
         env:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
-          ./gradlew assembleUniversalGmsDebug --no-configuration-cache --console=plain --warning-mode summary -x lint
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            mkdir -p app/keystore
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > app/keystore/release.keystore
+          fi
+          ./gradlew assembleUniversalGmsRelease --no-configuration-cache --console=plain --warning-mode summary -x lint
 
       - name: Upload APK and Changelog to Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          APK_PATH=$(find app/build/outputs/apk/universalGms/debug -name '*.apk' | head -n 1)
+          APK_PATH=$(find app/build/outputs/apk/universalGms/release -name '*.apk' | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "Error: APK not found in app/build/outputs/apk/universalGms/release"
+            exit 1
+          fi
           mv "$APK_PATH" "convx-${TAG}.apk"
+          python3 - <<'PY' > release_notes.md
+          import json
+          with open("changelog.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          desc = data.get("description", "").strip()
+          if desc:
+              print(desc)
+              print()
+          for section in data.get("changelog", []):
+              title = section.get("title", "").strip()
+              if title:
+                  print(f"## {title}")
+              for item in section.get("items", []):
+                  print(f"- {item}")
+              print()
+          PY
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" "convx-${TAG}.apk" changelog.json --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" "convx-${TAG}.apk" changelog.json --repo "${{ github.repository }}" --title "Convx ${TAG}" --notes-file changelog.json
+            gh release create "$TAG" "convx-${TAG}.apk" changelog.json --repo "${{ github.repository }}" --title "Convx ${TAG}" --notes-file release_notes.md
           fi

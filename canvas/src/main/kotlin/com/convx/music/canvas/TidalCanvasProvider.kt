@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -74,6 +75,11 @@ object TidalCanvasProvider {
         if (country.length == 2) country.uppercase(Locale.ROOT) else "US"
     }
 
+    private sealed interface FetchOutcome {
+        data class Definitive(val artwork: CanvasArtwork?) : FetchOutcome
+        data object TransientFailure : FetchOutcome
+    }
+
     suspend fun getBySongArtist(
         song: String,
         artist: String,
@@ -84,14 +90,18 @@ object TidalCanvasProvider {
 
         val query = if (!album.isNullOrBlank()) "$album $artist $song" else "$artist $song"
 
-        val result = searchOnTidal(
+        when (val outcome = searchOnTidal(
             query = query,
             types = "TRACKS",
             songValidation = song,
             artistValidation = artist
-        )
-        cache[key] = CacheEntry(result, System.currentTimeMillis() + CACHE_TTL_MS)
-        result
+        )) {
+            is FetchOutcome.Definitive -> {
+                cache[key] = CacheEntry(outcome.artwork, System.currentTimeMillis() + CACHE_TTL_MS)
+                outcome.artwork
+            }
+            FetchOutcome.TransientFailure -> null
+        }
     }
 
     suspend fun getByAlbumArtist(
@@ -101,15 +111,19 @@ object TidalCanvasProvider {
         val key = cacheKey("search_album", album, artist)
         cache[key]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let { return@withLock it.value }
 
-        val result = searchOnTidal(
+        when (val outcome = searchOnTidal(
             query = "$album $artist",
             types = "ALBUMS",
             songValidation = null,
             artistValidation = artist,
             albumValidation = album
-        )
-        cache[key] = CacheEntry(result, System.currentTimeMillis() + CACHE_TTL_MS)
-        result
+        )) {
+            is FetchOutcome.Definitive -> {
+                cache[key] = CacheEntry(outcome.artwork, System.currentTimeMillis() + CACHE_TTL_MS)
+                outcome.artwork
+            }
+            FetchOutcome.TransientFailure -> null
+        }
     }
 
     private suspend fun searchOnTidal(
@@ -118,7 +132,7 @@ object TidalCanvasProvider {
         songValidation: String? = null,
         artistValidation: String? = null,
         albumValidation: String? = null
-    ): CanvasArtwork? {
+    ): FetchOutcome {
         try {
             val response = client.get("${BASE_URL}search") {
                 header("X-Tidal-Token", TIDAL_TOKEN)
@@ -127,12 +141,18 @@ object TidalCanvasProvider {
                 parameter("types", types)
                 parameter("countryCode", countryCode)
             }
-            if (response.status != HttpStatusCode.OK) return null
+            if (response.status != HttpStatusCode.OK) {
+                return if (response.status == HttpStatusCode.NotFound) {
+                    FetchOutcome.Definitive(null)
+                } else {
+                    FetchOutcome.TransientFailure
+                }
+            }
 
             val root = response.body<JsonObject>()
             val key = types.lowercase(Locale.ROOT) // "tracks" or "albums"
-            val section = findSearchSection(root, key) ?: return null
-            val items = section.jsonObject["items"]?.jsonArray ?: return null
+            val section = findSearchSection(root, key) ?: return FetchOutcome.Definitive(null)
+            val items = section.jsonObject["items"]?.jsonArray ?: return FetchOutcome.Definitive(null)
 
             for (item in items) {
                 val obj = item.jsonObject
@@ -168,19 +188,23 @@ object TidalCanvasProvider {
                 if (!videoCover.isNullOrBlank()) {
                     val videoUrl = formatVideoUrl(videoCover)
                     if (videoUrl != null) {
-                        return CanvasArtwork(
-                            name = resultTitle ?: songValidation ?: albumValidation ?: "",
-                            artist = primaryArtist ?: artistValidation ?: "",
-                            videoUrl = videoUrl,
-                            albumName = if (types == "TRACKS") albumObj?.get("title")?.jsonPrimitive?.contentOrNull else resultTitle
+                        return FetchOutcome.Definitive(
+                            CanvasArtwork(
+                                name = resultTitle ?: songValidation ?: albumValidation ?: "",
+                                artist = primaryArtist ?: artistValidation ?: "",
+                                videoUrl = videoUrl,
+                                albumName = if (types == "TRACKS") albumObj?.get("title")?.jsonPrimitive?.contentOrNull else resultTitle
+                            )
                         )
                     }
                 }
             }
+            return FetchOutcome.Definitive(null)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            // Ignore & return null
+            return FetchOutcome.TransientFailure
         }
-        return null
     }
 
     private fun findSearchSection(source: JsonElement, key: String): JsonElement? {

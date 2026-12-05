@@ -57,7 +57,8 @@ fun AudioQualityBadge(
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.contains(Player.EVENT_TRACKS_CHANGED) ||
-                    events.contains(Player.EVENT_POSITION_DISCONTINUITY)
+                    events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                    events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
                 ) {
                     value = (player as? ExoPlayer)?.audioFormat
                 }
@@ -69,8 +70,8 @@ fun AudioQualityBadge(
         }
     }
 
-    val isLosslessStream = currentFormat?.mimeType?.contains("flac", ignoreCase = true) == true ||
-            playerFormat?.sampleMimeType?.contains("flac", ignoreCase = true) == true
+    val isLosslessStream = playerFormat?.sampleMimeType?.contains("flac", ignoreCase = true)
+        ?: (currentFormat?.mimeType?.contains("flac", ignoreCase = true) == true)
 
     val animatedRotation = if (isPlaying) {
         val infiniteTransition = rememberInfiniteTransition(label = "QualityIconTransition")
@@ -87,13 +88,52 @@ fun AudioQualityBadge(
         remember { mutableFloatStateOf(0f) }
     }
 
-    val iconBrush = Brush.sweepGradient(
-        colors = listOf(
-            Color.Transparent,
-            tint.copy(alpha = 1.0f),
-            Color.Transparent
+    val iconBrush = remember(tint) {
+        Brush.sweepGradient(
+            colors = listOf(
+                Color.Transparent,
+                tint.copy(alpha = 1.0f),
+                Color.Transparent
+            )
         )
-    )
+    }
+
+    val badgeLabel = remember(playerFormat, currentFormat, isLosslessStream) {
+        val format = playerFormat ?: currentFormat?.let {
+            androidx.media3.common.Format.Builder()
+                .setSampleMimeType(it.mimeType)
+                .setCodecs(it.codecs)
+                .setAverageBitrate(it.bitrate ?: 0)
+                .setSampleRate(it.sampleRate ?: 0)
+                .build()
+        }
+
+        val codecLabel = format?.let { f ->
+            val mime = f.sampleMimeType?.lowercase() ?: ""
+            val codecs = f.codecs?.lowercase() ?: ""
+            when {
+                mime.contains("flac") || codecs.contains("flac") -> "FLAC"
+                mime.contains("opus") || codecs.contains("opus") -> "OPUS"
+                mime.contains("mp4a") || mime.contains("aac") || codecs.contains("mp4a") || codecs.contains("aac") -> "AAC"
+                mime.contains("mp3") || mime.contains("mpeg") || codecs.contains("mp3") || codecs.contains("mpeg") -> "MP3"
+                mime.contains("vorbis") || codecs.contains("vorbis") -> "OGG"
+                mime.contains("webm") || codecs.contains("webm") -> "WEBM"
+                else -> null
+            }
+        }
+
+        val bitrate = format?.bitrate?.takeIf { it > 0 } ?: format?.averageBitrate?.takeIf { it > 0 }
+        val bitrateLabel = bitrate?.let { "${it / 1000}kbps" }
+
+        val sampleRate = format?.sampleRate?.takeIf { it > 0 }
+        val sampleRateLabel = sampleRate?.let { "${it / 1000}.${(it % 1000) / 100}kHz" }
+
+        buildString {
+            append(codecLabel ?: if (isLosslessStream) "LOSSLESS" else "AUTO")
+            if (bitrateLabel != null) append(" • $bitrateLabel")
+            if (sampleRateLabel != null) append(" • $sampleRateLabel")
+        }
+    }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -117,42 +157,7 @@ fun AudioQualityBadge(
                 }
         )
         Text(
-            text = run {
-                val format = playerFormat ?: currentFormat?.let {
-                    androidx.media3.common.Format.Builder()
-                        .setSampleMimeType(it.mimeType)
-                        .setCodecs(it.codecs)
-                        .setAverageBitrate(it.bitrate ?: 0)
-                        .setSampleRate(it.sampleRate ?: 0)
-                        .build()
-                }
-
-                val codecLabel = format?.let { f ->
-                    val mime = f.sampleMimeType?.lowercase() ?: ""
-                    val codecs = f.codecs?.lowercase() ?: ""
-                    when {
-                        mime.contains("flac") || codecs.contains("flac") -> "FLAC"
-                        mime.contains("opus") || codecs.contains("opus") -> "OPUS"
-                        mime.contains("mp4a") || mime.contains("aac") || codecs.contains("mp4a") || codecs.contains("aac") -> "AAC"
-                        mime.contains("mp3") || mime.contains("mpeg") || codecs.contains("mp3") || codecs.contains("mpeg") -> "MP3"
-                        mime.contains("vorbis") || codecs.contains("vorbis") -> "OGG"
-                        mime.contains("webm") || codecs.contains("webm") -> "WEBM"
-                        else -> null
-                    }
-                }
-
-                val bitrate = format?.bitrate?.takeIf { it > 0 } ?: format?.averageBitrate?.takeIf { it > 0 }
-                val bitrateLabel = bitrate?.let { "${it / 1000}kbps" }
-
-                val sampleRate = format?.sampleRate?.takeIf { it > 0 }
-                val sampleRateLabel = sampleRate?.let { "${it / 1000}.${(it % 1000) / 100}kHz" }
-
-                buildString {
-                    append(codecLabel ?: if (isLosslessStream) "LOSSLESS" else "AUTO")
-                    if (bitrateLabel != null) append(" • $bitrateLabel")
-                    if (sampleRateLabel != null) append(" • $sampleRateLabel")
-                }
-            },
+            text = badgeLabel,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,

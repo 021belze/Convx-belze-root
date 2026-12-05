@@ -6,6 +6,7 @@
 
 package com.convx.music.applecanvas
 
+import com.convx.music.canvas.AppleMusicTokenProvider
 import com.convx.music.canvas.CanvasArtwork
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -102,97 +103,13 @@ object AppleMusicCanvasProvider {
         }
     }
 
-    // --- Live token refresh -------------------------------------------------
-    // The hardcoded APPLE_MUSIC_TOKEN above expires on its own schedule (its
-    // "exp" claim); when it does, every request here starts failing with 401
-    // until someone notices and hand-updates the constant. Instead, fetch the
-    // web player's own current token from its page and cache it, re-fetching
-    // proactively before it expires (or immediately on an unexpected 401).
-    private var cachedToken: String = APPLE_MUSIC_TOKEN
-    private var cachedTokenExpEpochSec: Long = jwtExpEpochSeconds(APPLE_MUSIC_TOKEN) ?: 0L
-    private val tokenMutex = Mutex()
-    private val jwtPattern = Regex("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}")
-
-    private fun base64UrlDecode(segment: String): String {
-        val padded = segment + "=".repeat((4 - segment.length % 4) % 4)
-        return String(java.util.Base64.getUrlDecoder().decode(padded))
-    }
-
-    private fun jwtExpEpochSeconds(token: String): Long? = runCatching {
-        val payload = token.split(".").getOrNull(1) ?: return null
-        json.parseToJsonElement(base64UrlDecode(payload)).jsonObject["exp"]?.jsonPrimitive?.long
-    }.getOrNull()
-
-    /** The web player signs its catalog-read JWT with this key id — distinguishes it
-     * from any other JWT (analytics, etc.) that might also appear on the page. */
-    private fun isWebPlayToken(token: String): Boolean = runCatching {
-        val header = token.split(".").getOrNull(0) ?: return false
-        base64UrlDecode(header).contains("WebPlayKid")
-    }.getOrDefault(false)
-
-    private suspend fun getToken(forceRefresh: Boolean = false): String = tokenMutex.withLock {
-        val nowSec = System.currentTimeMillis() / 1000
-        // Refreshes an hour ahead of actual expiry rather than waiting for it to lapse.
-        if (!forceRefresh && cachedTokenExpEpochSec > nowSec + 3600) {
-            return@withLock cachedToken
-        }
-
-        runCatching {
-            val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            val html = client.get("https://music.apple.com/us/browse") {
-                header("User-Agent", userAgent)
-            }.bodyAsText()
-
-            // The token isn't in the page itself — it's baked into the main JS bundle
-            // the page loads (an /assets/index~<hash>.js asset; the hash changes on
-            // every Apple frontend deploy, hence scraping the tag instead of a
-            // hardcoded URL). The tilde right after "index" excludes the sibling
-            // index-legacy~<hash>.js bundle for older browsers.
-            val bundlePath = Regex("<script[^>]+src=\"(/assets/index~[^\"]*\\.js)\"")
-                .find(html)?.groupValues?.get(1)
-
-            if (bundlePath == null) {
-                AppleCanvasLogger.w("token refresh: couldn't find the main JS bundle's script tag")
-                return@runCatching
-            }
-
-            val bundleJs = client.get("https://music.apple.com$bundlePath") {
-                header("User-Agent", userAgent)
-            }.bodyAsText()
-
-            val fresh = jwtPattern.findAll(bundleJs).map { it.value }.firstOrNull { isWebPlayToken(it) }
-            val freshExp = fresh?.let { jwtExpEpochSeconds(it) }
-
-            if (fresh != null && freshExp != null && freshExp > nowSec) {
-                cachedToken = fresh
-                cachedTokenExpEpochSec = freshExp
-                AppleCanvasLogger.d("refreshed Apple Music web token, valid until epoch $freshExp")
-            } else {
-                AppleCanvasLogger.w("token refresh: no valid WebPlayKid JWT found in bundle $bundlePath (len=${bundleJs.length})")
-            }
-        }.onFailure {
-            if (it is CancellationException) throw it
-            AppleCanvasLogger.e(it, "token refresh request failed, keeping previous token")
-        }
-
-        cachedToken
-    }
-
-    /** GET with the live token; on a 401 (token rotated ahead of our cached expiry),
-     * forces one refresh and retries once before giving up. */
     private suspend fun authorizedGet(url: String, block: HttpRequestBuilder.() -> Unit): HttpResponse {
-        suspend fun attempt(token: String): HttpResponse = client.get(url) {
-            header("Authorization", "Bearer $token")
-            header("Origin", "https://music.apple.com")
-            header("Referer", "https://music.apple.com/")
-            header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            block()
-        }
+        return AppleMusicTokenProvider.authorizedGet(client, url, block)
+    }
 
-        val first = attempt(getToken())
-        if (first.status != HttpStatusCode.Unauthorized) return first
-        AppleCanvasLogger.w("got 401 with cached token, forcing refresh and retrying once")
-        return attempt(getToken(forceRefresh = true))
+    private sealed interface FetchOutcome {
+        data class Definitive(val artwork: CanvasArtwork?) : FetchOutcome
+        data object TransientFailure : FetchOutcome
     }
 
     private data class CacheEntry(
@@ -216,9 +133,13 @@ object AppleMusicCanvasProvider {
         val key = cacheKey("sa", album, artist, storefront)
         cache[key]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let { return@withLock it.value }
 
-        val result = searchAndFetchMotion(album, artist, album, storefront, "albums")
-        cache[key] = CacheEntry(result, System.currentTimeMillis() + CACHE_TTL_MS)
-        result
+        when (val outcome = searchAndFetchMotion(album, artist, album, storefront, "albums")) {
+            is FetchOutcome.Definitive -> {
+                cache[key] = CacheEntry(outcome.artwork, System.currentTimeMillis() + CACHE_TTL_MS)
+                outcome.artwork
+            }
+            FetchOutcome.TransientFailure -> null
+        }
     }
 
     suspend fun getBySongArtist(
@@ -231,9 +152,13 @@ object AppleMusicCanvasProvider {
         cache[key]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let { return@withLock it.value }
 
         // Use searchAndFetchMotion which can handle song searches by resolving to albums
-        val result = searchAndFetchMotion(song, artist, album, storefront, "songs")
-        cache[key] = CacheEntry(result, System.currentTimeMillis() + CACHE_TTL_MS)
-        result
+        when (val outcome = searchAndFetchMotion(song, artist, album, storefront, "songs")) {
+            is FetchOutcome.Definitive -> {
+                cache[key] = CacheEntry(outcome.artwork, System.currentTimeMillis() + CACHE_TTL_MS)
+                outcome.artwork
+            }
+            FetchOutcome.TransientFailure -> null
+        }
     }
 
     suspend fun getByAlbumId(
@@ -243,9 +168,13 @@ object AppleMusicCanvasProvider {
         val key = cacheKey("id", albumId, storefront)
         cache[key]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }?.let { return@withLock it.value }
 
-        val result = fetchMotionArtwork(albumId, storefront, null)
-        cache[key] = CacheEntry(result, System.currentTimeMillis() + CACHE_TTL_MS)
-        result
+        when (val outcome = fetchMotionArtwork(albumId, storefront, null)) {
+            is FetchOutcome.Definitive -> {
+                cache[key] = CacheEntry(outcome.artwork, System.currentTimeMillis() + CACHE_TTL_MS)
+                outcome.artwork
+            }
+            FetchOutcome.TransientFailure -> null
+        }
     }
 
     /**
@@ -258,8 +187,8 @@ object AppleMusicCanvasProvider {
         album: String?,
         storefront: String,
         type: String, // "albums" or "songs"
-    ): CanvasArtwork? {
-        return runCatching {
+    ): FetchOutcome {
+        return try {
             AppleCanvasLogger.d("searching for $type: $term (album: $album) in $storefront")
             var query = if (term.contains(artist, ignoreCase = true)) term else "$artist $term"
             if (!album.isNullOrBlank() && !query.contains(album, ignoreCase = true)) {
@@ -275,11 +204,16 @@ object AppleMusicCanvasProvider {
             }
             if (response.status != HttpStatusCode.OK) {
                 AppleCanvasLogger.w("search failed with status ${response.status}")
-                return@runCatching null
+                return if (response.status == HttpStatusCode.NotFound) {
+                    FetchOutcome.Definitive(null)
+                } else {
+                    FetchOutcome.TransientFailure
+                }
             }
 
             val root = response.body<JsonObject>()
-            val results = root["results"]?.jsonObject?.get(type)?.jsonObject?.get("data")?.jsonArray ?: return@runCatching null
+            val results = root["results"]?.jsonObject?.get(type)?.jsonObject?.get("data")?.jsonArray
+                ?: return FetchOutcome.Definitive(null)
             
             // Score results for quality and edition matching
             val scoredResults = results.mapNotNull { item ->
@@ -352,6 +286,7 @@ object AppleMusicCanvasProvider {
             
             AppleCanvasLogger.d("Found ${scoredResults.size} scored results for term '$term'")
             
+            var hadTransientFailure = false
             // Try results until we find motion or exhaustion
             for ((score, item) in scoredResults) {
                 if (score < 12) {
@@ -365,8 +300,8 @@ object AppleMusicCanvasProvider {
 
                 // 1. Resolve Album ID
                 var targetAlbumId: String? = null
-                val type = obj["type"]?.jsonPrimitive?.contentOrNull
-                if (type == "songs") {
+                val itemType = obj["type"]?.jsonPrimitive?.contentOrNull
+                if (itemType == "songs") {
                     val relationships = obj["relationships"]?.jsonObject
                     targetAlbumId = relationships?.get("albums")?.jsonObject?.get("data")?.jsonArray?.firstOrNull()
                         ?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
@@ -374,10 +309,10 @@ object AppleMusicCanvasProvider {
                     
                     // Fallback: Parse from URL if possible
                     if (targetAlbumId == null) {
-                        val url = attributes["url"]?.jsonPrimitive?.contentOrNull
-                        if (url != null) {
+                        val itemUrl = attributes["url"]?.jsonPrimitive?.contentOrNull
+                        if (itemUrl != null) {
                             // URL format: https://music.apple.com/region/album/name/ID?i=songId
-                            val albumPart = url.substringAfter("/album/", "").substringBefore("?")
+                            val albumPart = itemUrl.substringAfter("/album/", "").substringBefore("?")
                             val id = albumPart.substringAfterLast("/", "")
                             if (id.isNotBlank() && id.all { it.isDigit() }) {
                                 targetAlbumId = id
@@ -388,7 +323,7 @@ object AppleMusicCanvasProvider {
                     if (targetAlbumId == null) {
                         AppleCanvasLogger.d("relationships keys for $resultName: ${relationships?.keys}")
                     }
-                } else if (type == "albums") {
+                } else if (itemType == "albums") {
                     targetAlbumId = obj["id"]?.jsonPrimitive?.contentOrNull
                 }
 
@@ -406,30 +341,38 @@ object AppleMusicCanvasProvider {
                     if (!hlsUrl.isNullOrBlank()) {
                         val name = attributes["name"]?.jsonPrimitive?.contentOrNull
                         val collName = attributes["collectionName"]?.jsonPrimitive?.contentOrNull
-                        // If this is a song result, use song name as name and collection as albumName
-                        // If this is an album result, use album name as both name and albumName
-                        val resolvedAlbumName = if (type == "songs") collName else name
+                        val resolvedAlbumName = if (itemType == "songs") collName else name
                         AppleCanvasLogger.d("Found direct editorialVideo for $name (ID: $targetAlbumId)")
-                        return@runCatching CanvasArtwork(name, resultArtistName, targetAlbumId, albumName = resolvedAlbumName, animated = hlsUrl)
+                        return FetchOutcome.Definitive(
+                            CanvasArtwork(name, resultArtistName, targetAlbumId, albumName = resolvedAlbumName, animated = hlsUrl)
+                        )
                     }
                 }
 
                 // 3. Full lookup with metadata preservation
-                val fetched = fetchMotionArtwork(
+                when (val fetched = fetchMotionArtwork(
                     albumId = targetAlbumId,
                     storefront = storefront,
                     fallbackArtist = resultArtistName,
-                    titleOverride = if (type == "songs") attributes["name"]?.jsonPrimitive?.contentOrNull else null,
-                    artistOverride = if (type == "songs") resultArtistName else null
-                )
-                if (fetched != null) return@runCatching fetched
+                    titleOverride = if (itemType == "songs") attributes["name"]?.jsonPrimitive?.contentOrNull else null,
+                    artistOverride = if (itemType == "songs") resultArtistName else null
+                )) {
+                    is FetchOutcome.Definitive -> {
+                        if (fetched.artwork != null) return fetched
+                    }
+                    FetchOutcome.TransientFailure -> {
+                        hadTransientFailure = true
+                    }
+                }
             }
             AppleCanvasLogger.d("no canvas found in resolution/lookup for $term after ${scoredResults.size} results")
-            null
-        }.onFailure {
-            if (it is CancellationException) throw it
-            AppleCanvasLogger.e(it, "error in searchAndFetchMotion for $term")
-        }.getOrNull()
+            if (hadTransientFailure) FetchOutcome.TransientFailure else FetchOutcome.Definitive(null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppleCanvasLogger.e(e, "error in searchAndFetchMotion for $term")
+            FetchOutcome.TransientFailure
+        }
     }
 
     private suspend fun fetchMotionArtwork(
@@ -438,12 +381,12 @@ object AppleMusicCanvasProvider {
         fallbackArtist: String?,
         titleOverride: String? = null,
         artistOverride: String? = null,
-    ): CanvasArtwork? {
+    ): FetchOutcome {
         if (albumId.startsWith("pl.")) {
             AppleCanvasLogger.d("fetchMotionArtwork: ignoring playlist id $albumId")
-            return null
+            return FetchOutcome.Definitive(null)
         }
-        return runCatching {
+        return try {
             AppleCanvasLogger.d("fetching album $albumId")
             val url = "$AMP_BASE_URL/v1/catalog/$storefront/albums/$albumId"
             val response = authorizedGet(url) {
@@ -452,14 +395,18 @@ object AppleMusicCanvasProvider {
             }
             if (response.status != HttpStatusCode.OK) {
                 AppleCanvasLogger.w("album fetch failed for $albumId: ${response.status}")
-                return@runCatching null
+                return if (response.status == HttpStatusCode.NotFound) {
+                    FetchOutcome.Definitive(null)
+                } else {
+                    FetchOutcome.TransientFailure
+                }
             }
 
             val root = response.body<JsonObject>()
             val data = root["data"]?.jsonArray
-            if (data.isNullOrEmpty()) return@runCatching null
+            if (data.isNullOrEmpty()) return FetchOutcome.Definitive(null)
             
-            val albumObj = data.firstOrNull()?.jsonObject ?: return@runCatching null
+            val albumObj = data.firstOrNull()?.jsonObject ?: return FetchOutcome.Definitive(null)
             val attributes = albumObj["attributes"]?.jsonObject
             val albumName = attributes?.get("name")?.jsonPrimitive?.contentOrNull ?: ""
             val artistName = attributes?.get("artistName")?.jsonPrimitive?.contentOrNull ?: fallbackArtist
@@ -473,29 +420,32 @@ object AppleMusicCanvasProvider {
             
             if (isBlacklisted) {
                 AppleCanvasLogger.d("fetchMotionArtwork: ignoring blacklisted album '$albumName' ($albumId)")
-                return@runCatching null
+                return FetchOutcome.Definitive(null)
             }
 
-            // titleOverride is the song name (when searching by song), albumName is always the album name
             val finalTitle = titleOverride ?: albumName
             val finalArtist = artistOverride ?: artistName
 
             // Strategy 1: editorialVideo
             val ev = attributes?.get("editorialVideo")?.jsonObject
             if (ev != null) {
-                val url = extractEditorialVideoUrl(ev)
-                if (!url.isNullOrBlank()) {
+                val videoUrl = extractEditorialVideoUrl(ev)
+                if (!videoUrl.isNullOrBlank()) {
                     AppleCanvasLogger.d("found editorialVideo for $finalTitle (album: $albumName, id: $albumId)")
-                    return@runCatching CanvasArtwork(finalTitle, finalArtist, albumId, albumName = albumName, animated = url)
+                    return FetchOutcome.Definitive(
+                        CanvasArtwork(finalTitle, finalArtist, albumId, albumName = albumName, animated = videoUrl)
+                    )
                 }
             }
 
             AppleCanvasLogger.d("no editorialVideo for $albumId (available keys: ${attributes?.keys})")
-            null
-        }.onFailure {
-            if (it is CancellationException) throw it
-            AppleCanvasLogger.e(it, "error in fetchMotionArtwork for $albumId")
-        }.getOrNull()
+            FetchOutcome.Definitive(null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppleCanvasLogger.e(e, "error in fetchMotionArtwork for $albumId")
+            FetchOutcome.TransientFailure
+        }
     }
 
     private fun extractEditorialVideoUrl(ev: JsonObject): String? {

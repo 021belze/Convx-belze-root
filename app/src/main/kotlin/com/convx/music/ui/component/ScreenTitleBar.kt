@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -79,8 +80,8 @@ fun LargeScreenTitle(
  * large one leaves.
  */
 @Composable
-fun rememberTitleCollapseProgress(state: LazyListState, thresholdPx: Float = 220f): Float {
-    val progress by remember(state) {
+fun rememberTitleCollapseProgressState(state: LazyListState, thresholdPx: Float = 220f): State<Float> {
+    return remember(state, thresholdPx) {
         derivedStateOf {
             val scrolled = if (state.firstVisibleItemIndex == 0) {
                 state.firstVisibleItemScrollOffset.toFloat()
@@ -90,12 +91,17 @@ fun rememberTitleCollapseProgress(state: LazyListState, thresholdPx: Float = 220
             (scrolled / thresholdPx).coerceIn(0f, 1f)
         }
     }
+}
+
+@Composable
+fun rememberTitleCollapseProgress(state: LazyListState, thresholdPx: Float = 220f): Float {
+    val progress by rememberTitleCollapseProgressState(state, thresholdPx)
     return progress
 }
 
 @Composable
-fun rememberTitleCollapseProgress(state: LazyGridState, thresholdPx: Float = 220f): Float {
-    val progress by remember(state) {
+fun rememberTitleCollapseProgressState(state: LazyGridState, thresholdPx: Float = 220f): State<Float> {
+    return remember(state, thresholdPx) {
         derivedStateOf {
             val scrolled = if (state.firstVisibleItemIndex == 0) {
                 state.firstVisibleItemScrollOffset.toFloat()
@@ -105,6 +111,11 @@ fun rememberTitleCollapseProgress(state: LazyGridState, thresholdPx: Float = 220
             (scrolled / thresholdPx).coerceIn(0f, 1f)
         }
     }
+}
+
+@Composable
+fun rememberTitleCollapseProgress(state: LazyGridState, thresholdPx: Float = 220f): Float {
+    val progress by rememberTitleCollapseProgressState(state, thresholdPx)
     return progress
 }
 
@@ -121,12 +132,47 @@ fun CollapsedTitleBar(
     color: Color? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    CollapsedTitleBarImpl(
+        title = title,
+        alphaProvider = { progress },
+        modifier = modifier,
+        color = color,
+        actions = actions,
+    )
+}
+
+/** Zero-recomposition overload: reads [progressState] strictly inside the draw phase. */
+@Composable
+fun CollapsedTitleBar(
+    title: String,
+    progressState: State<Float>,
+    modifier: Modifier = Modifier,
+    color: Color? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    CollapsedTitleBarImpl(
+        title = title,
+        alphaProvider = { progressState.value },
+        modifier = modifier,
+        color = color,
+        actions = actions,
+    )
+}
+
+@Composable
+private fun CollapsedTitleBarImpl(
+    title: String,
+    alphaProvider: () -> Float,
+    modifier: Modifier = Modifier,
+    color: Color? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
     Box(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.statusBars)
             .height(AppBarHeight)
-            .graphicsLayer { alpha = progress },
+            .graphicsLayer { alpha = alphaProvider() },
     ) {
         Text(
             text = title,

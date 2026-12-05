@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,9 +47,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -69,7 +70,9 @@ import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.theme.DefaultThemeColor
 import com.convx.music.ui.theme.LocalAccentColor
 import com.convx.music.ui.theme.extractThemeColor
+import com.convx.music.utils.ArtworkProcessing
 import com.convx.music.utils.rememberPreference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -101,6 +104,22 @@ private val heroTintCache = android.util.LruCache<String, Color>(128)
  * screenful scrolls up, then pins at 1. Pass a hero screen's list state.
  */
 @Composable
+fun rememberHeroTopBlurState(
+    state: androidx.compose.foundation.lazy.LazyListState,
+    fraction: Float = 0.6f,
+): State<Float> {
+    return remember(state, fraction) {
+        androidx.compose.runtime.derivedStateOf {
+            if (state.firstVisibleItemIndex > 0) return@derivedStateOf 1f
+            val header = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
+            val span = (header?.size ?: 0) * fraction
+            if (span <= 0f) 0f
+            else (state.firstVisibleItemScrollOffset / span).coerceIn(0f, 1f)
+        }
+    }
+}
+
+@Composable
 fun rememberHeroTopBlur(
     state: androidx.compose.foundation.lazy.LazyListState,
     // Blur reaches full strength once the hero header has scrolled this fraction
@@ -110,15 +129,7 @@ fun rememberHeroTopBlur(
     // header's actual height.
     fraction: Float = 0.6f,
 ): Float {
-    val progress by remember(state) {
-        androidx.compose.runtime.derivedStateOf {
-            if (state.firstVisibleItemIndex > 0) return@derivedStateOf 1f
-            val header = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
-            val span = (header?.size ?: 0) * fraction
-            if (span <= 0f) 0f
-            else (state.firstVisibleItemScrollOffset / span).coerceIn(0f, 1f)
-        }
-    }
+    val progress by rememberHeroTopBlurState(state, fraction)
     return progress
 }
 
@@ -175,19 +186,24 @@ fun Color.asDeepTint(): Color {
  * lands in its own memory cache, so a second caller pays a lookup rather than a fetch.
  */
 suspend fun heroTintOf(context: Context, url: String): Color? {
-    heroTintCache.get(url)?.let { return it }
-    return withContext(Dispatchers.IO) {
+    return ArtworkProcessing.cached(
+        key = "heroTint:$url",
+        lookup = { heroTintCache.get(url) },
+    ) {
         try {
-            val request = ImageRequest.Builder(context)
-                .data(url)
-                .size(100, 100)
-                .allowHardware(false)
-                .build()
-            context.imageLoader.execute(request).image?.toBitmap()
-                ?.extractThemeColor()?.asDeepTint()
-                // Not cached on a miss: a later visit with a working network should still
-                // get the real artwork colour rather than a stand-in pinned forever.
-                ?.also { heroTintCache.put(url, it) }
+            val bitmap = withContext(Dispatchers.IO) {
+                val request = ImageRequest.Builder(context)
+                    .data(url)
+                    .size(100, 100)
+                    .allowHardware(false)
+                    .build()
+                context.imageLoader.execute(request).image?.toBitmap()
+            } ?: return@cached null
+            withContext(ArtworkProcessing.dispatcher) {
+                bitmap.extractThemeColor().asDeepTint()
+            }.also { heroTintCache.put(url, it) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -370,6 +386,8 @@ fun HeroBackground(
     bottomGradient: Boolean = false,
     // 0..1 — extra blur ramped onto the crisp upper artwork as the list scrolls up.
     topBlurProgress: Float = 0f,
+    // Optional draw-phase state overload so scrolling never recomposes HeroBackground.
+    topBlurProgressState: State<Float>? = null,
     // Pull-to-zoom scale for the hero artwork (1 = rest; >1 while overscrolling the top).
     heroScale: Float = 1f,
     content: @Composable BoxScope.() -> Unit = {},
@@ -393,39 +411,36 @@ fun HeroBackground(
                 )
 
                 if (blurArtwork) {
-                    // Blurred lower layer: fills behind the list and dissolves
-                    // into the tint (the primary-color gradient) toward the
-                    // bottom. Decoded at low resolution — a 48dp blur erases all
-                    // detail, so a ~160px source is visually identical to full-res
-                    // while cutting decode time and bitmap memory dramatically.
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(heroSource.url)
-                            .size(160)
-                            .build(),
+                    // Blurred lower layer baked once per source on Default CPU pool.
+                    BlurredBackdropImage(
+                        model = heroSource.url,
+                        screenBlurRadiusDp = HeroBlurRadius.value,
+                        decodeSize = 160,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        onReady = { visible = true },
                         modifier = Modifier
                             .fillMaxSize()
-                            .blur(HeroBlurRadius)
                             .graphicsLayer {
                                 this.alpha = alpha
                                 scaleX = heroScale
                                 scaleY = heroScale
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(Color.Black, Color.Transparent),
-                                        startY = size.height * 0.5f,
-                                        endY = size.height,
-                                    ),
-                                    blendMode = BlendMode.DstIn,
+                            .drawWithCache {
+                                val fadeBrush = Brush.verticalGradient(
+                                    colors = listOf(Color.Black, Color.Transparent),
+                                    startY = size.height * 0.5f,
+                                    endY = size.height,
                                 )
+                                onDrawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = fadeBrush,
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
                             },
-                        onSuccess = { visible = true },
                     )
                     // Sharp upper layer: the top half stays crisp, then dissolves
                     // so the blur takes over from roughly where the list begins.
@@ -440,21 +455,25 @@ fun HeroBackground(
                             .graphicsLayer {
                                 // Cross-fade to the pre-blurred layer underneath as you
                                 // scroll — no per-frame RenderEffect, so it stays smooth.
-                                this.alpha = alpha * (1f - topBlurProgress.coerceIn(0f, 1f))
+                                val blurProgress = (topBlurProgressState?.value ?: topBlurProgress).coerceIn(0f, 1f)
+                                this.alpha = alpha * (1f - blurProgress)
                                 scaleX = heroScale
                                 scaleY = heroScale
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(Color.Black, Color.Transparent),
-                                        startY = size.height * 0.35f,
-                                        endY = size.height * 0.6f,
-                                    ),
-                                    blendMode = BlendMode.DstIn,
+                            .drawWithCache {
+                                val sharpFadeBrush = Brush.verticalGradient(
+                                    colors = listOf(Color.Black, Color.Transparent),
+                                    startY = size.height * 0.35f,
+                                    endY = size.height * 0.6f,
                                 )
+                                onDrawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = sharpFadeBrush,
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
                             },
                     )
                     }

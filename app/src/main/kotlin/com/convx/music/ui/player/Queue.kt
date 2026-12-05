@@ -9,9 +9,11 @@ import android.annotation.SuppressLint
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,7 +43,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +56,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,8 +73,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Slider
-import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -80,6 +81,8 @@ import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
@@ -94,20 +97,26 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -115,45 +124,63 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.navigation.NavController
+import com.convx.music.LocalDatabase
 import com.convx.music.LocalListenTogetherManager
 import com.convx.music.LocalPlayerConnection
 import com.convx.music.R
+import com.convx.music.constants.AutoDjMixingEnabledKey
+import com.convx.music.constants.AutoLoadMoreKey
 import com.convx.music.constants.ListItemHeight
 import com.convx.music.constants.PlayerBackgroundStyle
 import com.convx.music.constants.QueueEditLockKey
 import com.convx.music.constants.ShowCommentButtonKey
+import com.convx.music.constants.SimilarContent
 import com.convx.music.constants.UseNewPlayerDesignKey
 import com.convx.music.extensions.metadata
 import com.convx.music.extensions.move
+import com.convx.music.extensions.toMediaItem
 import com.convx.music.extensions.toggleRepeatMode
 import com.convx.music.listentogether.RoomRole
 import com.convx.music.models.MediaMetadata
 import com.convx.music.ui.component.ActionPromptDialog
 import com.convx.music.ui.component.BottomSheet
 import com.convx.music.ui.component.BottomSheetState
+import com.convx.music.ui.component.GlassComponent
 import com.convx.music.ui.component.LocalBottomSheetPageState
+import com.convx.music.ui.component.LocalDialogDarkGlass
+import com.convx.music.ui.component.LocalGlassEffectConfig
 import com.convx.music.ui.component.LocalMenuState
+import com.convx.music.ui.component.LocalPlayerPopoverHost
 import com.convx.music.ui.component.MediaMetadataListItem
+import com.convx.music.ui.component.PopoverAnchorRect
 import com.convx.music.ui.component.SleepTimerDialog
+import com.convx.music.ui.component.captureAnchorBounds
+import com.convx.music.ui.component.isGlassAllowed
+import com.convx.music.ui.component.liquidGlass
+import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
 import com.convx.music.ui.component.thumbnailPx
+import com.convx.music.ui.menu.AddToPlaylistDialog
 import com.convx.music.ui.menu.PlayerMenu
 import com.convx.music.ui.menu.QueueMenu
 import com.convx.music.ui.menu.SelectionMediaMetadataMenu
 import com.convx.music.ui.screens.CommentSheet
 import com.convx.music.ui.utils.ShowMediaInfo
+import com.convx.music.ui.utils.fadingEdge
+import com.convx.music.ui.utils.pressWobble
 import com.convx.music.utils.listItemShape
 import com.convx.music.utils.makeTimeString
 import com.convx.music.utils.rememberPreference
-import androidx.compose.material.icons.Icons
-import androidx.compose.runtime.produceState
+import com.music.innertube.YouTube
 import android.content.IntentFilter
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -165,8 +192,10 @@ import android.os.Handler
 import android.os.Looper
 import com.convx.music.vivimusic.isBluetoothHeadphoneConnected
 import com.convx.music.vivimusic.AudioDeviceBottomSheet
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import sh.calvin.reorderable.ReorderableItem
@@ -177,6 +206,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Size as CoilSize
 import kotlinx.coroutines.coroutineScope
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @SuppressLint("UnrememberedMutableState")
@@ -195,6 +225,8 @@ fun QueuePage(
     showInlineLyrics: Boolean = false,
     playerBackground: PlayerBackgroundStyle = PlayerBackgroundStyle.DEFAULT,
     onToggleLyrics: () -> Unit = {},
+    controlsVisible: Boolean = true,
+    onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
 ) {
     Queue(
         state = null,
@@ -211,6 +243,8 @@ fun QueuePage(
         playerBackground = playerBackground,
         onToggleLyrics = onToggleLyrics,
         isSheet = false,
+        controlsVisible = controlsVisible,
+        onControlsVisibilityChange = onControlsVisibilityChange,
     )
 }
 
@@ -232,6 +266,8 @@ fun Queue(
     playerBackground: PlayerBackgroundStyle = PlayerBackgroundStyle.DEFAULT,
     onToggleLyrics: () -> Unit = {},
     isSheet: Boolean = state != null,
+    controlsVisible: Boolean = true,
+    onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -317,7 +353,7 @@ fun Queue(
 
     var inSelectMode by rememberSaveable { mutableStateOf(false) }
     val selection = rememberSaveable(
-        saver = listSaver<MutableList<String>, String>(
+        saver = listSaver<MutableList<Int>, Int>(
             save = { it.toList() },
             restore = { it.toMutableStateList() }
         )
@@ -469,7 +505,7 @@ fun Queue(
                         onClick = {
                             coroutineScope.launch {
                                 lazyListState.animateScrollToItem(
-                                    if (shuffleModeEnabledInside) currentWindowIndex else 0,
+                                    (if (shuffleModeEnabledInside) currentWindowIndex else 0).coerceAtLeast(0),
                                 )
                             }.invokeOnCompletion {
                                 playerConnection.player.shuffleModeEnabled = !shuffleModeEnabledInside
@@ -713,6 +749,8 @@ fun Queue(
             playerBackground = playerBackground,
             onToggleLyrics = onToggleLyrics,
             isSheet = true,
+            controlsVisible = controlsVisible,
+            onControlsVisibilityChange = onControlsVisibilityChange,
         )
     }
 } else {
@@ -734,6 +772,8 @@ fun Queue(
             playerBackground = playerBackground,
             onToggleLyrics = onToggleLyrics,
             isSheet = false,
+            controlsVisible = controlsVisible,
+            onControlsVisibilityChange = onControlsVisibilityChange,
         )
     }
 }
@@ -764,12 +804,16 @@ private fun BoxScope.QueueMainContent(
     playerBackground: PlayerBackgroundStyle,
     onToggleLyrics: () -> Unit,
     isSheet: Boolean,
+    controlsVisible: Boolean = true,
+    onControlsVisibilityChange: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val clipboardManager = LocalClipboard.current
     val menuState = LocalMenuState.current
     val bottomSheetPageState = LocalBottomSheetPageState.current
+    val popoverHost = LocalPlayerPopoverHost.current
+    val database = LocalDatabase.current
     val coroutineScope = rememberCoroutineScope()
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
@@ -783,6 +827,46 @@ private fun BoxScope.QueueMainContent(
     val listenTogetherRoleState = listenTogetherManager?.role?.collectAsState(initial = com.convx.music.listentogether.RoomRole.NONE)
     val canControlTogether = listenTogetherManager?.canControl?.collectAsState(initial = true)
     val isListenTogetherGuest = canControlTogether?.value == false
+    var autoLoadMore by rememberPreference(AutoLoadMoreKey, defaultValue = true)
+    var similarContent by rememberPreference(SimilarContent, defaultValue = true)
+    var autoDjEnabled by rememberPreference(AutoDjMixingEnabledKey, defaultValue = false)
+    var crossfadeEnabled by rememberPreference(com.convx.music.constants.CrossfadeEnabledKey, defaultValue = false)
+    val isAutoplayEnabled = autoLoadMore || similarContent
+    var queueItemForPlaylistDialog by remember { mutableStateOf<MediaMetadata?>(null) }
+
+    queueItemForPlaylistDialog?.let { selectedMeta ->
+        androidx.compose.runtime.CompositionLocalProvider(LocalDialogDarkGlass provides true) {
+            AddToPlaylistDialog(
+                isVisible = true,
+                onGetSong = {
+                    database.withTransaction {
+                        insert(selectedMeta)
+                    }
+                    listOf(selectedMeta.id)
+                },
+                onDismiss = { queueItemForPlaylistDialog = null },
+            )
+        }
+    }
+
+    val latestControlsVisible by rememberUpdatedState(controlsVisible)
+    val latestOnControlsVisibilityChange by rememberUpdatedState(onControlsVisibilityChange)
+
+    LaunchedEffect(lazyListState) {
+        snapshotFlow {
+            Triple(
+                lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0,
+                lazyListState.canScrollForward,
+                lazyListState.canScrollBackward,
+            )
+        }
+            .distinctUntilChanged()
+            .collect { (atTop, canForward, canBackward) ->
+                if (atTop || (!canForward && !canBackward)) {
+                    latestOnControlsVisibilityChange?.invoke(true)
+                }
+            }
+    }
     val castHandler = remember(playerConnection) {
         try {
             playerConnection.service.castConnectionHandler
@@ -795,7 +879,7 @@ private fun BoxScope.QueueMainContent(
 
     var inSelectMode by rememberSaveable { mutableStateOf(false) }
     val selection = rememberSaveable(
-        saver = listSaver<MutableList<String>, String>(
+        saver = listSaver<MutableList<Int>, Int>(
             save = { it.toList() },
             restore = { it.toMutableStateList() }
         )
@@ -818,7 +902,7 @@ private fun BoxScope.QueueMainContent(
         val mutableQueueWindows = remember { mutableStateListOf<Timeline.Window>() }
         val queueLength =
             remember(queueWindows) {
-                queueWindows.sumOf { it.mediaItem.metadata!!.duration }
+                queueWindows.sumOf { it.mediaItem.metadata?.duration ?: 0 }
             }
 
         val headerItems = 1
@@ -839,6 +923,7 @@ private fun BoxScope.QueueMainContent(
                 )
             ).asPaddingValues()
         ) { from, to ->
+            if (mutableQueueWindows.isEmpty()) return@rememberReorderableLazyListState
             val currentDragInfo = dragInfo
             dragInfo = if (currentDragInfo == null) {
                 from.index to to.index
@@ -934,12 +1019,16 @@ private fun BoxScope.QueueMainContent(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
+                        val sheetThumbPx = thumbnailPx(48.dp)
+                        val sheetThumbRequest = remember(context, mediaMetadata?.thumbnailUrl, sheetThumbPx) {
+                            ImageRequest.Builder(context)
                                 .data(mediaMetadata?.thumbnailUrl)
-                                .size(CoilSize(thumbnailPx(48.dp), thumbnailPx(48.dp)))
+                                .size(CoilSize(sheetThumbPx, sheetThumbPx))
                                 .crossfade(false)
-                                .build(),
+                                .build()
+                        }
+                        AsyncImage(
+                            model = sheetThumbRequest,
                             contentDescription = null,
                             modifier = Modifier
                                 .size(48.dp)
@@ -1030,66 +1119,55 @@ private fun BoxScope.QueueMainContent(
                     }
                 }
 
-                FlowRow(
+                val glassConfig = LocalGlassEffectConfig.current
+                val usePillGlass = !isSheet && isGlassAllowed() && glassConfig.isEnabledFor(GlassComponent.PLAYER)
+                Row(
                     modifier = Modifier
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                         .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ToggleButton(
-                        checked = shuffleModeEnabled,
-                        onCheckedChange = { checked ->
+                    QueueModePill(
+                        active = shuffleModeEnabled,
+                        enabled = !isListenTogetherGuest,
+                        useGlass = usePillGlass,
+                        contentBaseColor = TextBackgroundColor,
+                        onClick = {
+                            val nextChecked = !shuffleModeEnabled
                             coroutineScope.launch {
                                 lazyListState.animateScrollToItem(
-                                    if (shuffleModeEnabled) currentWindowIndex else 0,
+                                    (if (shuffleModeEnabled) currentWindowIndex else 0).coerceAtLeast(0),
                                 )
                             }.invokeOnCompletion {
-                                playerConnection.player.shuffleModeEnabled = checked
+                                playerConnection.player.shuffleModeEnabled = nextChecked
                             }
                         },
-                        enabled = !isListenTogetherGuest,
-                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                        colors = ToggleButtonDefaults.toggleButtonColors(
-                            containerColor = TextBackgroundColor.copy(alpha = 0.12f),
-                            contentColor = TextBackgroundColor.copy(alpha = 0.85f),
-                            checkedContainerColor = TextBackgroundColor.copy(alpha = 0.35f),
-                            checkedContentColor = TextBackgroundColor
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(56.dp),
-                    ) {
+                        modifier = Modifier.weight(1f),
+                    ) { tint ->
                         Icon(
                             painter = painterResource(R.drawable.shuffle),
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
+                            contentDescription = stringResource(R.string.shuffle),
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
                         )
-                        Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                        Text(
-                            text = stringResource(R.string.shuffle),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                            )
                     }
 
-                    ToggleButton(
-                        checked = repeatMode != Player.REPEAT_MODE_OFF,
-                        onCheckedChange = {
+                    val repeatTooltip = when (repeatMode) {
+                        Player.REPEAT_MODE_ALL -> stringResource(R.string.repeat_mode_all)
+                        Player.REPEAT_MODE_ONE -> stringResource(R.string.repeat_mode_one)
+                        else -> stringResource(R.string.repeat_mode_off)
+                    }
+                    QueueModePill(
+                        active = repeatMode != Player.REPEAT_MODE_OFF,
+                        enabled = !isListenTogetherGuest,
+                        useGlass = usePillGlass,
+                        contentBaseColor = TextBackgroundColor,
+                        onClick = {
                             playerConnection.player.toggleRepeatMode()
                         },
-                        enabled = !isListenTogetherGuest,
-                        shapes = ButtonGroupDefaults.connectedMiddleButtonShapes(),
-                        colors = ToggleButtonDefaults.toggleButtonColors(
-                            containerColor = TextBackgroundColor.copy(alpha = 0.12f),
-                            contentColor = TextBackgroundColor.copy(alpha = 0.85f),
-                            checkedContainerColor = TextBackgroundColor.copy(alpha = 0.35f),
-                            checkedContentColor = TextBackgroundColor
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(56.dp),
-                    ) {
+                        modifier = Modifier.weight(1f),
+                    ) { tint ->
                         Icon(
                             painter = painterResource(
                                 when (repeatMode) {
@@ -1098,50 +1176,53 @@ private fun BoxScope.QueueMainContent(
                                     else -> R.drawable.repeat
                                 }
                             ),
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                        Text(
-                            text = stringResource(R.string.repeat),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            contentDescription = repeatTooltip,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
 
-                    ToggleButton(
-                        checked = false,
-                        onCheckedChange = {
-                            Toast.makeText(context, context.getString(R.string.starting_radio), Toast.LENGTH_SHORT).show()
-                            playerConnection.startRadioSeamlessly()
-                        },
+                    QueueModePill(
+                        active = isAutoplayEnabled,
                         enabled = !isListenTogetherGuest,
-                        shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                        colors = ToggleButtonDefaults.toggleButtonColors(
-                            containerColor = TextBackgroundColor.copy(alpha = 0.12f),
-                            contentColor = TextBackgroundColor.copy(alpha = 0.85f),
-                            checkedContainerColor = TextBackgroundColor.copy(alpha = 0.35f),
-                            checkedContentColor = TextBackgroundColor
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(56.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                painter = painterResource(R.drawable.radio),
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                            Text(
-                                text = stringResource(R.string.start_an_radio),
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        useGlass = usePillGlass,
+                        contentBaseColor = TextBackgroundColor,
+                        onClick = {
+                            val nextState = !isAutoplayEnabled
+                            autoLoadMore = nextState
+                            similarContent = nextState
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { tint ->
+                        Icon(
+                            imageVector = Icons.Rounded.AllInclusive,
+                            contentDescription = stringResource(R.string.auto_load_more),
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+
+                    val automixDesc = stringResource(R.string.popover_automix)
+                    QueueModePill(
+                        active = autoDjEnabled && crossfadeEnabled,
+                        enabled = !isListenTogetherGuest,
+                        useGlass = usePillGlass,
+                        contentBaseColor = TextBackgroundColor,
+                        onClick = {
+                            val nextAutoMix = !(autoDjEnabled && crossfadeEnabled)
+                            autoDjEnabled = nextAutoMix
+                            if (nextAutoMix) {
+                                crossfadeEnabled = true
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { tint ->
+                        Icon(
+                            painter = painterResource(R.drawable.ic_automix),
+                            contentDescription = automixDesc,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 }
 
@@ -1173,6 +1254,33 @@ private fun BoxScope.QueueMainContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val radioDescription = stringResource(R.string.start_an_radio)
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+                            tooltip = { PlainTooltip { Text(radioDescription) } },
+                            state = rememberTooltipState(),
+                        ) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    Toast.makeText(context, context.getString(R.string.starting_radio), Toast.LENGTH_SHORT).show()
+                                    playerConnection.startRadioSeamlessly()
+                                },
+                                enabled = !isListenTogetherGuest,
+                                modifier = Modifier.size(38.dp),
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = TextBackgroundColor.copy(alpha = 0.14f),
+                                    contentColor = TextBackgroundColor,
+                                )
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.radio),
+                                    contentDescription = radioDescription,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
                         val lockDescription = if (locked) stringResource(R.string.unlock_queue) else stringResource(R.string.lock_queue)
                         TooltipBox(
                             positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
@@ -1239,11 +1347,11 @@ private fun BoxScope.QueueMainContent(
                     exit = fadeOut() + shrinkVertically(),
                 ) {
                     val selectedSongs = remember(selection.toList(), mutableQueueWindows) {
-                        mutableQueueWindows.filter { it.mediaItem.mediaId in selection }
+                        mutableQueueWindows.filter { it.uid.hashCode() in selection }
                             .mapNotNull { it.mediaItem.metadata }
                     }
                     val selectedItems = remember(selection.toList(), mutableQueueWindows) {
-                        mutableQueueWindows.filter { it.mediaItem.mediaId in selection }
+                        mutableQueueWindows.filter { it.uid.hashCode() in selection }
                     }
                     val count = selection.size
                     Row(
@@ -1272,7 +1380,10 @@ private fun BoxScope.QueueMainContent(
                                 } else {
                                     selection.clear()
                                     mutableQueueWindows.forEach {
-                                        selection.add(it.mediaItem.mediaId)
+                                        val uidKey = it.uid.hashCode()
+                                        if (uidKey !in selection) {
+                                            selection.add(uidKey)
+                                        }
                                     }
                                 }
                             }
@@ -1300,6 +1411,58 @@ private fun BoxScope.QueueMainContent(
                 }
             }
 
+            val queueScrollConnection = remember(state, isSheet, onControlsVisibilityChange) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (
+                            source == NestedScrollSource.UserInput &&
+                            onControlsVisibilityChange != null &&
+                            abs(available.y) > 0.5f
+                        ) {
+                            val next = resolveQueueControlsVisible(
+                                currentlyVisible = latestControlsVisible,
+                                canScrollForward = lazyListState.canScrollForward,
+                                canScrollBackward = lazyListState.canScrollBackward,
+                                firstVisibleItemIndex = lazyListState.firstVisibleItemIndex,
+                                firstVisibleItemScrollOffset = lazyListState.firstVisibleItemScrollOffset,
+                                userScrollDeltaY = available.y,
+                            )
+                            if (next != latestControlsVisible) {
+                                latestOnControlsVisibilityChange?.invoke(next)
+                            }
+                        }
+                        return if (isSheet && state != null) {
+                            state.preUpPostDownNestedScrollConnection.onPreScroll(available, source)
+                        } else {
+                            Offset.Zero
+                        }
+                    }
+
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource,
+                    ): Offset = if (isSheet && state != null) {
+                        state.preUpPostDownNestedScrollConnection.onPostScroll(consumed, available, source)
+                    } else {
+                        Offset.Zero
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity = if (isSheet && state != null) {
+                        state.preUpPostDownNestedScrollConnection.onPreFling(available)
+                    } else {
+                        Velocity.Zero
+                    }
+
+                    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                        if (isSheet && state != null) {
+                            state.preUpPostDownNestedScrollConnection.onPostFling(consumed, available)
+                        } else {
+                            Velocity.Zero
+                        }
+                }
+            }
+
             Box(modifier = Modifier.weight(1f).clipToBounds()) {
                 LazyColumn(
                     state = lazyListState,
@@ -1309,18 +1472,13 @@ private fun BoxScope.QueueMainContent(
                             .add(
                                 WindowInsets(
                                     top = 8.dp,
-                                    bottom = ListItemHeight + 8.dp,
+                                    bottom = if (isSheet) ListItemHeight + 8.dp else 40.dp,
                                 ),
                             ).asPaddingValues(),
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(
-                            if (isSheet && state != null) {
-                                Modifier.nestedScroll(state.preUpPostDownNestedScrollConnection)
-                            } else {
-                                Modifier
-                            }
-                        )
+                        .fadingEdge(top = 12.dp, bottom = 80.dp)
+                        .nestedScroll(queueScrollConnection)
                 ) {
                     item(key = "queue_top_spacer") {
                         Spacer(
@@ -1334,6 +1492,7 @@ private fun BoxScope.QueueMainContent(
                     itemsIndexed(
                         items = mutableQueueWindows,
                         key = { _, item -> item.uid.hashCode() },
+                        contentType = { _, _ -> "queue_item" },
                     ) { index, window ->
                         ReorderableItem(
                             state = reorderableState,
@@ -1369,10 +1528,16 @@ private fun BoxScope.QueueMainContent(
                                         )
                                         if (snackbarResult == SnackbarResult.ActionPerformed) {
                                             playerConnection.player.addMediaItem(currentItem.mediaItem)
-                                            playerConnection.player.moveMediaItem(
-                                                mutableQueueWindows.size,
-                                                currentItem.firstPeriodIndex,
-                                            )
+                                            val addedIndex = playerConnection.player.mediaItemCount - 1
+                                            if (addedIndex >= 0) {
+                                                val targetIndex = currentItem.firstPeriodIndex.coerceIn(0, addedIndex)
+                                                if (addedIndex != targetIndex) {
+                                                    playerConnection.player.moveMediaItem(
+                                                        addedIndex,
+                                                        targetIndex,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1381,21 +1546,23 @@ private fun BoxScope.QueueMainContent(
                                 }
                             }
 
+                            val uidKey = window.uid.hashCode()
                             val onCheckedChange: (Boolean) -> Unit = {
                                 if (it) {
-                                    selection.add(window.mediaItem.mediaId)
+                                    if (uidKey !in selection) selection.add(uidKey)
                                 } else {
-                                    selection.remove(window.mediaItem.mediaId)
+                                    selection.remove(uidKey)
                                 }
                             }
 
+                            val itemMetadata = window.mediaItem.metadata ?: return@ReorderableItem
                             val content: @Composable () -> Unit = {
                                 Row(
                                     horizontalArrangement = Arrangement.Center,
                                     modifier = Modifier.animateItem(),
                                 ) {
                                     MediaMetadataListItem(
-                                        mediaMetadata = window.mediaItem.metadata!!,
+                                        mediaMetadata = itemMetadata,
                                         isSelected = false,
                                         isActive = isActive,
                                         isPlaying = isPlaying && isActive,
@@ -1406,27 +1573,79 @@ private fun BoxScope.QueueMainContent(
                                         trailingContent = {
                                             if (inSelectMode) {
                                                 Checkbox(
-                                                    checked = window.mediaItem.mediaId in selection,
+                                                    checked = uidKey in selection,
                                                     onCheckedChange = onCheckedChange
                                                 )
                                             } else {
                                                 if (!isListenTogetherGuest) {
-                                                    IconButton(
-                                                        onClick = {
-                                                            menuState.show {
-                                                                QueueMenu(
-                                                                    mediaMetadata = window.mediaItem.metadata!!,
-                                                                    navController = navController,
-                                                                    playerBottomSheetState = playerBottomSheetState,
-                                                                    onShowDetailsDialog = {
-                                                                        window.mediaItem.mediaId.let {
-                                                                            bottomSheetPageState.show {
-                                                                                ShowMediaInfo(it)
-                                                                            }
+                                                    val itemMenuAnchorRef = remember { arrayOfNulls<PopoverAnchorRect>(1) }
+                                                    val openFullQueueMenu = {
+                                                        menuState.show {
+                                                            QueueMenu(
+                                                                mediaMetadata = itemMetadata,
+                                                                navController = navController,
+                                                                playerBottomSheetState = playerBottomSheetState,
+                                                                onShowDetailsDialog = {
+                                                                    window.mediaItem.mediaId.let {
+                                                                        bottomSheetPageState.show {
+                                                                            ShowMediaInfo(it)
                                                                         }
-                                                                    },
-                                                                    onDismiss = menuState::dismiss,
-                                                                )
+                                                                    }
+                                                                },
+                                                                onDismiss = menuState::dismiss,
+                                                            )
+                                                        }
+                                                    }
+                                                    IconButton(
+                                                        modifier = Modifier.captureAnchorBounds { itemMenuAnchorRef[0] = it },
+                                                        onClick = {
+                                                            val anchor = itemMenuAnchorRef[0]
+                                                            val meta = window.mediaItem.metadata
+                                                            if (popoverHost != null && anchor != null && meta != null) {
+                                                                val firstArtistId = meta.artists.firstOrNull()?.id
+                                                                val albumId = meta.album?.id
+                                                                popoverHost.show(anchor) { dismiss ->
+                                                                    QueueItemQuickPopoverContent(
+                                                                        mediaMetadata = meta,
+                                                                        canRemoveFromQueue = !locked,
+                                                                        onPlayNext = {
+                                                                            playerConnection.playNext(meta.toMediaItem())
+                                                                        },
+                                                                        onAddToPlaylist = {
+                                                                            queueItemForPlaylistDialog = meta
+                                                                        },
+                                                                        onOpenArtist = firstArtistId?.let { artistId ->
+                                                                            {
+                                                                                navController.navigate("artist/${android.net.Uri.encode(artistId)}")
+                                                                                playerBottomSheetState.collapseSoft()
+                                                                            }
+                                                                        },
+                                                                        onSelectArtist = { artistId ->
+                                                                            navController.navigate("artist/${android.net.Uri.encode(artistId)}")
+                                                                            playerBottomSheetState.collapseSoft()
+                                                                        },
+                                                                        onOpenAlbum = albumId?.let { id ->
+                                                                            {
+                                                                                navController.navigate("album/${android.net.Uri.encode(id)}")
+                                                                                playerBottomSheetState.collapseSoft()
+                                                                            }
+                                                                        },
+                                                                        onShowDetails = {
+                                                                            bottomSheetPageState.show {
+                                                                                ShowMediaInfo(meta.id)
+                                                                            }
+                                                                        },
+                                                                        onRemoveFromQueue = {
+                                                                            val periodIdx = window.firstPeriodIndex
+                                                                            if (periodIdx in 0 until playerConnection.player.mediaItemCount) {
+                                                                                playerConnection.player.removeMediaItem(periodIdx)
+                                                                            }
+                                                                        },
+                                                                        onDismiss = dismiss,
+                                                                    )
+                                                                }
+                                                            } else {
+                                                                openFullQueueMenu()
                                                             }
                                                         }
                                                     ) {
@@ -1456,7 +1675,7 @@ private fun BoxScope.QueueMainContent(
                                                 .combinedClickable(
                                                     onClick = {
                                                         if (inSelectMode) {
-                                                            onCheckedChange(window.mediaItem.mediaId !in selection)
+                                                            onCheckedChange(uidKey !in selection)
                                                         } else if (!isListenTogetherGuest) {
                                                             if (index == currentWindowIndex) {
                                                                 if (isCasting) {
@@ -1529,13 +1748,34 @@ private fun BoxScope.QueueMainContent(
 
                         itemsIndexed(
                             items = automix,
-                            key = { _, it -> it.mediaId },
+                            key = { index, it -> "${it.mediaId}_$index" },
+                            contentType = { _, _ -> "automix_item" },
                         ) { index, item ->
+                            val automixMeta = item.metadata ?: return@itemsIndexed
+                            val automixAnchorRef = remember { arrayOfNulls<PopoverAnchorRect>(1) }
                             Row(
                                 horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier.captureAnchorBounds { automixAnchorRef[0] = it },
                             ) {
+                                val openFullAutomixMenu = {
+                                    menuState.show {
+                                        QueueMenu(
+                                            mediaMetadata = automixMeta,
+                                            navController = navController,
+                                            playerBottomSheetState = playerBottomSheetState,
+                                            onShowDetailsDialog = {
+                                                item.mediaId.let {
+                                                    bottomSheetPageState.show {
+                                                        ShowMediaInfo(it)
+                                                    }
+                                                }
+                                            },
+                                            onDismiss = menuState::dismiss,
+                                        )
+                                    }
+                                }
                                 MediaMetadataListItem(
-                                    mediaMetadata = item.metadata!!,
+                                    mediaMetadata = automixMeta,
                                     shape = listItemShape(index, automix.size),
                                     flat = true,
                                     titleColor = TextBackgroundColor,
@@ -1576,20 +1816,48 @@ private fun BoxScope.QueueMainContent(
                                             .combinedClickable(
                                                 onClick = {},
                                                 onLongClick = {
-                                                    menuState.show {
-                                                        QueueMenu(
-                                                            mediaMetadata = item.metadata!!,
-                                                            navController = navController,
-                                                            playerBottomSheetState = playerBottomSheetState,
-                                                            onShowDetailsDialog = {
-                                                                item.mediaId.let {
-                                                                    bottomSheetPageState.show {
-                                                                        ShowMediaInfo(it)
+                                                    val anchor = automixAnchorRef[0]
+                                                    val meta = item.metadata
+                                                    if (popoverHost != null && anchor != null && meta != null) {
+                                                        val firstArtistId = meta.artists.firstOrNull()?.id
+                                                        val albumId = meta.album?.id
+                                                        popoverHost.show(anchor) { dismiss ->
+                                                            QueueItemQuickPopoverContent(
+                                                                mediaMetadata = meta,
+                                                                canRemoveFromQueue = false,
+                                                                onPlayNext = {
+                                                                    playerConnection.service.playNextAutomix(item, index)
+                                                                },
+                                                                onAddToPlaylist = {
+                                                                    queueItemForPlaylistDialog = meta
+                                                                },
+                                                                onOpenArtist = firstArtistId?.let { artistId ->
+                                                                    {
+                                                                        navController.navigate("artist/${android.net.Uri.encode(artistId)}")
+                                                                        playerBottomSheetState.collapseSoft()
                                                                     }
-                                                                }
-                                                            },
-                                                            onDismiss = menuState::dismiss,
-                                                        )
+                                                                },
+                                                                onSelectArtist = { artistId ->
+                                                                    navController.navigate("artist/${android.net.Uri.encode(artistId)}")
+                                                                    playerBottomSheetState.collapseSoft()
+                                                                },
+                                                                onOpenAlbum = albumId?.let { id ->
+                                                                    {
+                                                                        navController.navigate("album/${android.net.Uri.encode(id)}")
+                                                                        playerBottomSheetState.collapseSoft()
+                                                                    }
+                                                                },
+                                                                onShowDetails = {
+                                                                    bottomSheetPageState.show {
+                                                                        ShowMediaInfo(meta.id)
+                                                                    }
+                                                                },
+                                                                onRemoveFromQueue = {},
+                                                                onDismiss = dismiss,
+                                                            )
+                                                        }
+                                                    } else {
+                                                        openFullAutomixMenu()
                                                     }
                                                 },
                                             )
@@ -1694,4 +1962,82 @@ private fun PlayerQueueButton(
         }
     }
 }
+
+@Composable
+private fun QueueModePill(
+    active: Boolean,
+    enabled: Boolean,
+    useGlass: Boolean,
+    contentBaseColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: @Composable (tint: Color) -> Unit,
+) {
+    val pillShape = CircleShape
+    val glassConfig = LocalGlassEffectConfig.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val activeIconColor = if (contentBaseColor.luminance() > 0.5f) Color(0xFF111111) else Color.White
+    val bgColor by animateColorAsState(
+        targetValue = if (active) contentBaseColor else Color.Transparent,
+        animationSpec = tween(220),
+        label = "queueModePillBg",
+    )
+    val iconColor by animateColorAsState(
+        targetValue = if (active) activeIconColor else contentBaseColor,
+        animationSpec = tween(220),
+        label = "queueModePillIcon",
+    )
+    val glassFallbackTint = if (contentBaseColor.luminance() > 0.5f) {
+        Color(0xFF1E1E22).copy(alpha = 0.34f)
+    } else {
+        contentBaseColor.copy(alpha = 0.12f)
+    }
+    val surfaceModifier = when {
+        active -> Modifier
+            .clip(pillShape)
+            .background(bgColor, pillShape)
+        useGlass -> Modifier
+            .clip(pillShape)
+            .liquidGlass(
+                config = glassConfig,
+                shape = pillShape,
+                highlightAlpha = 0.28f,
+                backdropScale = 0.75f,
+            )
+            .background(glassFallbackTint, pillShape)
+        else -> Modifier
+            .clip(pillShape)
+            .background(contentBaseColor.copy(alpha = 0.14f), pillShape)
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(42.dp)
+            .pressWobble(interactionSource)
+            .then(surfaceModifier)
+            .then(
+                if (!active) {
+                    Modifier.border(
+                        width = 0.75.dp,
+                        color = contentBaseColor.copy(alpha = 0.22f),
+                        shape = pillShape,
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(bounded = true),
+                onClick = onClick,
+            ),
+    ) {
+        icon(iconColor)
+    }
+}
+
 

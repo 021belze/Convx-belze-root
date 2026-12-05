@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalFocusManager
@@ -153,9 +154,9 @@ fun SearchScreen(
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var showSearchContent by remember { mutableStateOf(false) }
 
-    // Fixed elevated token, not derived from any specific result's thumbnail —
+    // Fixed surface token, not derived from any specific result's thumbnail —
     // safe to override with the user's own picked theme color.
-    val tint = rememberAppBackgroundColor(AppleTokens.BgElevated)
+    val tint = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
     val onTint = AppleTokens.onColor(tint)
     val heroSource = rememberHeroSource(staticArt = null)
     val heroBackdrop = rememberLayerBackdrop {
@@ -170,10 +171,18 @@ fun SearchScreen(
         showDefaultIcon = false,
         modifier = Modifier.fillMaxSize(),
     ) {
-      HomeImageBackground()
+      val localSearchShowing = !(navSearch.query.text.isEmpty() && !navSearch.keyboardActive && !localOnly) &&
+          navSearch.searchSource == SearchSource.LOCAL
+      androidx.compose.runtime.CompositionLocalProvider(
+          com.convx.music.ui.component.LocalHomeVideoBackgroundPaused provides
+              (com.convx.music.ui.component.LocalHomeVideoBackgroundPaused.current || localSearchShowing)
+      ) {
+          HomeImageBackground()
+      }
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
         val chromeShape = ContinuousRoundedRectangle(percent = 50)
-        val accent = com.convx.music.ui.theme.LocalAccentColor.current
+        val rawAccent = com.convx.music.ui.theme.LocalAccentColor.current
+        val activeTabColor = if (kotlin.math.abs(rawAccent.luminance() - tint.luminance()) < 0.18f) onTint else rawAccent
 
         // Space for the floating side bar in tab view (0 otherwise). The hero
         // background stays full-bleed behind the Scaffold; only the foreground —
@@ -222,19 +231,19 @@ fun SearchScreen(
                                 LiquidBottomTab(onClick = { selectedTabIndex = 0 }) {
                                     Text(
                                         text = stringResource(R.string.tab_explore),
-                                        color = if (selectedTabIndex == 0) accent else onTint.copy(alpha = 0.6f),
+                                        color = if (selectedTabIndex == 0) activeTabColor else onTint.copy(alpha = 0.6f),
                                     )
                                 }
                                 LiquidBottomTab(onClick = { selectedTabIndex = 1 }) {
                                     Text(
                                         text = stringResource(R.string.tab_Suggestions),
-                                        color = if (selectedTabIndex == 1) accent else onTint.copy(alpha = 0.6f),
+                                        color = if (selectedTabIndex == 1) activeTabColor else onTint.copy(alpha = 0.6f),
                                     )
                                 }
                                 LiquidBottomTab(onClick = { selectedTabIndex = 2 }) {
                                     Text(
                                         text = stringResource(R.string.tab_album),
-                                        color = if (selectedTabIndex == 2) accent else onTint.copy(alpha = 0.6f),
+                                        color = if (selectedTabIndex == 2) activeTabColor else onTint.copy(alpha = 0.6f),
                                     )
                                 }
                             }
@@ -367,9 +376,13 @@ fun ExploreTabContent(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(LocalContentColor.current.copy(alpha = 0.1f))
                                 .bounceClick {
-                                    navController.navigate(
-                                        "youtube_browse/${item.endpoint.browseId}?params=${item.endpoint.params}"
-                                    )
+                                    val encodedId = android.net.Uri.encode(item.endpoint.browseId)
+                                    val route = if (!item.endpoint.params.isNullOrBlank()) {
+                                        "youtube_browse/$encodedId?params=${android.net.Uri.encode(item.endpoint.params)}"
+                                    } else {
+                                        "youtube_browse/$encodedId"
+                                    }
+                                    navController.navigate(route)
                                     onDismiss()
                                 }
                                 .padding(horizontal = 14.dp)

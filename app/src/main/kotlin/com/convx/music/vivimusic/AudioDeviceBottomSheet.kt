@@ -64,6 +64,7 @@ import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Battery1Bar
 import androidx.compose.material.icons.filled.Battery2Bar
@@ -103,6 +104,7 @@ import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +112,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.media3.exoplayer.offline.Download
+import com.convx.music.LocalDownloadUtil
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -171,29 +175,49 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
 
     val playerConnection = LocalPlayerConnection.current
     val service = playerConnection?.service
+    val downloadUtil = LocalDownloadUtil.current
+    val currentMetadata by playerConnection?.mediaMetadata?.collectAsState()
+        ?: remember { mutableStateOf(null) }
+    val currentSong by playerConnection?.currentSong?.collectAsState(initial = null)
+        ?: remember { mutableStateOf(null) }
+    val isOnline by playerConnection?.isNetworkConnected?.collectAsState()
+        ?: remember { mutableStateOf(false) }
+    val downloads by downloadUtil.downloads.collectAsState()
+    val mediaId = currentMetadata?.id
+    val isDownloaded = mediaId != null && (
+        downloads[mediaId]?.state == Download.STATE_COMPLETED ||
+            currentSong?.song?.isDownloaded == true
+        )
+    val isLocal = currentSong?.song?.isLocal == true || (
+        mediaId != null && (
+            mediaId.startsWith("content://") ||
+                mediaId.startsWith("file://") ||
+                mediaId.startsWith("/")
+            )
+        )
+    val showQualitySelector = !isLocal && isOnline
     var showDevicePopup by remember { mutableStateOf(false) }
+
+    fun refreshDevices() {
+        loadDevices(context, service?.preferredDeviceId, onSuccess = { devices ->
+            audioDevices = devices
+            errorMessage = null
+            isLoading = false
+        }, onError = { error ->
+            errorMessage = error
+            isLoading = false
+        })
+    }
 
     val bluetoothLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            loadDevices(context, service?.preferredDeviceId, onSuccess = { devices ->
-                audioDevices = devices
-                isLoading = false
-            }, onError = { error ->
-                errorMessage = error
-                isLoading = false
-            })
+            refreshDevices()
         } else {
-            errorMessage = context.getString(R.string.bluetooth_permission_required)
-            isLoading = false
+            // Still list non-Bluetooth outputs (phone speaker, wired/USB headsets) cleanly.
+            refreshDevices()
         }
-    }
-
-    fun refreshDevices() {
-        loadDevices(context, service?.preferredDeviceId, onSuccess = { devices ->
-            audioDevices = devices
-        }, onError = {})
     }
 
     DisposableEffect(Unit) {
@@ -214,13 +238,16 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
             }
         }
 
-        context.registerReceiver(
+        androidx.core.content.ContextCompat.registerReceiver(
+            context,
             volumeChangeReceiver,
-            IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+            IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            context.registerReceiver(
+            androidx.core.content.ContextCompat.registerReceiver(
+                context,
                 audioDeviceReceiver,
                 IntentFilter().apply {
                     addAction(AudioManager.ACTION_HEADSET_PLUG)
@@ -228,22 +255,16 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
                     }
-                }
+                },
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
             )
         }
 
-        if (checkBluetoothPermission(context)) {
-            loadDevices(context, service?.preferredDeviceId, onSuccess = { devices ->
-                audioDevices = devices
-                isLoading = false
-            }, onError = { error ->
-                errorMessage = error
-                isLoading = false
-            })
-        } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                bluetoothLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-            }
+        // Always list available audio output devices; BLUETOOTH_CONNECT is only needed for BT battery metadata.
+        service?.refreshNetworkStatus()
+        refreshDevices()
+        if (!checkBluetoothPermission(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            bluetoothLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
         }
 
         val handler = Handler(Looper.getMainLooper())
@@ -271,12 +292,14 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
             }
         }
 
-        context.registerReceiver(
+        androidx.core.content.ContextCompat.registerReceiver(
+            context,
             bluetoothReceiver,
             IntentFilter().apply {
                 addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
                 addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
-            }
+            },
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
         )
 
         val batteryPollingRunnable = object : Runnable {
@@ -288,16 +311,13 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
         handler.postDelayed(batteryPollingRunnable, 30000)
 
         onDispose {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
-                    audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
-                }
-                context.unregisterReceiver(volumeChangeReceiver)
-                context.unregisterReceiver(audioDeviceReceiver)
-                context.unregisterReceiver(bluetoothReceiver)
-                handler.removeCallbacksAndMessages(null)
-            } catch (e: IllegalArgumentException) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
+                runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
             }
+            runCatching { context.unregisterReceiver(volumeChangeReceiver) }
+            runCatching { context.unregisterReceiver(audioDeviceReceiver) }
+            runCatching { context.unregisterReceiver(bluetoothReceiver) }
+            handler.removeCallbacksAndMessages(null)
         }
     }
 
@@ -353,6 +373,9 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(
                             onClick = {
+                                if (!checkBluetoothPermission(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    bluetoothLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                                }
                                 errorMessage = null
                                 isLoading = true
                                 refreshDevices()
@@ -557,9 +580,45 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
                         onDragEnd = { isUserDragging = false }
                     )
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    if (showQualitySelector) {
+                        Spacer(modifier = Modifier.height(24.dp))
 
-                    AudioQualitySelector(context)
+                        AudioQualitySelector(context)
+                    } else if (!isLocal && !isOnline && isDownloaded) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.offline),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.audio_quality),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.feat_download_title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(24.dp))
 
@@ -841,7 +900,7 @@ fun applyAudioQuality(context: Context, quality: AudioQuality) {
     // Ported from alpha - logic can be added here if needed
 }
 
-private fun loadDevices(
+internal fun loadDevices(
     context: Context,
     preferredDeviceId: Int?,
     onSuccess: (List<AudioDevice>) -> Unit,
@@ -856,8 +915,13 @@ private fun loadDevices(
             var hasActiveDevice = false
 
             audioDevices.forEach { deviceInfo ->
-                val device = when (deviceInfo.type) {
-                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> {
+                val isMediaBtType = deviceInfo.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+                        deviceInfo.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            deviceInfo.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                        ))
+                val device = when {
+                    isMediaBtType -> {
                         val batteryLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             try {
                                 if (ActivityCompat.checkSelfPermission(
@@ -903,7 +967,8 @@ private fun loadDevices(
                         )
                     }
 
-                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> {
+                    deviceInfo.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        deviceInfo.type == AudioDeviceInfo.TYPE_WIRED_HEADSET -> {
                         AudioDevice(
                             name = context.getString(R.string.wired_headphones),
                             type = AudioDeviceType.WIRED_HEADPHONES,
@@ -912,7 +977,8 @@ private fun loadDevices(
                             deviceId = deviceInfo.id
                         )
                     }
-                    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> {
+                    deviceInfo.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                        deviceInfo.type == AudioDeviceInfo.TYPE_USB_DEVICE -> {
                         AudioDevice(
                             name = deviceInfo.productName?.toString() ?: "USB Audio",
                             type = AudioDeviceType.USB_HEADSET,
@@ -921,7 +987,7 @@ private fun loadDevices(
                             deviceId = deviceInfo.id
                         )
                     }
-                    AudioDeviceInfo.TYPE_HDMI -> {
+                    deviceInfo.type == AudioDeviceInfo.TYPE_HDMI -> {
                         AudioDevice(
                             name = context.getString(R.string.hdmi),
                             type = AudioDeviceType.HDMI,
@@ -930,7 +996,7 @@ private fun loadDevices(
                             deviceId = deviceInfo.id
                         )
                     }
-                    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> {
+                    deviceInfo.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> {
                         AudioDevice(
                             name = context.getString(R.string.phone_speaker),
                             type = AudioDeviceType.PHONE_SPEAKER,
@@ -949,7 +1015,8 @@ private fun loadDevices(
                 device.copy(isActive = device.deviceId == activeDevice?.id)
             }
 
-            // Maintain a stable order: Phone Speaker -> Wired -> Bluetooth -> Others
+            // Maintain a stable order: Phone Speaker -> Wired -> Bluetooth -> Others.
+            // Prefer the active route when deduplicating dual-mode (BLE + A2DP) BT names.
             val sortedDevices = updatedDevices.sortedWith(compareBy<AudioDevice> {
                 when (it.type) {
                     AudioDeviceType.PHONE_SPEAKER -> 0
@@ -958,7 +1025,7 @@ private fun loadDevices(
                     AudioDeviceType.BLUETOOTH -> 3
                     else -> 4
                 }
-            }.thenBy { it.name })
+            }.thenBy { it.name }.thenByDescending { it.isActive })
 
             onSuccess(sortedDevices.distinctBy { it.name })
         } else {
@@ -969,6 +1036,15 @@ private fun loadDevices(
     }
 }
 
+private fun isMediaBluetoothDevice(device: AudioDeviceInfo): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (
+                device.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    device.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                ))
+    } else false
+
 private fun determineActiveDevice(
     audioManager: AudioManager,
     audioDevices: Array<AudioDeviceInfo>,
@@ -976,12 +1052,13 @@ private fun determineActiveDevice(
 ): AudioDeviceInfo? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         val preferred = if (preferredDeviceId != null) {
-            audioDevices.find { it.id == preferredDeviceId }
+            audioDevices.find { it.id == preferredDeviceId && it.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
         } else null
 
         preferred ?: when {
-            audioDevices.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } ->
+            audioDevices.any { isMediaBluetoothDevice(it) } ->
                 audioDevices.find { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+                    ?: audioDevices.find { isMediaBluetoothDevice(it) }
             audioDevices.any {
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
                         it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET

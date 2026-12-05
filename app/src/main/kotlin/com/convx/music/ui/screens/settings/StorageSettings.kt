@@ -6,30 +6,20 @@
 package com.convx.music.ui.screens.settings
 
 import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.only
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.padding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.windowInsetsPadding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.rememberScrollState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.verticalScroll
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.AlertDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -38,94 +28,50 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TextButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBar
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBarScrollBehavior
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.Composable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.LaunchedEffect
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.getValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableLongStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.remember
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.rememberCoroutineScope
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.setValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Modifier
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.graphics.StrokeCap
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.platform.LocalContext
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.painterResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.stringResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.playback.ExoDownloadService
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import coil3.SingletonImageLoader
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import coil3.annotation.DelicateCoilApi
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import coil3.annotation.ExperimentalCoilApi
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import coil3.imageLoader
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.LocalDatabase
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.LocalPlayerAwareWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.LocalPlayerConnection
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.R
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.MaxImageCacheSizeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.MaxSongCacheSizeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.extensions.tryOrNull
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.ActionPromptDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.IconButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsGroup
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsItem
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.formatFileSize
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberPreference
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlinx.coroutines.Dispatchers
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlinx.coroutines.delay
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlinx.coroutines.flow.first
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlinx.coroutines.isActive
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlinx.coroutines.launch
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import okio.ByteString.Companion.encodeUtf8
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalCoilApi::class, ExperimentalMaterial3Api::class, DelicateCoilApi::class)
@@ -137,11 +83,12 @@ fun StorageSettings(
     val context = LocalContext.current
     val database = LocalDatabase.current
     val playerConnection = LocalPlayerConnection.current
-    val imageDiskCache = context.imageLoader.diskCache
+    var cacheGeneration by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val imageDiskCache = remember(cacheGeneration) { context.imageLoader.diskCache }
     val playerCache = playerConnection?.service?.playerCache
     val downloadCache = playerConnection?.service?.downloadCache
 
-    if (imageDiskCache == null || playerCache == null || downloadCache == null) {
+    if (playerCache == null || downloadCache == null) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -158,6 +105,9 @@ fun StorageSettings(
     }
 
     val coroutineScope = rememberCoroutineScope()
+    fun clearSongCacheSafely() {
+        playerConnection.service.clearSongCacheSafely()
+    }
     val songCacheString = stringResource(R.string.song_cache).lowercase()
     val imageCacheString = stringResource(R.string.image_cache).lowercase()
     val (maxImageCacheSize, onMaxImageCacheSizeChange) = rememberPreference(
@@ -181,63 +131,74 @@ fun StorageSettings(
 
 
     var imageCacheSize by remember {
-        androidx.compose.runtime.mutableLongStateOf(imageDiskCache.size)
+        androidx.compose.runtime.mutableLongStateOf(0L)
     }
     var playerCacheSize by remember {
-        androidx.compose.runtime.mutableLongStateOf(tryOrNull { playerCache.cacheSpace } ?: 0)
+        androidx.compose.runtime.mutableLongStateOf(0L)
     }
     var downloadCacheSize by remember {
-        mutableLongStateOf(tryOrNull { downloadCache.cacheSpace } ?: 0)
+        mutableLongStateOf(0L)
     }
     val imageCacheProgress by animateFloatAsState(
-        targetValue = (imageCacheSize.toFloat() / (maxImageCacheSize * 1024 * 1024L)).coerceIn(
-            0f,
-            1f
-        ),
+        targetValue = if (maxImageCacheSize > 0) {
+            (imageCacheSize.toFloat() / (maxImageCacheSize * 1024L * 1024L)).coerceIn(0f, 1f)
+        } else {
+            0f
+        },
         label = "imageCacheProgress",
     )
     val playerCacheProgress by animateFloatAsState(
-        targetValue = (playerCacheSize.toFloat() / (maxSongCacheSize * 1024 * 1024L)).coerceIn(
-            0f,
-            1f
-        ),
+        targetValue = if (maxSongCacheSize > 0) {
+            (playerCacheSize.toFloat() / (maxSongCacheSize * 1024L * 1024L)).coerceIn(0f, 1f)
+        } else {
+            0f
+        },
         label = "playerCacheProgress",
     )
 
+    var previousMaxImageCacheSize by remember { androidx.compose.runtime.mutableIntStateOf(maxImageCacheSize) }
     LaunchedEffect(maxImageCacheSize) {
+        if (maxImageCacheSize == previousMaxImageCacheSize) return@LaunchedEffect
+        previousMaxImageCacheSize = maxImageCacheSize
+        (context.applicationContext as? com.convx.music.App)?.updateCachedCoilCacheSize(maxImageCacheSize)
+        val oldLoader = context.imageLoader
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching { oldLoader.diskCache?.clear() }
+            runCatching { oldLoader.shutdown() }
+            if (maxImageCacheSize == 0) {
+                context.filesDir.resolve("coil").deleteRecursively()
+            }
+        }
         SingletonImageLoader.reset()
-        if (maxImageCacheSize == 0) {
-            coroutineScope.launch(Dispatchers.IO) {
-                imageDiskCache.clear()
-            }
-        }
-    }
-    LaunchedEffect(maxSongCacheSize) {
-        if (maxSongCacheSize == 0) {
-            coroutineScope.launch(Dispatchers.IO) {
-                playerCache.keys.forEach { key ->
-                    playerCache.removeResource(key)
-                }
-            }
-        }
+        cacheGeneration++
     }
 
     LaunchedEffect(imageDiskCache) {
+        if (imageDiskCache == null) {
+            imageCacheSize = 0L
+            return@LaunchedEffect
+        }
         while (isActive) {
+            imageCacheSize = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                tryOrNull { imageDiskCache.size } ?: 0L
+            }
             delay(500)
-            imageCacheSize = imageDiskCache.size
         }
     }
     LaunchedEffect(playerCache) {
         while (isActive) {
+            playerCacheSize = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                tryOrNull { playerCache.cacheSpace } ?: 0L
+            }
             delay(500)
-            playerCacheSize = tryOrNull { playerCache.cacheSpace } ?: 0
         }
     }
     LaunchedEffect(downloadCache) {
         while (isActive) {
+            downloadCacheSize = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                tryOrNull { downloadCache.cacheSpace } ?: 0L
+            }
             delay(500)
-            downloadCacheSize = tryOrNull { downloadCache.cacheSpace } ?: 0
         }
     }
 
@@ -268,11 +229,7 @@ fun StorageSettings(
             title = stringResource(R.string.clear_song_cache),
             onDismiss = { clearCacheDialog = false },
             onConfirm = {
-                coroutineScope.launch(Dispatchers.IO) {
-                    playerCache.keys.forEach { key ->
-                        playerCache.removeResource(key)
-                    }
-                }
+                clearSongCacheSafely()
                 clearCacheDialog = false
             },
             onCancel = { clearCacheDialog = false },
@@ -287,27 +244,12 @@ fun StorageSettings(
             onDismiss = { clearImageCacheDialog = false },
             onConfirm = {
                 coroutineScope.launch(Dispatchers.IO) {
-                    val urlsToPreserve = mutableSetOf<String>()
-                    val downloadedSongs = try {
-                        database.downloadedSongsByNameAsc().first()
-                    } catch (e: Exception) {
-                        emptyList()
+                    if (imageDiskCache != null) {
+                        imageDiskCache.clear()
+                    } else {
+                        context.filesDir.resolve("coil").deleteRecursively()
                     }
-                    downloadedSongs.forEach { song ->
-                        song.song.thumbnailUrl?.let { urlsToPreserve.add(it.encodeUtf8().sha256().hex()) }
-                        song.album?.thumbnailUrl?.let { urlsToPreserve.add(it.encodeUtf8().sha256().hex()) }
-                    }
-                    val directory = imageDiskCache.directory.toFile()
-                    if (directory.exists() && directory.isDirectory) {
-                        directory.listFiles()?.forEach { file ->
-                            if (file.isFile && !file.name.startsWith("journal")) {
-                                val isPreserved = urlsToPreserve.any { hash -> file.name.startsWith(hash) }
-                                if (!isPreserved) {
-                                    file.delete()
-                                }
-                            }
-                        }
-                    }
+                    imageCacheSize = tryOrNull { imageDiskCache?.size } ?: 0L
                 }
                 clearImageCacheDialog = false
             },

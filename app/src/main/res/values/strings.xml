@@ -388,6 +388,7 @@
 
     <string name="player_and_audio">Player and audio</string>
     <string name="audio_quality">Audio quality</string>
+    <string name="download_quality">Download quality</string>
     <string name="network_ip_version">Network IP Version</string>
     <string name="ip_version_auto">Automatic</string>
     <string name="ip_version_ipv4">Forced IPv4</string>
@@ -519,7 +520,7 @@
     <string name="app_icon">App icon</string>
     <string name="app_icon_desc">Pick the icon Convx shows on your home screen</string>
     <string name="app_icon_change_warning">The icon may take a few seconds to update, and some launchers drop the shortcut from your home screen until you re-add it.</string>
-    <string name="app_icon_white">White</string>
+    <string name="app_icon_white">Loopin (Default)</string>
     <string name="app_icon_azure">Azure</string>
     <string name="app_icon_sky">Sky</string>
     <string name="app_icon_teal">Teal</string>
@@ -610,4 +611,21 @@
     <string name="diy_redo">Redo</string>
     <string name="diy_rotation">Rotation</string>
     <string name="diy_size">Size</string>
+
+    <string name="popover_automix">AutoMix</string>
+    <string name="popover_library">Library</string>
+    <string name="popover_saved">Saved</string>
+    <string name="popover_liked">Liked</string>
+    <string name="popover_audio_format">Audio format</string>
+    <string name="popover_codec">Codec</string>
+    <string name="popover_bitrate">Bitrate</string>
+    <string name="popover_sample_rate">Sample rate</string>
+    <string name="popover_cast_to_device">Cast to device</string>
+    <string name="popover_no_cast_devices">No Cast devices found</string>
+    <string name="popover_disconnect">Disconnect</string>
+    <string name="popover_back">Back</string>
+    <string name="popover_allow_bluetooth">Allow Bluetooth</string>
+    <string name="popover_tempo">Tempo</string>
+    <string name="popover_pitch">Pitch</string>
+    <string name="popover_custom">Custom</string>
 </resources>

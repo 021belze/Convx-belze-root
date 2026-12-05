@@ -57,6 +57,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
+import com.convx.music.LocalPlayerConnection
 import com.convx.music.R
 import com.convx.music.ui.screens.wrapped.pages.ConclusionPage
 import com.convx.music.ui.screens.wrapped.pages.PlaylistPage
@@ -99,6 +100,12 @@ fun WrappedScreen(navController: NavController) {
     val context = LocalContext.current
     val manager = remember { provideWrappedManager(context) }
 
+    DisposableEffect(manager) {
+        onDispose {
+            manager.release()
+        }
+    }
+
     CompositionLocalProvider(LocalWrappedManager provides manager) {
         WrappedScreenContent(navController = navController)
     }
@@ -126,13 +133,19 @@ fun WrappedScreenContent(navController: NavController) {
     val view = LocalView.current
     val scope = rememberCoroutineScope()
     val manager = LocalWrappedManager.current
-    val audioService = remember { WrappedAudioService(view.context) }
+    val playerConnection = LocalPlayerConnection.current
+    val audioService = remember { WrappedAudioService(view.context.applicationContext) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(Unit) {
-        val window = (view.context as android.app.Activity).window
-        val insetsController = WindowCompat.getInsetsController(window, view)
-        insetsController.hide(WindowInsetsCompat.Type.systemBars())
+        if (playerConnection?.player?.isPlaying == true) {
+            playerConnection.player.pause()
+        }
+        val activity = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>()
+            .firstOrNull()
+        val insetsController = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
+        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -144,7 +157,7 @@ fun WrappedScreenContent(navController: NavController) {
         lifecycleOwner.lifecycle.addObserver(observer)
 
         onDispose {
-            insetsController.show(WindowInsetsCompat.Type.systemBars())
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
             lifecycleOwner.lifecycle.removeObserver(observer)
             audioService.release()
         }

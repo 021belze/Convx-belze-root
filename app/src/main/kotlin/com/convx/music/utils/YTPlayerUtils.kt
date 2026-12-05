@@ -27,22 +27,12 @@ import com.music.innertube.models.YouTubeClient.Companion.WEB_CREATOR
 import com.music.innertube.models.YouTubeClient.Companion.WEB_REMIX
 import com.music.innertube.models.response.PlayerResponse
 import com.convx.music.constants.AudioQuality
-import com.convx.music.constants.EnableSaavnStreamingKey
 import com.convx.music.constants.ForceSelectedQualityKey
-import com.convx.music.constants.SaavnFallbackToYouTubeKey
 import com.convx.music.constants.EnableTidalStreamingKey
-import com.convx.music.constants.EnabledModulesKey
-import com.convx.music.constants.ModuleSourcesKey
-import com.convx.music.constants.ModuleSettingsKey
-import com.convx.music.constants.SaavnAudioQuality
-import com.convx.music.constants.SaavnAudioQualityKey
 import com.convx.music.constants.TidalInstanceUrlKey
 import com.convx.music.constants.TidalQuality
 import com.convx.music.constants.TidalQualityKey
 import com.convx.music.utils.tidal.TidalService
-import com.music.spine.ModuleManager
-import com.music.spine.SpineModule
-import org.json.JSONArray
 import com.convx.music.utils.cipher.CipherDeobfuscator
 import com.convx.music.utils.YTPlayerUtils.MAIN_CLIENT
 import com.convx.music.utils.YTPlayerUtils.STREAM_FALLBACK_CLIENTS
@@ -54,9 +44,11 @@ import com.convx.music.utils.PlaybackLogLevel
 import com.convx.music.utils.PlaybackLogManager
 import com.music.innertube.models.IpVersion
 import com.music.innertube.models.WatchEndpoint
-import com.music.jiosaavn.SaavnService
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import timber.log.Timber
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -66,8 +58,19 @@ import java.net.ProxySelector
 import java.net.SocketAddress
 import java.net.URI
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Higher first. Ranks Tidal search-result candidates so the matcher below tries
  *  the best-quality candidate first instead of Tidal's own (unordered w.r.t.
@@ -101,17 +104,23 @@ object YTPlayerUtils {
             }
         })
         .proxyAuthenticator { _, response ->
+            if (response.request.header("Proxy-Authorization") != null) {
+                return@proxyAuthenticator null
+            }
             YouTube.proxyAuth?.let { auth ->
                 response.request.newBuilder()
                     .header("Proxy-Authorization", auth)
                     .build()
-            } ?: response.request
+            }
         }
         .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
         .build()
 
-    private val saavnPlaybackCache = java.util.concurrent.ConcurrentHashMap<String, Pair<PlaybackData, Long>>()
+    fun evictConnectionPool() {
+        httpClient.connectionPool.evictAll()
+    }
+
     private data class TrackPlaybackMeta(
         val title: String,
         val artists: List<String>,
@@ -174,35 +183,12 @@ object YTPlayerUtils {
         )
     }
 
-    private fun saavnCacheKey(videoId: String, quality: SaavnAudioQuality) = "$videoId#${quality.name}"
-
-    /**
-     * Removes all quality variants of [videoId] from the in-memory Saavn cache,
-     * or clears the entire cache if [videoId] is null. Also resets circuit breaker.
-     */
-    fun clearSaavnCache(videoId: String? = null) {
-        if (videoId != null) {
-            SaavnAudioQuality.entries.forEach { q ->
-                saavnPlaybackCache.remove(saavnCacheKey(videoId, q))
-            }
-            saavnPlaybackCache.remove(videoId)
-        } else {
-            saavnPlaybackCache.clear()
-        }
-        saavnConsecutiveFailures.set(0)
-        saavnCooldownUntil.set(0L)
-    }
-
-    // Circuit breaker for JioSaavn 402/rate-limit errors.
-    // After SAAVN_FAILURE_THRESHOLD consecutive failures, Saavn is bypassed for
-    // SAAVN_COOLDOWN_MS milliseconds so the user gets fast YouTube fallback
-    // instead of repeated 1.2s Saavn timeouts on every track.
-    private val saavnConsecutiveFailures = java.util.concurrent.atomic.AtomicInteger(0)
-    private val saavnCooldownUntil = java.util.concurrent.atomic.AtomicLong(0L)
-    private const val SAAVN_FAILURE_THRESHOLD = 3
-    private const val SAAVN_COOLDOWN_MS = 5 * 60 * 1000L  // 5 minutes
-
     private val poTokenGenerator = PoTokenGenerator()
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val nonWebRemixLoginRequiredCount = AtomicInteger(0)
+    private val preferWebRemixSession = AtomicBoolean(false)
+    @Volatile
+    private var lastObservedCookie: String? = null
 
     /**
      * Client used for fast, low-latency stream resolution.
@@ -277,12 +263,9 @@ object YTPlayerUtils {
         val format: PlayerResponse.StreamingData.Format,
         val streamUrl: String,
         val streamExpiresInSeconds: Int,
-        /** True when the stream is sourced from JioSaavn (not YouTube). */
-        val isSaavnStream: Boolean = false,
         /** True when the stream is lossless FLAC sourced from TIDAL (hifi-api). */
         val isTidalStream: Boolean = false,
-        /** True when the stream is sourced from an 8spine module. */
-        val isSpineStream: Boolean = false,
+        val clientUserAgent: String = YouTubeClient.USER_AGENT_WEB,
     )
     /**
      * Custom player response intended to use for playback.
@@ -299,7 +282,7 @@ object YTPlayerUtils {
         /** Downloads pass false so the offline copy stays YouTube; playback allows lossless. */
         allowLossless: Boolean = true,
         /** Set when a specific track has already failed lossless playback too many
-         *  times (stall/parsing errors) — skips the Spine and Tidal intercepts
+         *  times (stall/parsing errors) — skips the Tidal intercept
          *  entirely and resolves the plain YouTube stream for this call only. */
         forceStandardAudio: Boolean = false,
         knownTitle: String? = null,
@@ -307,583 +290,107 @@ object YTPlayerUtils {
         knownDuration: Int? = null,
         knownAlbum: String? = null,
     ): Result<PlaybackData> {
-        // ── JioSaavn intercept ───────────────────────────────────────────────
-        // If the user has enabled JioSaavn streaming, try to resolve the stream
-        // URL from JioSaavn first. We fall through to YouTube on ANY failure so
-        // the user always hears audio.
-        if (context != null) {
-            var cachedTrackMeta: TrackPlaybackMeta? = null
-            suspend fun getOrResolveTrackMeta(): TrackPlaybackMeta {
-                val existing = cachedTrackMeta
-                if (existing != null) return existing
-                val resolved = resolveTrackPlaybackMeta(videoId, playlistId, knownTitle, knownArtist, knownDuration, knownAlbum)
-                cachedTrackMeta = resolved
-                return resolved
-            }
-
-            // Circuit breaker: skips both the lossless-capable Spine modules and
-            // Tidal below, so a user who picked a specific quality actually gets
-            // it instead of a module/Tidal silently upgrading to FLAC.
+        // ── Lossless (TIDAL) intercept (opt-in, off by default) ───────────────
+        if (context != null && !forceStandardAudio && allowLossless) {
             val forceSelectedQuality = context.dataStore.get(ForceSelectedQualityKey, false)
-
-            // ── 8spine module intercept ─────────────────────────────────────────
-            // Try enabled 8spine modules for streaming before other sources.
-            // Falls through to TIDAL/Saavn/YouTube on ANY failure.
-            if (!forceStandardAudio) {
-            Timber.tag(TAG).d("═══ SPINE INTERCEPT START ═══ videoId=$videoId")
-            val enabledModulesJson = context.dataStore.get(EnabledModulesKey, "[]")
-            val moduleSourcesJson = context.dataStore.get(ModuleSourcesKey, "[]")
-            val moduleSettingsJson = context.dataStore.get(ModuleSettingsKey, "{}")
-            Timber.tag(TAG).d("  enabledModules: $enabledModulesJson")
-            Timber.tag(TAG).d("  moduleSources: $moduleSourcesJson")
-            Timber.tag(TAG).d("  moduleSettings: $moduleSettingsJson")
-            runCatching {
-                // Stored in the user's chosen priority order (drag-reorder in
-                // ModuleSourceScreen), lowest index tried first.
-                val enabledOrder = runCatching {
-                    val arr = JSONArray(enabledModulesJson)
-                    (0 until arr.length()).map { arr.getString(it) }
-                }.getOrElse { emptyList<String>() }
-                val enabledIds = enabledOrder.toSet()
-
-                val sourceUrls = runCatching {
-                    val arr = JSONArray(moduleSourcesJson)
-                    (0 until arr.length()).map { arr.getString(it) }
-                }.getOrElse { emptyList<String>() }
-
-                val allModuleSettings = runCatching {
-                    val obj = org.json.JSONObject(moduleSettingsJson)
-                    obj.keys().asSequence().associateWith { key ->
-                        val inner = obj.optJSONObject(key)
-                        if (inner != null) {
-                            inner.keys().asSequence().associateWith { k -> inner.optString(k, "") }
-                        } else emptyMap()
-                    }
-                }.getOrElse { emptyMap<String, Map<String, String>>() }
-
-                Timber.tag(TAG).d("  Parsed enabledIds: $enabledIds")
-                Timber.tag(TAG).d("  Parsed sourceUrls: $sourceUrls")
-                Timber.tag(TAG).d("  Parsed allModuleSettings: $allModuleSettings")
-
-                if (enabledIds.isEmpty() || sourceUrls.isEmpty()) {
-                    Timber.tag(TAG).d("  SPINE SKIP: enabledIds=${enabledIds.size} sourceUrls=${sourceUrls.size} — falling through")
-                    Timber.tag(TAG).d("═══ SPINE INTERCEPT END (skipped) ═══")
-                }
-
-                if (enabledIds.isNotEmpty() && sourceUrls.isNotEmpty()) {
-                    val trackMeta = getOrResolveTrackMeta()
-                    val title = trackMeta.title
-                    Timber.tag(TAG).d("  Resolved title=\"$title\" for Spine search")
-                    if (title.isNotBlank()) {
-                        val artistNames = trackMeta.artists
-                        var cleanTitle = title
-                        for (artist in artistNames) {
-                            cleanTitle = cleanTitle.replace(Regex("(?i)^\\s*${Regex.escape(artist)}\\s*[-–—]\\s*"), "")
+            if (!forceSelectedQuality && context.dataStore.get(EnableTidalStreamingKey, false)) {
+                Timber.tag(TAG).d("Lossless enabled — trying TIDAL for videoId=$videoId")
+                var completedWithoutTimeout = false
+                val tidalResult = withTimeoutOrNull(4_000L) {
+                    try {
+                        val trackMeta = resolveTrackPlaybackMeta(videoId, playlistId, knownTitle, knownArtist, knownDuration, knownAlbum)
+                        val title = trackMeta.title
+                        if (title.isBlank()) {
+                            completedWithoutTimeout = true
+                            return@withTimeoutOrNull null
                         }
-                        // Strip YouTube noise that confuses search queries
-                        cleanTitle = cleanTitle
-                            .replace(Regex("(?i)\\(\\s*official\\s*(video|music\\s*video|audio)?\\s*\\)"), "")
-                            .replace(Regex("(?i)\\(\\s*lyrics?\\s*\\)"), "")
-                            .replace(Regex("(?i)\\[.*?\\]"), "")
-                            .replace(Regex("[\u266A\u266B]"), "")
-                            .replace(Regex("\\s+"), " ").trim()
-                        val query = "$cleanTitle ${artistNames.joinToString(" ")}"
+
+                        val artistNames = trackMeta.artists
+                        val query = "$title ${artistNames.joinToString(" ")}"
                             .replace("&", " ").replace(",", " ")
                             .replace(Regex("\\s+"), " ").trim()
 
-                        Timber.tag(TAG).d("  Search query: \"$query\" (artists=$artistNames)")
+                        val wantedTitle = title.lowercase(java.util.Locale.US)
+                        val wantedArtists = artistNames.map { it.lowercase(java.util.Locale.US) }
+                        val wantedDuration = trackMeta.duration?.takeIf { it > 0 }
+                        val customUrl = context.dataStore.get(TidalInstanceUrlKey, "").ifBlank { null }
 
-                        val moduleManager = ModuleManager.default
-                        for ((sourceIdx, sourceUrl) in sourceUrls.withIndex()) {
-                            Timber.tag(TAG).d("  ── Source [${sourceIdx + 1}/${sourceUrls.size}]: $sourceUrl")
-                            val modules = moduleManager.fetchIndex(sourceUrl).getOrElse { e ->
-                                Timber.tag(TAG).e("  ✗ Failed to fetch index from $sourceUrl: ${e.message}")
-                                continue
+                        val candidates = TidalService.search(query, customUrl)
+                        val matchingCandidates = candidates.filter { c ->
+                            val ct = c.title.lowercase(java.util.Locale.US)
+                            val ca = c.artistNames.map { it.lowercase(java.util.Locale.US) }
+                            val titleOk = ct.contains(wantedTitle) || wantedTitle.contains(ct)
+                            val artistOk = wantedArtists.isEmpty() || wantedArtists.any { w ->
+                                ca.any { it.contains(w) || w.contains(it) }
                             }
-                            Timber.tag(TAG).d("  ✓ Fetched ${modules.size} modules from $sourceUrl")
-                            // Try in the user's priority order, not the index's own order —
-                            // enabledOrder.indexOf is -1 (sorts first) for anything not enabled,
-                            // but those are skipped by the `!in enabledIds` check below anyway.
-                            val orderedModules = modules.sortedBy { enabledOrder.indexOf(it.id) }
-                            for ((modIdx, module) in orderedModules.withIndex()) {
-                                if (module.id !in enabledIds) {
-                                    Timber.tag(TAG).d("    [${modIdx + 1}] SKIP ${module.id} (not enabled)")
-                                    continue
-                                }
-                                if (module.isEncryptedBinary) {
-                                    Timber.tag(TAG).w("    [${modIdx + 1}] SKIP ${module.id} (.8spine encrypted binary is not supported by QuickJS)")
-                                    continue
-                                }
-                                Timber.tag(TAG).d("    [${modIdx + 1}/${modules.size}] TRY ${module.id} — isLossless=${module.isLossless} hasHiRes=${module.hasHiRes} isAtmos=${module.isDolbyAtmos}")
-                                val spineResult = runCatching {
-                                    val loadBaseUrl = sourceUrl.substringBeforeLast("/")
-                                    Timber.tag(TAG).d("      Loading module JS from baseUrl=$loadBaseUrl")
-                                    val loaded = moduleManager.loadModule(module) { loadBaseUrl }.getOrElse { e ->
-                                        Timber.tag(TAG).e("      ✗ Failed to load module ${module.id}: ${e.message}")
-                                        return@runCatching null
-                                    }
+                            val candidateDuration = c.duration?.takeIf { it > 0 }
+                            val durationOk = if (wantedDuration != null && candidateDuration != null) {
+                                kotlin.math.abs(candidateDuration - wantedDuration) <= 10
+                            } else {
+                                ct == wantedTitle
+                            }
+                            titleOk && artistOk && durationOk
+                        }.sortedByDescending { tidalQualityRank(it.audioQuality) }
 
-                                    val moduleSettings = allModuleSettings[module.id] ?: emptyMap()
-                                    Timber.tag(TAG).d("      Module settings: $moduleSettings")
-                                    Timber.tag(TAG).d("      Calling searchTracks(\"$query\", 5, settings)...")
-                                    var searchResult = moduleManager.searchTracks(loaded, query, 5, moduleSettings).getOrElse { e ->
-                                        Timber.tag(TAG).e("      ✗ Search failed for module ${module.id}: ${e.message}")
-                                        return@runCatching null
-                                    }
-                                    // Retry with artist-first query if no matches (helps GEOLIER2/Apple fallback)
-                                    if (searchResult.tracks.isEmpty() && artistNames.isNotEmpty()) {
-                                        val retryQuery = "${artistNames.first()} $cleanTitle"
-                                            .replace("&", " ").replace(",", " ")
-                                            .replace(Regex("\\s+"), " ").trim()
-                                        Timber.tag(TAG).d("      No results, retrying with artist-first: \"$retryQuery\"")
-                                        searchResult = moduleManager.searchTracks(loaded, retryQuery, 5, moduleSettings).getOrElse { e ->
-                                            Timber.tag(TAG).e("      ✗ Retry search failed: ${e.message}")
-                                            return@runCatching null
-                                        }
-                                    }
-                                    // minByOrNull on its own always returns something — even a
-                                    // track that matched nothing scores 0 and wins when it is the
-                                    // only result. That is how a completely different song ends up
-                                    // playing. Require a real title hit and a plausible runtime first.
-                                    val matchedTrack = searchResult.tracks.filter { track ->
-                                        val t = track.title.lowercase().trim()
-                                        val q = cleanTitle.lowercase().trim()
-                                        val songDur = trackMeta.duration
-                                        val durationOk = if (songDur != null && track.duration != null) {
-                                            Math.abs(track.duration - songDur) <= 10
-                                        } else {
-                                            // No runtime to check against — require an exact
-                                            // title match instead of skipping the guard.
-                                            t == q
-                                        }
-                                        (q in t || t in q) && durationOk
-                                    }.minByOrNull { track ->
-                                        val t = track.title.lowercase().trim()
-                                        val a = track.artist.lowercase().trim()
-                                        val q = cleanTitle.lowercase().trim()
-                                        val artistsLower = artistNames.map { it.lowercase().trim() }
-                                        var score = 0
-                                        if (q in t || t in q) score -= 10
-                                        if (artistsLower.any { it in a || a in it }) score -= 5
-                                        val trackDur = track.duration
-                                        val songDur = trackMeta.duration
-                                        if (trackDur != null && songDur != null) {
-                                            val diff = Math.abs(trackDur - songDur)
-                                            if (diff < 5) score -= 3
-                                        }
-                                        score
-                                    }
-                                    if (matchedTrack == null) {
-                                        Timber.tag(TAG).d("      ✗ No tracks found by module ${module.id}")
-                                        return@runCatching null
-                                    }
+                        if (matchingCandidates.isEmpty()) {
+                            Timber.tag(TAG).d("TIDAL: no match for \"$query\" — falling back")
+                            completedWithoutTimeout = true
+                            return@withTimeoutOrNull null
+                        }
 
-                                    Timber.tag(TAG).d("      ✓ Match: \"${matchedTrack.title}\" by \"${matchedTrack.artist}\" id=${matchedTrack.id} quality=${matchedTrack.audioQuality} duration=${matchedTrack.duration}s")
+                        val quality = runCatching {
+                            TidalQuality.valueOf(context.dataStore.get(TidalQualityKey, TidalQuality.LOSSLESS.name))
+                        }.getOrDefault(TidalQuality.LOSSLESS)
 
-                                    Timber.tag(TAG).d("      Calling getStreamUrl(\"${matchedTrack.id}\", settings)...")
-                                    val streamResult = moduleManager.getStreamUrl(loaded, matchedTrack.id, moduleSettings).getOrElse { e ->
-                                        Timber.tag(TAG).e("      ✗ Stream URL fetch failed for module ${module.id} track ${matchedTrack.id}: ${e.message}")
-                                        return@runCatching null
-                                    }
-                                    val streamUrl = streamResult.streamUrl?.ifBlank { null }
-                                    if (streamUrl == null) {
-                                        Timber.tag(TAG).d("      ✗ Empty stream URL from module ${module.id}")
-                                        Timber.tag(TAG).d("      Full streamResult: streamUrl=${streamResult.streamUrl} track=${streamResult.track}")
-                                        return@runCatching null
-                                    }
-
-                                    Timber.tag(TAG).d("      ✓ Stream URL: ${streamUrl.take(150)}...")
-                                    Timber.tag(TAG).d("      Track audioQuality: ${streamResult.track?.audioQuality}")
-                                    Timber.tag(TAG).d("      Track mimeType: ${streamResult.track?.mimeType}")
-                                    Timber.tag(TAG).d("      Track audioModes: ${streamResult.track?.audioModes}")
-                                    Timber.tag(TAG).d("      Track bitDepth: ${streamResult.track?.bitDepth}")
-                                    Timber.tag(TAG).d("      Track sampleRate: ${streamResult.track?.sampleRate}")
-
-                                    val isAtmosSupported = run {
-                                        val list = android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS)
-                                        list.codecInfos.any { !it.isEncoder && it.supportedTypes.any { t -> t.contains("eac3", ignoreCase = true) } }
-                                    }
-
-                                    val isAtmos = !forceSelectedQuality && isAtmosSupported && (module.isDolbyAtmos ||
-                                        streamResult.track?.audioQuality?.uppercase()?.contains("ATMOS") == true ||
-                                        streamResult.track?.audioModes?.any { it.uppercase().contains("ATMOS") } == true ||
-                                        streamResult.track?.mimeType?.uppercase()?.contains("EAC3") == true)
-
-                                    if (!isAtmosSupported && (streamResult.track?.audioQuality?.uppercase()?.contains("ATMOS") == true)) {
-                                        Timber.tag(TAG).w("      ! Device does not support EAC3/Atmos - will attempt fallback to FLAC/High")
-                                    }
-
-                                    val isLossless = !isAtmos && !forceSelectedQuality && (
-                                        module.isLossless ||
-                                        streamResult.track?.audioQuality?.uppercase()?.contains("LOSSLESS") == true ||
-                                        streamResult.track?.audioQuality?.uppercase()?.contains("HIRES") == true ||
-                                        streamResult.track?.audioQuality?.uppercase()?.contains("FLAC") == true
-                                    )
-
-                                    Timber.tag(TAG).d("      isAtmos=$isAtmos (module.isDolbyAtmos=${module.isDolbyAtmos} audioQuality=${streamResult.track?.audioQuality} audioModes=${streamResult.track?.audioModes} mimeType=${streamResult.track?.mimeType})")
-                                    Timber.tag(TAG).d("      isLossless=$isLossless (module.isLossless=${module.isLossless})")
-
-                                    val mimeType = when {
-                                        isAtmos -> "audio/eac3-joc; codecs=ec-3"
-                                        isLossless -> "audio/flac; codecs=\"flac\""
-                                        else -> "audio/mpeg; codecs=mp3"
-                                    }
-                                    val bitrate = when {
-                                        isAtmos -> 768_000
-                                        isLossless -> 1_411_000
-                                        else -> 320_000
-                                    }
-
-                                    Timber.tag(TAG).d("      ✓ STREAMING from module ${module.id}: mimeType=$mimeType bitrate=$bitrate itag=${if (isAtmos) 9997 else if (isLossless) 9998 else 9996}")
-                                    PlaybackData(
-                                        audioConfig      = trackMeta.meta?.playerConfig?.audioConfig,
-                                        videoDetails     = trackMeta.meta?.videoDetails,
-                                        playbackTracking = trackMeta.meta?.playbackTracking,
-                                        format           = PlayerResponse.StreamingData.Format(
-                                            itag             = when {
-                                                isAtmos -> 9997
-                                                isLossless -> 9998
-                                                else -> 9996
-                                            },
-                                            url              = streamUrl,
-                                            mimeType         = mimeType,
-                                            bitrate          = bitrate,
-                                            width            = null,
-                                            height           = null,
-                                            contentLength    = null,
-                                            quality          = when {
-                                                isAtmos -> "DOLBY_ATMOS"
-                                                isLossless -> "LOSSLESS"
-                                                else -> "HIGH"
-                                            },
-                                            fps              = null,
-                                            qualityLabel     = null,
-                                            averageBitrate   = null,
-                                            audioQuality     = when {
-                                                isAtmos -> "DOLBY_ATMOS"
-                                                isLossless -> "LOSSLESS"
-                                                else -> "HIGH"
-                                            },
-                                            approxDurationMs = matchedTrack.duration?.let { (it * 1000L).toString() },
-                                            audioSampleRate  = when {
-                                                isAtmos -> 48000
-                                                isLossless -> 44100
-                                                else -> null
-                                            },
-                                            audioChannels    = when {
-                                                isAtmos -> 6
-                                                isLossless -> 2
-                                                else -> null
-                                            },
-                                            loudnessDb       = null,
-                                            lastModified     = null,
-                                            signatureCipher  = null,
-                                            cipher           = null,
-                                            audioTrack       = null,
-                                        ),
-                                        streamUrl              = streamUrl,
-                                        streamExpiresInSeconds = 3600,
-                                        isSpineStream          = true,
-                                    )
-                                }.getOrNull()
-
-                                if (spineResult != null) return Result.success(spineResult)
+                        var best: com.convx.music.utils.tidal.TidalTrack? = null
+                        var streamInfo: com.convx.music.utils.tidal.TidalService.TidalStreamInfo? = null
+                        for (candidate in matchingCandidates) {
+                            val info = TidalService.streamInfo(candidate.id, quality.toApiValue(), customUrl)
+                            if (info != null) {
+                                best = candidate
+                                streamInfo = info
+                                break
                             }
                         }
-                    }
-                }
-            }.onFailure { e ->
-                Timber.tag(TAG).e(e, "═══ SPINE INTERCEPT ERROR ═══")
-            }
-            Timber.tag(TAG).d("═══ SPINE INTERCEPT END ═══")
-            } // !forceStandardAudio
-            // ── End 8spine intercept ───────────────────────────────────────────
-
-            // ── Lossless (TIDAL) intercept ───────────────────────────────────────
-            // Opt-in FLAC from a public hifi-api instance. Tried BEFORE JioSaavn so
-            // lossless wins. Falls through to Saavn/YouTube on ANY failure.
-            if (!forceStandardAudio && !forceSelectedQuality && allowLossless && context.dataStore.get(EnableTidalStreamingKey, false)) {
-                Timber.tag(TAG).d("Lossless enabled — trying TIDAL for videoId=$videoId")
-                val tidalResult = runCatching {
-                    val trackMeta = getOrResolveTrackMeta()
-                    val title = trackMeta.title
-                    if (title.isBlank()) return@runCatching null
-
-                    val artistNames = trackMeta.artists
-                    val query = "$title ${artistNames.joinToString(" ")}"
-                        .replace("&", " ").replace(",", " ")
-                        .replace(Regex("\\s+"), " ").trim()
-
-                    val wantedTitle = title.lowercase(java.util.Locale.US)
-                    val wantedArtists = artistNames.map { it.lowercase(java.util.Locale.US) }
-                    val wantedDuration = trackMeta.duration
-                    val customUrl = context.dataStore.get(TidalInstanceUrlKey, "").ifBlank { null }
-
-                    val candidates = TidalService.search(query, customUrl)
-                    // Ranked, not just the first list-order match: Tidal's search
-                    // order isn't quality order, and the previous first-match-wins
-                    // pick could lock onto a lower-quality candidate (or one whose
-                    // stream simply fails) ahead of a same-title/artist/duration
-                    // candidate that actually serves lossless.
-                    val matchingCandidates = candidates.filter { c ->
-                        val ct = c.title.lowercase(java.util.Locale.US)
-                        val ca = c.artistNames.map { it.lowercase(java.util.Locale.US) }
-                        val titleOk = ct.contains(wantedTitle) || wantedTitle.contains(ct)
-                        val artistOk = wantedArtists.isEmpty() || wantedArtists.any { w ->
-                            ca.any { it.contains(w) || w.contains(it) }
-                        }
-                        // Substring matching alone lets a short title pull in an
-                        // unrelated track; runtime is the cheap sanity check. When
-                        // either duration is unknown there's nothing to check
-                        // against — require an exact title match instead of
-                        // silently skipping the guard, so a generic title can't
-                        // slip a wrong track through with no check at all.
-                        val durationOk = if (wantedDuration != null && c.duration != null) {
-                            kotlin.math.abs(c.duration - wantedDuration) <= 10
-                        } else {
-                            ct == wantedTitle
-                        }
-                        titleOk && artistOk && durationOk
-                    }.sortedByDescending { tidalQualityRank(it.audioQuality) }
-
-                    if (matchingCandidates.isEmpty()) {
-                        Timber.tag(TAG).d("TIDAL: no match for \"$query\" — falling back")
-                        return@runCatching null
-                    }
-
-                    val quality = runCatching {
-                        TidalQuality.valueOf(context.dataStore.get(TidalQualityKey, TidalQuality.LOSSLESS.name))
-                    }.getOrDefault(TidalQuality.LOSSLESS)
-
-                    // Try every match, best-quality-first, instead of aborting to
-                    // Saavn/YouTube the instant the single first candidate's
-                    // stream fetch fails.
-                    var best: com.convx.music.utils.tidal.TidalTrack? = null
-                    var streamUrl: String? = null
-                    for (candidate in matchingCandidates) {
-                        val url = TidalService.streamUrl(candidate.id, quality.toApiValue(), customUrl)
-                        if (url != null) {
-                            best = candidate
-                            streamUrl = url
-                            break
-                        }
-                    }
-                    if (best == null || streamUrl == null) {
-                        Timber.tag(TAG).d("TIDAL: no stream URL among ${matchingCandidates.size} match(es) for \"$query\" — falling back")
-                        return@runCatching null
-                    }
-
-                    Timber.tag(TAG).i("Tidal: streaming FLAC \"${best.title}\" (id=${best.id}, ${quality.toApiValue()}) for videoId=$videoId")
-                    PlaybackData(
-                        audioConfig      = trackMeta.meta?.playerConfig?.audioConfig,
-                        videoDetails     = trackMeta.meta?.videoDetails,
-                        playbackTracking = trackMeta.meta?.playbackTracking,
-                        format           = PlayerResponse.StreamingData.Format(
-                            itag             = 9999,               // sentinel: lossless FLAC
-                            url              = streamUrl,
-                            // codecs= segment so the media-info sheet shows "flac", not the "mp3" default
-                            mimeType         = "audio/flac; codecs=\"flac\"",
-                            bitrate          = 1_411_000,          // nominal 16/44.1 stereo, for the badge
-                            width            = null,
-                            height           = null,
-                            contentLength    = null,
-                            quality          = quality.toApiValue(),
-                            fps              = null,
-                            qualityLabel     = null,
-                            averageBitrate   = null,
-                            audioQuality     = quality.toApiValue(),
-                            approxDurationMs = best.duration?.let { (it * 1000L).toString() },
-                            audioSampleRate  = 44100,
-                            audioChannels    = 2,
-                            loudnessDb       = null,
-                            lastModified     = null,
-                            signatureCipher  = null,
-                            cipher           = null,
-                            audioTrack       = null,
-                        ),
-                        streamUrl              = streamUrl,
-                        streamExpiresInSeconds = 3600,
-                        isTidalStream          = true,
-                    )
-                }.getOrNull()
-
-                if (tidalResult != null) return Result.success(tidalResult)
-                Timber.tag(TAG).d("TIDAL intercept failed or returned null — trying next source")
-            }
-            // ── End TIDAL intercept ──────────────────────────────────────────────
-
-            val saavnEnabled = context.dataStore.get(EnableSaavnStreamingKey, false)
-            if (saavnEnabled) {
-                val qualityKey = context.dataStore.get(SaavnAudioQualityKey, SaavnAudioQuality.QUALITY_320.name)
-                val quality = runCatching { SaavnAudioQuality.valueOf(qualityKey) }
-                    .getOrDefault(SaavnAudioQuality.QUALITY_320)
-                val saavnKey = saavnCacheKey(videoId, quality)
-
-                // In-memory cache hit (<10ms) with quality-specific key
-                saavnPlaybackCache[saavnKey]?.takeIf { it.second > System.currentTimeMillis() }?.let { cached ->
-                    Timber.tag(TAG).d("Saavn: in-memory cache hit for key=$saavnKey")
-                    return Result.success(cached.first)
-                }
-
-                // Circuit breaker check: skip Saavn entirely during cooldown period
-                val now = System.currentTimeMillis()
-                if (saavnCooldownUntil.get() > now) {
-                    val remaining = (saavnCooldownUntil.get() - now) / 1000
-                    Timber.tag(TAG).d("Saavn: circuit open — skipping for ${remaining}s (too many consecutive server errors)")
-                } else {
-                    Timber.tag(TAG).d("JioSaavn streaming enabled — trying Saavn for videoId=$videoId (quality=${quality.toApiValue()})")
-                    var saavnServerError: Throwable? = null
-                    val saavnResult = runCatching {
-                        val trackMeta = getOrResolveTrackMeta()
-                        val title = trackMeta.title
-                        val artistNames = trackMeta.artists
-                        val albumName = trackMeta.album
-                        val wantedDurationSec = trackMeta.duration
-                        val meta = trackMeta.meta
-
-                        val artist = artistNames.joinToString(", ")
-
-                        if (title.isBlank()) return@runCatching null
-
-                        Timber.tag(TAG).d("Saavn: resolved title=\"$title\" artists=$artistNames for videoId=$videoId")
-
-                        val wantedTitleLower = title.lowercase(java.util.Locale.US)
-                        val wantedArtistsLower = artistNames.map { it.lowercase(java.util.Locale.US) }
-
-                        // Formulate search queries:
-                        // 1. Primary query: clean title + all artists (standard)
-                        // 2. Primary artist query: clean title + primary artist (essential for multi-artist Punjabi/collaborative tracks)
-                        // 3. Album query: album + title (if album name exists and is different from title)
-                        val cleanTitle = title
-                            .replace("&", " ")
-                            .replace(",", " ")
-                            .replace(Regex("\\s+"), " ")
-                            .trim()
-
-                        val cleanArtist = artist
-                            .replace("&", " ")
-                            .replace(",", " ")
-                            .replace(Regex("\\s+"), " ")
-                            .trim()
-
-                        val primaryQuery = "$cleanTitle $cleanArtist".trim()
-
-                        val primaryArtistQuery = if (artistNames.size > 1) {
-                            val firstArtist = artistNames.first().replace("&", " ").replace(",", " ").trim()
-                            "$cleanTitle $firstArtist".trim()
-                        } else null
-
-                        val albumQuery = if (albumName.isNotBlank() && !albumName.equals(title, ignoreCase = true)) {
-                            val cleanAlbum = albumName.replace("&", " ").replace(",", " ").trim()
-                            "$cleanAlbum $cleanTitle".trim()
-                        } else null
-
-                        suspend fun findMatch(searchQuery: String): Pair<com.music.jiosaavn.SaavnSong, String>? = kotlinx.coroutines.withTimeoutOrNull(2500L) {
-                            if (searchQuery.isBlank()) return@withTimeoutOrNull null
-                            Timber.tag(TAG).d("Saavn: searching with query: \"$searchQuery\"")
-                            val searchResult = SaavnService.searchSongs(searchQuery)
-                            if (searchResult.isFailure) {
-                                val ex = searchResult.exceptionOrNull()
-                                if (ex !is NoSuchElementException) {
-                                    // Record real server/network failure (e.g. 402, 503, connect timeout)
-                                    saavnServerError = ex
-                                }
-                                return@withTimeoutOrNull null
-                            }
-                            val songs = searchResult.getOrNull() ?: return@withTimeoutOrNull null
-                            val matchingCandidates = songs.filter { candidate ->
-                                val candidateTitleLower = candidate.name.lowercase(java.util.Locale.US)
-                                val candidateArtists = candidate.artists.primary.map { it.name.lowercase(java.util.Locale.US) }
-                                
-                                val titleMatches = candidateTitleLower.contains(wantedTitleLower) || wantedTitleLower.contains(candidateTitleLower)
-                                val artistMatches = wantedArtistsLower.isEmpty() || wantedArtistsLower.any { wanted ->
-                                    candidateArtists.any { candidateArtist ->
-                                        candidateArtist.contains(wanted) || wanted.contains(candidateArtist)
-                                    }
-                                }
-                                
-                                val candidateDuration = candidate.duration
-                                val durationMatches = if (wantedDurationSec != null && candidateDuration != null) {
-                                    kotlin.math.abs(candidateDuration - wantedDurationSec) <= 10
-                                } else {
-                                    candidateTitleLower == wantedTitleLower
-                                }
-
-                                val isMatch = titleMatches && artistMatches && durationMatches
-                                if (isMatch) {
-                                    Timber.tag(TAG).d("Saavn: candidate matched: \"${candidate.name}\" on album \"${candidate.album?.name}\" by ${candidate.artists.primary.joinToString { it.name }}")
-                                } else {
-                                    Timber.tag(TAG).d("Saavn: candidate rejected (name/artist/duration mismatch): \"${candidate.name}\" on album \"${candidate.album?.name}\" by ${candidate.artists.primary.joinToString { it.name }}")
-                                }
-                                isMatch
-                            }
-
-                            // Try each candidate that matched filters to find the best available stream URL
-                            for (candidate in matchingCandidates) {
-                                var streamUrl = SaavnService.selectBestUrl(candidate.downloadUrl, quality.toApiValue())
-                                if (streamUrl.isNullOrBlank()) {
-                                    Timber.tag(TAG).d("Saavn: downloadUrl list empty in search result, fetching via getBestStreamUrl for songId=${candidate.id}")
-                                    streamUrl = SaavnService.getBestStreamUrl(candidate.id, quality.toApiValue())
-                                } else {
-                                    Timber.tag(TAG).d("Saavn: resolved stream URL directly from search results: $streamUrl")
-                                }
-
-                                if (!streamUrl.isNullOrBlank()) {
-                                    return@withTimeoutOrNull candidate to streamUrl
-                                }
-                            }
-                            null
+                        if (best == null || streamInfo == null) {
+                            Timber.tag(TAG).d("TIDAL: no stream URL among ${matchingCandidates.size} match(es) for \"$query\" — falling back")
+                            completedWithoutTimeout = true
+                            return@withTimeoutOrNull null
                         }
 
-                        var matchResult = findMatch(primaryQuery)
-                        if (matchResult == null && primaryArtistQuery != null) {
-                            Timber.tag(TAG).d("Saavn: no match found with primary query, trying primary artist: \"$primaryArtistQuery\"")
-                            matchResult = findMatch(primaryArtistQuery)
+                        val streamUrl = streamInfo.url
+                        val actualMime = streamInfo.mimeType ?: "audio/flac; codecs=\"flac\""
+                        val normalizedMime = if (actualMime.contains(";")) actualMime else if (actualMime.contains("flac", ignoreCase = true)) "$actualMime; codecs=\"flac\"" else actualMime
+                        val actualSampleRate = streamInfo.sampleRate ?: 44100
+                        val actualBitrate = when {
+                            normalizedMime.contains("mp4", ignoreCase = true) || normalizedMime.contains("aac", ignoreCase = true) -> 320_000
+                            actualSampleRate >= 88_200 || (streamInfo.bitDepth ?: 16) >= 24 -> 2_822_000
+                            else -> 1_411_000
                         }
-                        if (matchResult == null && albumQuery != null) {
-                            Timber.tag(TAG).d("Saavn: no match found with artist queries, trying album query: \"$albumQuery\"")
-                            matchResult = findMatch(albumQuery)
-                        }
+                        val actualQuality = streamInfo.audioQuality ?: quality.toApiValue()
 
-                        if (matchResult == null) {
-                            Timber.tag(TAG).d("Saavn: no matching candidate found — falling back to YT")
-                            return@runCatching null
-                        }
-
-                        val (bestSong, streamUrl) = matchResult
-                        Timber.tag(TAG).i("Saavn: matched \"${bestSong.name}\" (id=${bestSong.id}, album=\"${bestSong.album?.name}\")")
-
-                        val contentLength: Long? = null
-
-                        Timber.tag(TAG).i("Saavn: streaming from JioSaavn (quality=${quality.toApiValue()}) for videoId=$videoId")
+                        Timber.tag(TAG).i("Tidal: streaming \"${best.title}\" (id=${best.id}, $actualQuality, ${actualSampleRate}Hz) for videoId=$videoId")
+                        completedWithoutTimeout = true
                         PlaybackData(
-                            audioConfig      = meta?.playerConfig?.audioConfig,
-                            videoDetails     = meta?.videoDetails,
-                            playbackTracking = meta?.playbackTracking,
+                            audioConfig      = trackMeta.meta?.playerConfig?.audioConfig,
+                            videoDetails     = trackMeta.meta?.videoDetails,
+                            playbackTracking = trackMeta.meta?.playbackTracking,
                             format           = PlayerResponse.StreamingData.Format(
-                                itag             = when (quality) {
-                                    SaavnAudioQuality.QUALITY_320 -> 141
-                                    SaavnAudioQuality.QUALITY_160 -> 140
-                                    SaavnAudioQuality.QUALITY_96  -> 139
-                                },
+                                itag             = 9999,
                                 url              = streamUrl,
-                                mimeType         = "audio/mp4; codecs=\"mp4a.40.2\"",
-                                bitrate          = when (quality) {
-                                    SaavnAudioQuality.QUALITY_320 -> 320_000
-                                    SaavnAudioQuality.QUALITY_160 -> 160_000
-                                    SaavnAudioQuality.QUALITY_96  -> 96_000
-                                },
+                                mimeType         = normalizedMime,
+                                bitrate          = actualBitrate,
                                 width            = null,
                                 height           = null,
-                                contentLength    = contentLength,
-                                quality          = quality.toApiValue(),
+                                contentLength    = null,
+                                quality          = actualQuality,
                                 fps              = null,
                                 qualityLabel     = null,
                                 averageBitrate   = null,
-                                audioQuality     = quality.toApiValue(),
-                                approxDurationMs = null,
-                                audioSampleRate  = null,
-                                audioChannels    = null,
+                                audioQuality     = actualQuality,
+                                approxDurationMs = best.duration?.let { (it * 1000L).toString() },
+                                audioSampleRate  = actualSampleRate,
+                                audioChannels    = 2,
                                 loudnessDb       = null,
                                 lastModified     = null,
                                 signatureCipher  = null,
@@ -892,51 +399,37 @@ object YTPlayerUtils {
                             ),
                             streamUrl              = streamUrl,
                             streamExpiresInSeconds = 3600,
-                            isSaavnStream          = true,
+                            isTidalStream          = true,
                         )
-                    }.onFailure { ex ->
-                        saavnServerError = ex
-                        Timber.tag(TAG).w(ex, "Saavn: error during stream resolution for videoId=$videoId")
-                    }.getOrNull()
-
-                    if (saavnResult != null) {
-                        saavnPlaybackCache[saavnKey] = Pair(saavnResult, System.currentTimeMillis() + 3600_000L)
-                        saavnConsecutiveFailures.set(0)  // reset circuit breaker on success
-                        return Result.success(saavnResult)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.tag(TAG).d("TIDAL intercept exception: ${e.message}")
+                        completedWithoutTimeout = true
+                        null
                     }
+                }
 
-                    // Only trip circuit breaker on actual server/network errors, NEVER on catalog misses
-                    if (saavnServerError != null) {
-                        val failures = saavnConsecutiveFailures.incrementAndGet()
-                        if (failures >= SAAVN_FAILURE_THRESHOLD) {
-                            saavnCooldownUntil.set(System.currentTimeMillis() + SAAVN_COOLDOWN_MS)
-                            saavnConsecutiveFailures.set(0)
-                            Timber.tag(TAG).w("Saavn: $failures consecutive server errors — circuit opened for ${SAAVN_COOLDOWN_MS / 60_000}min")
-                        }
-                    } else {
-                        // Healthy server response, just no catalog match for this track
-                        saavnConsecutiveFailures.set(0)
-                    }
-
-                    if (!context.dataStore.get(SaavnFallbackToYouTubeKey, true)) {
-                        Timber.tag(TAG).d("Saavn intercept failed and YouTube fallback is off — failing playback")
-                        return Result.failure(IOException("No matching track found on JioSaavn"))
-                    }
-                    // Any exception or null → fall through to YouTube below
-                    Timber.tag(TAG).d("Saavn intercept failed or returned null — falling back to YouTube")
-                } // end circuit breaker else
+                if (tidalResult != null) return Result.success(tidalResult)
+                if (!completedWithoutTimeout) {
+                    TidalService.recordTimeoutFailure()
+                }
+                Timber.tag(TAG).d("TIDAL intercept failed or returned null — falling back to YouTube")
             }
         }
-        // ── End JioSaavn intercept ───────────────────────────────────────────
+        // ── End TIDAL intercept ──────────────────────────────────────────────
 
         val firstAttempt = resolvePlaybackData(videoId, playlistId, audioQuality, connectivityManager)
 
         // A geo-restricted video fails the same way on a retry — rotating a
         // guest session or re-attempting as-is can't fix a region block, so
         // don't waste the one retry on it either way.
-        val isGeoRestricted = BotDetectionMitigator.isGeoError(firstAttempt.exceptionOrNull()?.message)
+        val firstAttemptFailure = firstAttempt.exceptionOrNull()
+        val isGeoRestricted = BotDetectionMitigator.isGeoError(firstAttemptFailure?.message)
+        val isPermanentError = BotDetectionMitigator.isPermanentPlayabilityError(firstAttemptFailure?.message)
+        val isNetworkOrTimeout = BotDetectionMitigator.isNetworkOrTimeoutError(firstAttemptFailure)
 
-        if (firstAttempt.isFailure && !isGeoRestricted) {
+        if (firstAttempt.isFailure && !isGeoRestricted && !isPermanentError && !isNetworkOrTimeout) {
             // visitorData rides in every request's client context independent of
             // login — cookie/dataSyncId are separate fields — so a flagged
             // visitorData can trigger bot detection on a signed-in session just
@@ -969,20 +462,13 @@ object YTPlayerUtils {
         val isUploadedTrack = playlistId == "MLPT" || playlistId?.contains("MLPT") == true
 
         val isLoggedIn = YouTube.cookie != null
+        if (lastObservedCookie != YouTube.cookie) {
+            lastObservedCookie = YouTube.cookie
+            nonWebRemixLoginRequiredCount.set(0)
+            preferWebRemixSession.set(false)
+        }
         Timber.tag(logTag).d("Session authentication status: ${if (isLoggedIn) "Logged in" else "Not logged in"}")
 
-        // Signature timestamp, fetched ONLY if a client we actually try needs one, and at
-        // most once per call.
-        //
-        // This used to run eagerly on every single playback. Getting it means downloading
-        // and parsing YouTube's player JavaScript through NewPipe -- a blocking network
-        // round trip plus a JS parse -- in front of every song. And MAIN_CLIENT is
-        // ANDROID_VR, which declares useSignatureTimestamp = false: the value was fetched
-        // and then handed to a client that does not use one, on the hot path, every time.
-        //
-        // Two failure modes came out of that. The cost shows up as songs taking seconds to
-        // start; and when YouTube changes the player JS shape, the extraction fails on a
-        // request that never needed it in the first place.
         var signatureTimestampValue: Int? = null
         var signatureTimestampFetched = false
         suspend fun signatureTimestampFor(client: YouTubeClient): Int? {
@@ -995,9 +481,9 @@ object YTPlayerUtils {
             return signatureTimestampValue
         }
 
-        // Generate PoToken ONLY if MAIN_CLIENT uses it (which it now doesn't since we use ANDROID_VR)
+        // Generate PoToken ONLY if MAIN_CLIENT uses it
         var poToken: PoTokenResult? = null
-        val sessionId = if (isLoggedIn) YouTube.dataSyncId else YouTube.visitorData
+        val sessionId = (if (isLoggedIn) YouTube.dataSyncId else null) ?: YouTube.visitorData
         if (MAIN_CLIENT.useWebPoTokens && sessionId != null) {
             Timber.tag(logTag).d("Generating PoToken for MAIN_CLIENT with sessionId")
             try {
@@ -1005,38 +491,40 @@ object YTPlayerUtils {
                 if (poToken != null) {
                     Timber.tag(logTag).d("PoToken generated successfully")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.tag(logTag).e(e, "PoToken generation failed: ${e.message}")
             }
         }
 
-        // Try MAIN_CLIENT (ANDROID_VR) for fast stream resolution and METADATA_CLIENT (WEB_REMIX) for history tracking in parallel
+        // Fetch metadata from WEB_REMIX lightly without spinning up a cold PoTokenWebView or eager NewPipe parse
+        // inside the 1500ms timeout (cancelling mid-init would leak PoTokenWebView).
         var (mainPlayerResponse, metadataResponse) = coroutineScope {
             val mainDeferred = async {
                 Timber.tag(logTag).d("Attempting to get player response using MAIN_CLIENT: ${MAIN_CLIENT.clientName}")
                 PlaybackLogManager.log(PlaybackLogLevel.DEBUG, "Trying ${MAIN_CLIENT.clientName} (Main)")
-                YouTube.player(videoId, playlistId, MAIN_CLIENT, signatureTimestampFor(MAIN_CLIENT), poToken?.playerRequestPoToken).getOrThrow()
+                try {
+                    YouTube.player(videoId, playlistId, MAIN_CLIENT, signatureTimestampFor(MAIN_CLIENT), poToken?.playerRequestPoToken).getOrNull()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.tag(logTag).w(e, "MAIN_CLIENT failed, will proceed to fallback clients")
+                    null
+                }
             }
             val metaDeferred = async {
                 if (isLoggedIn) {
                     Timber.tag(logTag).d("Fetching metadata from METADATA_CLIENT (WEB_REMIX) for authenticated tracking")
                     try {
-                        // Only generate PoToken for web client metadata fetch
-                        var metaPoToken: PoTokenResult? = null
-                        val metaSessionId = YouTube.dataSyncId
-                        if (METADATA_CLIENT.useWebPoTokens && metaSessionId != null) {
-                            try {
-                                metaPoToken = poTokenGenerator.getWebClientPoToken(videoId, metaSessionId)
-                            } catch (e: Exception) {
-                                Timber.tag(logTag).e(e, "Metadata PoToken generation failed")
-                            }
-                        }
                         YouTube.player(
                             videoId, playlistId, METADATA_CLIENT,
-                            signatureTimestampFor(METADATA_CLIENT), metaPoToken?.playerRequestPoToken
+                            signatureTimestamp = null, poToken = null
                         ).getOrNull().also { response ->
                             Timber.tag(logTag).d("Metadata response obtained: ${response?.playabilityStatus?.status}")
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Timber.tag(logTag).e(e, "Failed to fetch metadata from METADATA_CLIENT")
                         null
@@ -1045,16 +533,12 @@ object YTPlayerUtils {
                     null
                 }
             }
-            mainDeferred.await() to metaDeferred.await()
-        }
-
-        // Debug uploaded track response
-        if (isUploadedTrack || playlistId?.contains("MLPT") == true) {
-            println("[PLAYBACK_DEBUG] Main player response status: ${mainPlayerResponse.playabilityStatus.status}")
-            println("[PLAYBACK_DEBUG] Playability reason: ${mainPlayerResponse.playabilityStatus.reason}")
-            println("[PLAYBACK_DEBUG] Video details: title=${mainPlayerResponse.videoDetails?.title}, videoId=${mainPlayerResponse.videoDetails?.videoId}")
-            println("[PLAYBACK_DEBUG] Streaming data null? ${mainPlayerResponse.streamingData == null}")
-            println("[PLAYBACK_DEBUG] Adaptive formats count: ${mainPlayerResponse.streamingData?.adaptiveFormats?.size ?: 0}")
+            val mainResp = mainDeferred.await()
+            val metaResp = withTimeoutOrNull(1500L) { metaDeferred.await() }
+            if (metaDeferred.isActive) {
+                metaDeferred.cancel()
+            }
+            mainResp to metaResp
         }
 
         var usedAgeRestrictedClient: YouTubeClient? = null
@@ -1065,7 +549,7 @@ object YTPlayerUtils {
         // bot-detection / client-not-supported signal, NOT a content age gate. Treating it as
         // age-restricted incorrectly reroutes every bot-flagged request through WEB_CREATOR
         // and causes streaming failures for logged-in users.
-        val mainStatus = mainPlayerResponse.playabilityStatus.status
+        val mainStatus = mainPlayerResponse?.playabilityStatus?.status
         val isAgeRestrictedFromResponse = mainStatus in listOf(
             "AGE_CHECK_REQUIRED",
             "AGE_VERIFICATION_REQUIRED",
@@ -1085,24 +569,20 @@ object YTPlayerUtils {
             }
         }
 
-        // If we still don't have a valid response, throw
-        if (mainPlayerResponse == null) {
-            throw Exception("Failed to get player response")
-        }
-
         // Fetch audioConfig and playbackTracking from the metadata client if available (authenticated)
-        // Fall back to mainPlayerResponse values if metadata fetch failed or user is not logged in
-        val audioConfig = metadataResponse?.playerConfig?.audioConfig ?: mainPlayerResponse.playerConfig?.audioConfig
-        val videoDetails = metadataResponse?.videoDetails ?: mainPlayerResponse.videoDetails
-        val playbackTracking = metadataResponse?.playbackTracking ?: mainPlayerResponse.playbackTracking
+        // Fall back to mainPlayerResponse (or the winning fallback client response) if unavailable
+        val audioConfig = metadataResponse?.playerConfig?.audioConfig ?: mainPlayerResponse?.playerConfig?.audioConfig
+        val videoDetails = metadataResponse?.videoDetails ?: mainPlayerResponse?.videoDetails
+        val playbackTracking = metadataResponse?.playbackTracking ?: mainPlayerResponse?.playbackTracking
         var format: PlayerResponse.StreamingData.Format? = null
         var streamUrl: String? = null
         var streamExpiresInSeconds: Int? = null
         var streamPlayerResponse: PlayerResponse? = null
+        var resolvedClientUserAgent: String = MAIN_CLIENT.userAgent
         var retryMainPlayerResponse: PlayerResponse? = if (usedAgeRestrictedClient != null) mainPlayerResponse else null
 
         // Check current status
-        val currentStatus = mainPlayerResponse.playabilityStatus.status
+        val currentStatus = mainPlayerResponse?.playabilityStatus?.status
         var isAgeRestricted = currentStatus in listOf(
             "AGE_CHECK_REQUIRED",
             "AGE_VERIFICATION_REQUIRED",
@@ -1115,24 +595,41 @@ object YTPlayerUtils {
         }
 
         // Check if this is a privately owned track (uploaded song)
-        val isPrivateTrack = mainPlayerResponse.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
+        val isPrivateTrack = isUploadedTrack ||
+            mainPlayerResponse?.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
 
         // Where to enter the fallback chain.
         //   private track   -> skip to TVHTML5, which is the one that serves uploads
         //   age-restricted  -> skip MAIN_CLIENT, start at the top of the fallbacks
+        //   main failed     -> skip MAIN_CLIENT, start at the top of the fallbacks
         //   otherwise       -> -1, meaning try MAIN_CLIENT's own streams first
         //
         // Resolved by identity, not by a literal index. The comment here used to say
         // "index 1 = TVHTML5" while index 1 was actually WEB_REMIX -- the array had been
         // reordered and the magic number silently stopped meaning what it claimed. Any
         // future reordering now moves this with it.
+        val prioritizeWebRemix =
+            !isPrivateTrack && !isAgeRestricted && isLoggedIn &&
+                (preferWebRemixSession.get() || nonWebRemixLoginRequiredCount.get() >= 2)
+
+        val fallbackClientsList = if (prioritizeWebRemix) {
+            listOf(WEB_REMIX) + STREAM_FALLBACK_CLIENTS.filterNot { it == WEB_REMIX }
+        } else {
+            STREAM_FALLBACK_CLIENTS.toList()
+        }
+
         val startIndex = when {
-            isPrivateTrack -> STREAM_FALLBACK_CLIENTS.indexOf(TVHTML5).coerceAtLeast(0)
-            isAgeRestricted -> 0
+            isPrivateTrack -> fallbackClientsList.indexOf(TVHTML5).coerceAtLeast(0)
+            prioritizeWebRemix || isAgeRestricted || mainPlayerResponse == null -> 0
             else -> -1
         }
 
-        for (clientIndex in (startIndex until STREAM_FALLBACK_CLIENTS.size)) {
+        var lastPlayabilityStatus: String? = null
+        var lastPlayabilityReason: String? = null
+        var lastStreamFailureReason: String? = null
+        var resolvedSuccess = false
+
+        for (clientIndex in (startIndex until fallbackClientsList.size)) {
             // reset for each client
             format = null
             streamUrl = null
@@ -1147,9 +644,9 @@ object YTPlayerUtils {
                 Timber.tag(logTag).d("Trying stream from MAIN_CLIENT: ${client.clientName}")
             } else {
                 // after main client use fallback clients
-                client = STREAM_FALLBACK_CLIENTS[clientIndex]
-                Timber.tag(logTag).d("Trying fallback client ${clientIndex + 1}/${STREAM_FALLBACK_CLIENTS.size}: ${client.clientName}")
-                PlaybackLogManager.log(PlaybackLogLevel.DEBUG, "Trying fallback [${clientIndex + 1}/${STREAM_FALLBACK_CLIENTS.size}]", client.clientName)
+                client = fallbackClientsList[clientIndex]
+                Timber.tag(logTag).d("Trying fallback client ${clientIndex + 1}/${fallbackClientsList.size}: ${client.clientName}")
+                PlaybackLogManager.log(PlaybackLogLevel.DEBUG, "Trying fallback [${clientIndex + 1}/${fallbackClientsList.size}]", client.clientName)
 
                 if (client.loginRequired && !isLoggedIn && YouTube.cookie == null) {
                     // skip client if it requires login but user is not logged in
@@ -1162,6 +659,8 @@ object YTPlayerUtils {
                     Timber.tag(logTag).d("Lazily generating PoToken for fallback web client: ${client.clientName}")
                     try {
                         poToken = poTokenGenerator.getWebClientPoToken(videoId, sessionId)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Timber.tag(logTag).e(e, "Lazy PoToken generation failed")
                     }
@@ -1179,8 +678,8 @@ object YTPlayerUtils {
 
             // process current client response
             if (streamPlayerResponse?.playabilityStatus?.status == "OK") {
-                Timber.tag(logTag).d("Player response status OK for client: ${if (clientIndex == -1) MAIN_CLIENT.clientName else STREAM_FALLBACK_CLIENTS[clientIndex].clientName}")
-                PlaybackLogManager.log(PlaybackLogLevel.INFO, "Player response OK", if (clientIndex == -1) MAIN_CLIENT.clientName else STREAM_FALLBACK_CLIENTS[clientIndex].clientName)
+                Timber.tag(logTag).d("Player response status OK for client: ${client.clientName}")
+                PlaybackLogManager.log(PlaybackLogLevel.INFO, "Player response OK", client.clientName)
 
                 // Check if formats have direct URLs (no signatureCipher needed)
                 val hasDirectUrls = streamPlayerResponse.streamingData?.adaptiveFormats
@@ -1193,171 +692,234 @@ object YTPlayerUtils {
                 // Skip NewPipe - use direct URLs or custom cipher in findUrlOrNull
                 val responseToUse = streamPlayerResponse
 
-                format =
-                    findFormat(
-                        responseToUse,
-                        audioQuality,
-                        connectivityManager,
-                    )
+                val candidateFormats = findCandidateFormats(
+                    playerResponse = responseToUse,
+                    audioQuality = audioQuality,
+                    isMetered = connectivityManager.isActiveNetworkMetered,
+                )
 
-                if (format == null) {
-                    Timber.tag(logTag).d("No suitable format found for client: ${if (clientIndex == -1) MAIN_CLIENT.clientName else STREAM_FALLBACK_CLIENTS[clientIndex].clientName}")
+                if (candidateFormats.isEmpty()) {
+                    Timber.tag(logTag).d("No suitable format found for client: ${client.clientName}")
+                    lastStreamFailureReason = "No suitable audio format (${client.clientName})"
                     continue
                 }
 
-                Timber.tag(logTag).d("Format found: ${format.mimeType}, bitrate: ${format.bitrate}")
-
-                streamUrl = findUrlOrNull(format, videoId, responseToUse, skipNewPipe = wasOriginallyAgeRestricted)
-                if (streamUrl == null) {
-                    Timber.tag(logTag).d("Stream URL not found for format")
-                    continue
-                }
-
-                // Apply n-transform for throttle parameter handling
                 val currentClient = if (clientIndex == -1) {
                     usedAgeRestrictedClient ?: MAIN_CLIENT
                 } else {
-                    STREAM_FALLBACK_CLIENTS[clientIndex]
+                    client
                 }
+                fun appendPoToken(url: String, token: String?): String =
+                    if (token == null) url else "$url${if ("?" in url) "&" else "?"}pot=$token"
 
-                // Check if this is a privately owned track
-                val isPrivatelyOwnedTrack = streamPlayerResponse.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
+                var clientSucceeded = false
+                for (candidateFormat in candidateFormats) {
+                    format = candidateFormat
+                    Timber.tag(logTag).d("Trying format: ${candidateFormat.mimeType}, bitrate: ${candidateFormat.bitrate}")
 
-                // Apply n-transform FIRST for web clients (main branch order - critical!)
-                if (currentClient.useWebPoTokens) {
-                    try {
-                        Timber.tag(logTag).d("Applying n-transform to stream URL for ${currentClient.clientName}")
-                        val transformed = EjsNTransformSolver.transformNParamInUrl(streamUrl!!)
-                        if (transformed != streamUrl) {
-                            streamUrl = transformed
-                            Timber.tag(logTag).d("N-transform applied successfully")
+                    val rawResolvedUrl = findUrlOrNull(candidateFormat, videoId, responseToUse, skipNewPipe = wasOriginallyAgeRestricted)
+                    if (rawResolvedUrl == null) {
+                        Timber.tag(logTag).d("Stream URL not found for format (${client.clientName}, itag=${candidateFormat.itag})")
+                        lastStreamFailureReason = if (hasSignatureCipher && !hasDirectUrls) {
+                            "Cipher/n-param decryption failed (${client.clientName})"
+                        } else {
+                            "Could not resolve stream URL (${client.clientName})"
                         }
-                    } catch (e: Exception) {
-                        Timber.tag(logTag).e(e, "N-transform failed: ${e.message}")
+                        format = null
+                        continue
                     }
-                }
 
-                // Apply PoToken SECOND (after n-transform - main branch order)
-                // Note: pot token is base64 - do NOT Uri.encode it (breaks validation)
-                if (currentClient.useWebPoTokens && poToken?.streamingDataPoToken != null) {
-                    Timber.tag(logTag).d("Appending pot= parameter to stream URL")
-                    val separator = if ("?" in streamUrl!!) "&" else "?"
-                    streamUrl = "${streamUrl}${separator}pot=${poToken.streamingDataPoToken}"
-                }
+                    val rawStreamUrl = rawResolvedUrl
+                    var workingUrl = rawStreamUrl
+                    val hasNParam = rawStreamUrl.contains("?n=") || rawStreamUrl.contains("&n=")
+                    val isWebJsClient = currentClient.useWebPoTokens ||
+                        currentClient == WEB ||
+                        currentClient == WEB_CREATOR ||
+                        currentClient == TVHTML5 ||
+                        currentClient == TVHTML5_SIMPLY_EMBEDDED_PLAYER ||
+                        !candidateFormat.signatureCipher.isNullOrBlank() ||
+                        !candidateFormat.cipher.isNullOrBlank()
+                    val needsNTransform = isWebJsClient && hasNParam
 
-                streamExpiresInSeconds = streamPlayerResponse.streamingData?.expiresInSeconds
-                if (streamExpiresInSeconds == null) {
-                    // NOT a reason to discard a stream that resolved. `continue` here
-                    // threw away a working format + URL over a missing housekeeping
-                    // field, walked the rest of the fallback clients, and — when the
-                    // field is absent from every response, which is what a YouTube-side
-                    // shape change looks like — ended with "Missing stream expire time"
-                    // and no playback at all.
-                    Timber.tag(logTag).w("Stream expiration time not found — defaulting to ${DEFAULT_STREAM_EXPIRY_SECONDS}s")
-                    streamExpiresInSeconds = DEFAULT_STREAM_EXPIRY_SECONDS
-                }
-
-                Timber.tag(logTag).d("Stream expires in: $streamExpiresInSeconds seconds")
-
-                // Debug: Log URL host and pot token for debugging
-                val urlHost = try { java.net.URL(streamUrl).host } catch (e: Exception) { "unknown" }
-                Timber.tag(logTag).d("Stream URL host: $urlHost, pot length: ${poToken?.streamingDataPoToken?.length ?: 0}")
-
-                // Check if this is a privately owned track (uploaded song)
-                val isPrivatelyOwned = streamPlayerResponse.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
-
-                if (clientIndex == STREAM_FALLBACK_CLIENTS.size - 1 || isPrivatelyOwned) {
-                    /** skip [validateStatus] for last client or private tracks */
-                    if (isPrivatelyOwned) {
-                        Timber.tag(logTag).d("Skipping validation for privately owned track: ${currentClient.clientName}")
-                        println("[PLAYBACK_DEBUG] Using stream without validation for PRIVATELY_OWNED_TRACK")
-                    } else {
-                        Timber.tag(logTag).d("Using last fallback client without validation: ${STREAM_FALLBACK_CLIENTS[clientIndex].clientName}")
-                    }
-                    Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId, private=$isPrivatelyOwned")
-                    break
-                }
-
-                if (validateStatus(streamUrl!!)) {
-                    // working stream found
-                    Timber.tag(logTag).d("Stream validated successfully with client: ${currentClient.clientName}")
-                    PlaybackLogManager.log(PlaybackLogLevel.INFO, "Stream validated", currentClient.clientName)
-                    // Log for release builds
-                    Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId")
-                    break
-                } else {
-                    Timber.tag(logTag).d("Stream validation failed for client: ${currentClient.clientName}")
-
-                    // For web clients: try alternate n-transform and re-validate (Zemer approach)
-                    if (currentClient.useWebPoTokens) {
-                        var nTransformWorked = false
-
-                        // Try CipherDeobfuscator n-transform
+                    var nTransformed = !needsNTransform
+                    var triedCipherFallback = false
+                    if (needsNTransform) {
                         try {
-                            val nTransformed = CipherDeobfuscator.transformNParamInUrl(streamUrl!!)
-                            if (nTransformed != streamUrl) {
-                                Timber.tag(logTag).d("CipherDeobfuscator n-transform applied, re-validating...")
-                                if (validateStatus(nTransformed)) {
-                                    Timber.tag(logTag).d("N-transformed URL VALIDATED OK!")
-                                    streamUrl = nTransformed
-                                    nTransformWorked = true
-                                    Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId (cipher n-transform)")
-                                }
+                            Timber.tag(logTag).d("Applying n-transform to stream URL for ${currentClient.clientName}")
+                            val transformed = EjsNTransformSolver.transformNParamInUrl(rawStreamUrl)
+                            if (transformed != rawStreamUrl) {
+                                workingUrl = transformed
+                                nTransformed = true
+                                Timber.tag(logTag).d("N-transform applied successfully")
                             }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
-                            Timber.tag(logTag).e(e, "CipherDeobfuscator n-transform error")
+                            Timber.tag(logTag).e(e, "N-transform failed: ${e.message}")
+                        }
+                    }
+
+                    // If &n= is present on a Web/cipher stream and EJS left it untouched, try
+                    // CipherDeobfuscator BEFORE trusting validateStatus(bytes=0-0) — byte 0 passes
+                    // unthrottled on throttled &n= URLs and stalls mid-song.
+                    if (needsNTransform && !nTransformed) {
+                        triedCipherFallback = true
+                        try {
+                            val fallbackTransformed = CipherDeobfuscator.transformNParamInUrl(rawStreamUrl)
+                            if (fallbackTransformed != rawStreamUrl) {
+                                workingUrl = fallbackTransformed
+                                nTransformed = true
+                                Timber.tag(logTag).d("Fallback CipherDeobfuscator n-transform applied before validation")
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Timber.tag(logTag).e(e, "Pre-validation CipherDeobfuscator n-transform error")
+                        }
+                    }
+
+                    if (currentClient.useWebPoTokens && poToken?.streamingDataPoToken != null) {
+                        Timber.tag(logTag).d("Appending pot= parameter to stream URL")
+                        workingUrl = appendPoToken(workingUrl, poToken.streamingDataPoToken)
+                    }
+
+                    streamExpiresInSeconds = streamPlayerResponse.streamingData?.expiresInSeconds
+                    if (streamExpiresInSeconds == null) {
+                        Timber.tag(logTag).w("Stream expiration time not found — defaulting to ${DEFAULT_STREAM_EXPIRY_SECONDS}s")
+                        streamExpiresInSeconds = DEFAULT_STREAM_EXPIRY_SECONDS
+                    }
+
+                    val urlHost = try { java.net.URL(workingUrl).host } catch (e: Exception) { "unknown" }
+                    Timber.tag(logTag).d("Stream URL host: $urlHost, pot length: ${poToken?.streamingDataPoToken?.length ?: 0}")
+
+                    val isPrivatelyOwned = streamPlayerResponse.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
+                    resolvedClientUserAgent = currentClient.userAgent
+
+                    if (isPrivatelyOwned) {
+                        streamUrl = workingUrl
+                        Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId, private=true")
+                        clientSucceeded = true
+                        break
+                    }
+
+                    if (nTransformed && validateStatus(workingUrl, currentClient.userAgent)) {
+                        streamUrl = workingUrl
+                        Timber.tag(logTag).d("Stream validated successfully with client: ${currentClient.clientName}")
+                        PlaybackLogManager.log(PlaybackLogLevel.INFO, "Stream validated", currentClient.clientName)
+                        Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId")
+                        if (currentClient == WEB_REMIX) {
+                            preferWebRemixSession.set(true)
+                        } else {
+                            nonWebRemixLoginRequiredCount.set(0)
+                            preferWebRemixSession.set(false)
+                        }
+                        clientSucceeded = true
+                        break
+                    } else {
+                        Timber.tag(logTag).d("Stream validation failed for client: ${currentClient.clientName} (nTransformed=$nTransformed)")
+
+                        var nTransformWorked = false
+                        if (needsNTransform && !triedCipherFallback) {
+                            try {
+                                val cipherTransformed = CipherDeobfuscator.transformNParamInUrl(rawStreamUrl)
+                                if (cipherTransformed != rawStreamUrl) {
+                                    val candidateUrl = if (currentClient.useWebPoTokens) {
+                                        appendPoToken(cipherTransformed, poToken?.streamingDataPoToken)
+                                    } else {
+                                        cipherTransformed
+                                    }
+                                    Timber.tag(logTag).d("CipherDeobfuscator n-transform applied, re-validating...")
+                                    if (validateStatus(candidateUrl, currentClient.userAgent)) {
+                                        Timber.tag(logTag).d("N-transformed URL VALIDATED OK!")
+                                        streamUrl = candidateUrl
+                                        resolvedClientUserAgent = currentClient.userAgent
+                                        nTransformWorked = true
+                                        Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId (cipher n-transform)")
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Timber.tag(logTag).e(e, "CipherDeobfuscator n-transform error")
+                            }
                         }
 
-                        if (nTransformWorked) break
+                        if (nTransformWorked) {
+                            if (currentClient == WEB_REMIX) {
+                                preferWebRemixSession.set(true)
+                            } else {
+                                nonWebRemixLoginRequiredCount.set(0)
+                                preferWebRemixSession.set(false)
+                            }
+                            clientSucceeded = true
+                            break
+                        } else {
+                            lastStreamFailureReason = if (needsNTransform && !nTransformed) {
+                                "Throttle n-transform failed (${currentClient.clientName})"
+                            } else {
+                                "Stream URL rejected/403 (${currentClient.clientName})"
+                            }
+                            streamUrl = null
+                            format = null
+                            streamExpiresInSeconds = null
+                        }
                     }
+                }
+                if (clientSucceeded) {
+                    resolvedSuccess = true
+                    break
                 }
             } else {
-                val status = streamPlayerResponse?.playabilityStatus?.status ?: "Unknown"
-                val reason = streamPlayerResponse?.playabilityStatus?.reason ?: "No reason"
-                Timber.tag(logTag).d("Player response status not OK: $status, reason: $reason")
-                PlaybackLogManager.log(PlaybackLogLevel.WARNING, "Client failed: ${client.clientName}", "$status: $reason")
-                
-                // Restore original Timber log for Logcat
-                Timber.tag(logTag).d("Player response status not OK: ${streamPlayerResponse?.playabilityStatus?.status}, reason: ${streamPlayerResponse?.playabilityStatus?.reason}")
+                val status = streamPlayerResponse?.playabilityStatus?.status
+                val reason = streamPlayerResponse?.playabilityStatus?.reason
+                if (status != null) {
+                    val isImportantPrev = BotDetectionMitigator.isGeoError(lastPlayabilityReason) ||
+                        lastPlayabilityStatus in listOf("AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED", "CONTENT_CHECK_REQUIRED")
+                    val isNewGeneric = status in listOf("LOGIN_REQUIRED", "UNPLAYABLE", "ERROR") &&
+                        !BotDetectionMitigator.isGeoError(reason)
+                    if (!isImportantPrev || !isNewGeneric) {
+                        lastPlayabilityStatus = status
+                        lastPlayabilityReason = reason
+                    }
+                    if (status == "LOGIN_REQUIRED" && client != WEB_REMIX && isLoggedIn) {
+                        nonWebRemixLoginRequiredCount.incrementAndGet()
+                    }
+                }
+                val logStatus = status ?: "Unknown"
+                val logReason = reason ?: "No reason"
+                Timber.tag(logTag).d("Player response status not OK: $logStatus, reason: $logReason")
+                PlaybackLogManager.log(PlaybackLogLevel.WARNING, "Client failed: ${client.clientName}", "$logStatus: $logReason")
             }
         }
 
-        if (streamPlayerResponse == null) {
-            Timber.tag(logTag).e("Bad stream player response - all clients failed")
-            if (isUploadedTrack) {
-                println("[PLAYBACK_DEBUG] FAILURE: All clients failed for uploaded track videoId=$videoId")
+        if (!resolvedSuccess) {
+            if (lastStreamFailureReason != null) {
+                Timber.tag(logTag).e("Stream resolution failed after OK response: $lastStreamFailureReason")
+                throw Exception(lastStreamFailureReason)
             }
-            throw Exception("Bad stream player response")
+            if (lastPlayabilityStatus != null && lastPlayabilityStatus != "OK") {
+                val errorReason = lastPlayabilityReason ?: lastPlayabilityStatus
+                Timber.tag(logTag).e("Playability status not OK ($lastPlayabilityStatus): $errorReason")
+                throw PlaybackException(
+                    errorReason,
+                    null,
+                    PlaybackException.ERROR_CODE_REMOTE_ERROR
+                )
+            }
+            if (streamPlayerResponse == null) {
+                Timber.tag(logTag).e("Bad stream player response - all clients failed")
+                throw Exception("Bad stream player response")
+            }
         }
 
-        if (streamPlayerResponse.playabilityStatus.status != "OK") {
-            val errorReason = streamPlayerResponse.playabilityStatus.reason
-            Timber.tag(logTag).e("Playability status not OK: $errorReason")
-            if (isUploadedTrack) {
-                println("[PLAYBACK_DEBUG] FAILURE: Playability not OK for uploaded track - status=${streamPlayerResponse.playabilityStatus.status}, reason=$errorReason")
-            }
-            throw PlaybackException(
-                errorReason,
-                null,
-                PlaybackException.ERROR_CODE_REMOTE_ERROR
-            )
-        }
-
-        // Checked before streamExpiresInSeconds: format/streamUrl not being set is
-        // WHY streamExpiresInSeconds never got set either (all three are reset to
-        // null at the top of every loop iteration, and expiresInSeconds is only
-        // assigned after format+streamUrl already succeeded for that client) — the
-        // old order reported "Missing stream expire time" for every failure, even
-        // ones where the real cause was no usable audio format or a dead stream
-        // URL on the last-tried client. Surfacing the real reason here.
         if (format == null) {
             Timber.tag(logTag).e("Could not find format")
-            throw Exception("Could not find format")
+            throw Exception(lastStreamFailureReason ?: "Could not find format")
         }
 
         if (streamUrl == null) {
             Timber.tag(logTag).e("Could not find stream url")
-            throw Exception("Could not find stream url")
+            throw Exception(lastStreamFailureReason ?: "Could not find stream url")
         }
 
         // format + streamUrl came from a response that DID succeed, so a missing
@@ -1366,24 +928,22 @@ object YTPlayerUtils {
         val expiresInSeconds = streamExpiresInSeconds ?: DEFAULT_STREAM_EXPIRY_SECONDS
 
         Timber.tag(logTag).d("Successfully obtained playback data with format: ${format.mimeType}, bitrate: ${format.bitrate}")
-        if (isUploadedTrack) {
-            println("[PLAYBACK_DEBUG] SUCCESS: Got playback data for uploaded track - format=${format.mimeType}, streamUrl=${streamUrl?.take(100)}...")
-        }
+        val finalAudioConfig = audioConfig ?: streamPlayerResponse?.playerConfig?.audioConfig
+        val finalVideoDetails = videoDetails ?: streamPlayerResponse?.videoDetails
+        val finalPlaybackTracking = playbackTracking ?: streamPlayerResponse?.playbackTracking
         PlaybackData(
-            audioConfig,
-            videoDetails,
-            playbackTracking,
+            finalAudioConfig,
+            finalVideoDetails,
+            finalPlaybackTracking,
             format,
             streamUrl,
             expiresInSeconds,
+            clientUserAgent = resolvedClientUserAgent,
         )
     }.onFailure { e ->
+        if (e is CancellationException) throw e
         Timber.tag(logTag).e(e, "Playback resolution failed")
         PlaybackLogManager.log(PlaybackLogLevel.ERROR, "Playback failed", "${e::class.simpleName}: ${e.message}")
-        
-        // Restore original println for Logcat
-        println("[PLAYBACK_DEBUG] EXCEPTION during playback for videoId=$videoId: ${e::class.simpleName}: ${e.message}")
-        e.printStackTrace()
     }
     /**
      * Simple player response intended to use for metadata only.
@@ -1399,6 +959,43 @@ object YTPlayerUtils {
             .onFailure { Timber.tag(logTag).e(it, "Failed to fetch metadata") }
     }
 
+    internal fun isSupportedAudioFormat(format: PlayerResponse.StreamingData.Format): Boolean {
+        if (!format.isAudio) return false
+        val hasLocation = !format.url.isNullOrBlank() ||
+            !format.signatureCipher.isNullOrBlank() ||
+            !format.cipher.isNullOrBlank()
+        if (!hasLocation) return false
+        val mime = format.mimeType.lowercase()
+        val rejected = listOf("ec-3", "ac-3", "eac3", "iamf", "dtse", "ac-4")
+        if (rejected.any { mime.contains(it) }) return false
+        return mime.contains("opus") || mime.contains("mp4a")
+    }
+
+    internal fun findCandidateFormats(
+        playerResponse: PlayerResponse,
+        audioQuality: AudioQuality,
+        isMetered: Boolean,
+    ): List<PlayerResponse.StreamingData.Format> {
+        val audioFormats = playerResponse.streamingData?.adaptiveFormats
+            ?.filter { isSupportedAudioFormat(it) }
+            .orEmpty()
+        val original = audioFormats.filter { it.isOriginal }
+        val candidates = original.ifEmpty { audioFormats }
+        val sorted = candidates.sortedByDescending {
+            it.bitrate * when (audioQuality) {
+                AudioQuality.AUTO -> if (isMetered) -1 else 1
+                AudioQuality.HIGH -> 1
+                AudioQuality.LOW -> -1
+            } + (if (it.mimeType.startsWith("audio/webm")) 10240 else 0)
+        }
+        val first = sorted.firstOrNull() ?: return emptyList()
+        val alternateContainer = sorted.firstOrNull { cand ->
+            cand.itag != first.itag &&
+                cand.mimeType.startsWith("audio/webm") != first.mimeType.startsWith("audio/webm")
+        } ?: sorted.drop(1).firstOrNull()
+        return listOfNotNull(first, alternateContainer).distinctBy { it.itag }
+    }
+
     private fun findFormat(
         playerResponse: PlayerResponse,
         audioQuality: AudioQuality,
@@ -1406,24 +1003,11 @@ object YTPlayerUtils {
     ): PlayerResponse.StreamingData.Format? {
         Timber.tag(logTag).d("Finding format with audioQuality: $audioQuality, network metered: ${connectivityManager.isActiveNetworkMetered}")
 
-        val audioFormats = playerResponse.streamingData?.adaptiveFormats
-            ?.filter { it.isAudio }
-            .orEmpty()
-        // Some videos (auto-dubs, certain regional content) only serve non-original
-        // audio tracks — requiring isOriginal made those permanently unplayable
-        // (format=null -> thrown as a generic Exception -> ExoPlayer buckets it as
-        // ERROR_CODE_IO_UNSPECIFIED and retries the same doomed resolve forever).
-        val original = audioFormats.filter { it.isOriginal }
-        val candidates = original.ifEmpty { audioFormats }
-
-        val format = candidates
-            .maxByOrNull {
-                it.bitrate * when (audioQuality) {
-                    AudioQuality.AUTO -> if (connectivityManager.isActiveNetworkMetered) -1 else 1
-                    AudioQuality.HIGH -> 1
-                    AudioQuality.LOW -> -1
-                } + (if (it.mimeType.startsWith("audio/webm")) 10240 else 0) // prefer opus stream
-            }
+        val format = findCandidateFormats(
+            playerResponse = playerResponse,
+            audioQuality = audioQuality,
+            isMetered = connectivityManager.isActiveNetworkMetered,
+        ).firstOrNull()
 
         if (format != null) {
             Timber.tag(logTag).d("Selected format: ${format.mimeType}, bitrate: ${format.bitrate}")
@@ -1433,26 +1017,43 @@ object YTPlayerUtils {
 
         return format
     }
+
     /**
-     * Checks if the stream url returns a successful status.
-     * If this returns true the url is likely to work.
-     * If this returns false the url might cause an error during playback.
+     * Checks if the stream url returns a successful status using a cancellable OkHttp call.
      */
-    private fun validateStatus(url: String): Boolean {
+    private suspend fun validateStatus(url: String, userAgent: String = YouTubeClient.USER_AGENT_WEB): Boolean {
         Timber.tag(logTag).d("Validating stream URL status")
         try {
-            val requestBuilder = okhttp3.Request.Builder()
-                .head()
+            val request = okhttp3.Request.Builder()
+                .get()
                 .url(url)
-                .header("User-Agent", YouTubeClient.USER_AGENT_WEB)
+                .header("User-Agent", userAgent)
+                .header("Range", "bytes=0-0")
+                .build()
 
-            // Do NOT add Cookie header — googlevideo.com CDN rejects account cookies with 403.
-            // Stream URLs are already authenticated via signed URL parameters.
+            val call = httpClient.newCall(request)
+            suspendCancellableCoroutine<Response> { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
 
-            val response = httpClient.newCall(requestBuilder.build()).execute()
-            val isSuccessful = response.isSuccessful
-            Timber.tag(logTag).d("Stream URL validation result: ${if (isSuccessful) "Success" else "Failed"} (${response.code})")
-            return isSuccessful
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response)
+                        } else {
+                            response.close()
+                        }
+                    }
+                })
+            }.use { response ->
+                val isSuccessful = response.isSuccessful || response.code == 206
+                Timber.tag(logTag).d("Stream URL validation result: ${if (isSuccessful) "Success" else "Failed"} (${response.code})")
+                return isSuccessful
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Timber.tag(logTag).e(e, "Stream URL validation failed with exception")
             reportException(e)
@@ -1553,8 +1154,21 @@ object YTPlayerUtils {
         return null
     }
 
+    suspend fun forceRefreshForVideoSuspend(videoId: String) {
+        Timber.tag(logTag).d("Force refreshing (suspend) for videoId: $videoId")
+        nonWebRemixLoginRequiredCount.set(0)
+        preferWebRemixSession.set(false)
+        runCatching { CipherDeobfuscator.invalidate(clearOta = false) }
+        runCatching { poTokenGenerator.invalidate() }
+    }
+
     fun forceRefreshForVideo(videoId: String) {
         Timber.tag(logTag).d("Force refreshing for videoId: $videoId")
-        clearSaavnCache(videoId)
+        nonWebRemixLoginRequiredCount.set(0)
+        preferWebRemixSession.set(false)
+        refreshScope.launch {
+            runCatching { CipherDeobfuscator.invalidate(clearOta = false) }
+            runCatching { poTokenGenerator.invalidate() }
+        }
     }
 }

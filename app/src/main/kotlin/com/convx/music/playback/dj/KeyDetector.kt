@@ -160,35 +160,17 @@ class KeyDetector(inputSampleRate: Int) {
      * confidently applied is worse than no key at all — [MusicalKey.compatible]
      * treats low confidence as "don't know, don't block".
      */
-    fun estimate(): MusicalKey {
-        if (!hasEnoughData) return MusicalKey.NONE
-        val total = chroma.sum()
-        if (total <= 0.0) return MusicalKey.NONE
+    class StateSnapshot(
+        val chroma: DoubleArray,
+        val blocksAnalyzed: Int,
+    )
 
-        var best = MusicalKey.NONE
-        var bestScore = -2.0
-        var runnerUp = -2.0
+    fun snapshot(): StateSnapshot = StateSnapshot(
+        chroma = chroma.copyOf(),
+        blocksAnalyzed = blocksAnalyzed,
+    )
 
-        for (minor in booleanArrayOf(false, true)) {
-            val profile = if (minor) MINOR_PROFILE else MAJOR_PROFILE
-            for (tonic in 0 until PITCH_CLASSES) {
-                val score = correlate(chroma, profile, tonic)
-                if (score > bestScore) {
-                    runnerUp = bestScore
-                    bestScore = score
-                    best = MusicalKey(tonic, minor, 0f)
-                } else if (score > runnerUp) {
-                    runnerUp = score
-                }
-            }
-        }
-
-        if (bestScore <= 0.0) return MusicalKey.NONE
-        val margin = ((bestScore - runnerUp) / bestScore).coerceIn(0.0, 1.0)
-        val confidence = (bestScore * (MARGIN_FLOOR + (1.0 - MARGIN_FLOOR) * margin * MARGIN_GAIN))
-            .coerceIn(0.0, 1.0)
-        return best.copy(confidence = confidence.toFloat())
-    }
+    fun estimate(): MusicalKey = estimateFromArrays(chroma, blocksAnalyzed)
 
     fun reset() {
         antiAlias.reset()
@@ -198,33 +180,67 @@ class KeyDetector(inputSampleRate: Int) {
         chroma.fill(0.0)
     }
 
-    /** Pearson correlation between the chroma and a key profile rotated to
-     *  [tonic]. */
-    private fun correlate(values: DoubleArray, profile: DoubleArray, tonic: Int): Double {
-        var meanValues = 0.0
-        var meanProfile = 0.0
-        for (i in 0 until PITCH_CLASSES) {
-            meanValues += values[i]
-            meanProfile += profile[i]
-        }
-        meanValues /= PITCH_CLASSES
-        meanProfile /= PITCH_CLASSES
-
-        var covariance = 0.0
-        var varianceValues = 0.0
-        var varianceProfile = 0.0
-        for (i in 0 until PITCH_CLASSES) {
-            val dv = values[(i + tonic) % PITCH_CLASSES] - meanValues
-            val dp = profile[i] - meanProfile
-            covariance += dv * dp
-            varianceValues += dv * dv
-            varianceProfile += dp * dp
-        }
-        val denominator = sqrt(varianceValues * varianceProfile)
-        return if (denominator <= 0.0) 0.0 else covariance / denominator
-    }
-
     companion object {
+        fun estimate(snapshot: StateSnapshot?): MusicalKey {
+            if (snapshot == null) return MusicalKey.NONE
+            return estimateFromArrays(snapshot.chroma, snapshot.blocksAnalyzed)
+        }
+
+        private fun estimateFromArrays(chroma: DoubleArray, blocksAnalyzed: Int): MusicalKey {
+            if (blocksAnalyzed < MIN_BLOCKS) return MusicalKey.NONE
+            val total = chroma.sum()
+            if (total <= 0.0) return MusicalKey.NONE
+
+            var best = MusicalKey.NONE
+            var bestScore = -2.0
+            var runnerUp = -2.0
+
+            for (minor in booleanArrayOf(false, true)) {
+                val profile = if (minor) MINOR_PROFILE else MAJOR_PROFILE
+                for (tonic in 0 until PITCH_CLASSES) {
+                    val score = correlate(chroma, profile, tonic)
+                    if (score > bestScore) {
+                        runnerUp = bestScore
+                        bestScore = score
+                        best = MusicalKey(tonic, minor, 0f)
+                    } else if (score > runnerUp) {
+                        runnerUp = score
+                    }
+                }
+            }
+
+            if (bestScore <= 0.0) return MusicalKey.NONE
+            val margin = ((bestScore - runnerUp) / bestScore).coerceIn(0.0, 1.0)
+            val confidence = (bestScore * (MARGIN_FLOOR + (1.0 - MARGIN_FLOOR) * margin * MARGIN_GAIN))
+                .coerceIn(0.0, 1.0)
+            return best.copy(confidence = confidence.toFloat())
+        }
+
+        /** Pearson correlation between the chroma and a key profile rotated to
+         *  [tonic]. */
+        private fun correlate(values: DoubleArray, profile: DoubleArray, tonic: Int): Double {
+            var meanValues = 0.0
+            var meanProfile = 0.0
+            for (i in 0 until PITCH_CLASSES) {
+                meanValues += values[i]
+                meanProfile += profile[i]
+            }
+            meanValues /= PITCH_CLASSES
+            meanProfile /= PITCH_CLASSES
+
+            var covariance = 0.0
+            var varianceValues = 0.0
+            var varianceProfile = 0.0
+            for (i in 0 until PITCH_CLASSES) {
+                val dv = values[(i + tonic) % PITCH_CLASSES] - meanValues
+                val dp = profile[i] - meanProfile
+                covariance += dv * dp
+                varianceValues += dv * dv
+                varianceProfile += dp * dp
+            }
+            val denominator = sqrt(varianceValues * varianceProfile)
+            return if (denominator <= 0.0) 0.0 else covariance / denominator
+        }
         private const val PITCH_CLASSES = 12
         private const val OCTAVES = 3
 

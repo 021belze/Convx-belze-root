@@ -6,13 +6,17 @@
 package com.convx.music.ui.screens
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -70,70 +74,9 @@ fun SwitchChannelScreen(navController: NavController) {
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
     var switched by remember { mutableStateOf(false) }
 
-    Box(
+    androidx.compose.foundation.layout.Column(
         modifier = Modifier.fillMaxSize()
     ) {
-        AndroidView(
-            modifier = Modifier
-                .windowInsetsPadding(LocalPlayerAwareWindowInsets.current)
-                .fillMaxSize(),
-            factory = { webViewContext ->
-                WebView(webViewContext).apply {
-                    settings.javaScriptEnabled = true
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView, url: String?) {
-                            loadUrl("javascript:Android.onRetrieveDataSyncId(window.yt.config_.DATASYNC_ID)")
-                        }
-                    }
-                    addJavascriptInterface(object {
-                        @JavascriptInterface
-                        fun onRetrieveDataSyncId(newDataSyncIdRaw: String?) {
-                            // Same WebView JS-bridge marshaling quirk as LoginScreen — can hand
-                            // this back still percent-encoded ("%3D%3D" instead of "=="),
-                            // corrupting every authenticated request's session context. Decode
-                            // is a no-op on an already-clean value.
-                            val newDataSyncId = newDataSyncIdRaw?.let { android.net.Uri.decode(it) }
-                            if (newDataSyncId != null && newDataSyncId.isNotEmpty() && newDataSyncId != dataSyncId) {
-                                dataSyncId = newDataSyncId
-                                YouTube.dataSyncId = newDataSyncId
-
-                                // Google can rotate the session cookie as part of a channel
-                                // switch. The cookie stored at initial login was never
-                                // refreshed after this point, so it went stale on the NEXT
-                                // switch and every request looked logged-out — forcing a
-                                // full re-login just to get a matching cookie again.
-                                CookieManager.getInstance().getCookie("https://music.youtube.com")
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?.let { freshCookie ->
-                                        innerTubeCookie = freshCookie
-                                        YouTube.cookie = freshCookie
-                                    }
-
-                                switched = true
-                                Toast.makeText(context, context.getString(R.string.switch_channel_success), Toast.LENGTH_SHORT).show()
-
-                                // Refresh the saved-account list so a channel discovered
-                                // through this WebView flow is also available for instant
-                                // tap-to-switch afterwards, without a WebView round-trip.
-                                coroutineScope.launch {
-                                    YouTube.getAccountChannels().getOrNull()
-                                        ?.mapNotNull { c ->
-                                            c.dataSyncId?.let { id ->
-                                                SavedAccount(id, c.name, c.channelHandle, c.thumbnailUrl)
-                                            }
-                                        }
-                                        ?.takeIf { it.isNotEmpty() }
-                                        ?.let { channels -> savedAccountsJson = channels.toJson() }
-                                }
-                            }
-                        }
-                    }, "Android")
-                    webViewRef.value = this
-                    loadUrl("https://music.youtube.com")
-                }
-            }
-        )
-
         TopAppBar(
             title = { Text(stringResource(if (switched) R.string.switch_channel_switched_title else R.string.switch_channel_title)) },
             navigationIcon = {
@@ -148,6 +91,86 @@ fun SwitchChannelScreen(navController: NavController) {
                 }
             }
         )
+
+        AndroidView(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxSize()
+                .windowInsetsPadding(
+                    LocalPlayerAwareWindowInsets.current.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                ),
+            factory = { webViewContext ->
+                WebView(webViewContext).apply {
+                    settings.javaScriptEnabled = true
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            loadUrl("javascript:Android.onRetrieveDataSyncId(window?.yt?.config_?.DATASYNC_ID)")
+                        }
+                    }
+                    addJavascriptInterface(object {
+                        @JavascriptInterface
+                        fun onRetrieveDataSyncId(newDataSyncIdRaw: String?) {
+                            // Same WebView JS-bridge marshaling quirk as LoginScreen — can hand
+                            // this back still percent-encoded ("%3D%3D" instead of "=="),
+                            // corrupting every authenticated request's session context. Decode
+                            // is a no-op on an already-clean value.
+                            val newDataSyncId = newDataSyncIdRaw?.let { android.net.Uri.decode(it) }
+                            Handler(Looper.getMainLooper()).post {
+                                if (
+                                    !newDataSyncId.isNullOrBlank() &&
+                                    newDataSyncId != "null" &&
+                                    newDataSyncId != "undefined" &&
+                                    newDataSyncId != dataSyncId
+                                ) {
+                                    dataSyncId = newDataSyncId
+                                    YouTube.dataSyncId = newDataSyncId
+
+                                    // Google can rotate the session cookie as part of a channel
+                                    // switch. The cookie stored at initial login was never
+                                    // refreshed after this point, so it went stale on the NEXT
+                                    // switch and every request looked logged-out — forcing a
+                                    // full re-login just to get a matching cookie again.
+                                    CookieManager.getInstance().getCookie("https://music.youtube.com")
+                                        ?.takeIf { com.convx.music.viewmodels.isAuthenticatedYouTubeCookie(it) }
+                                        ?.let { freshCookie ->
+                                            innerTubeCookie = freshCookie
+                                            YouTube.cookie = freshCookie
+                                        }
+
+                                    switched = true
+                                    Toast.makeText(context, context.getString(R.string.switch_channel_success), Toast.LENGTH_SHORT).show()
+
+                                    // Refresh the saved-account list so a channel discovered
+                                    // through this WebView flow is also available for instant
+                                    // tap-to-switch afterwards, without a WebView round-trip.
+                                    coroutineScope.launch {
+                                        YouTube.getAccountChannels().getOrNull()
+                                            ?.mapNotNull { c ->
+                                                c.dataSyncId?.let { id ->
+                                                    SavedAccount(id, c.name, c.channelHandle, c.thumbnailUrl)
+                                                }
+                                            }
+                                            ?.takeIf { it.isNotEmpty() }
+                                            ?.let { channels -> savedAccountsJson = channels.toJson() }
+                                    }
+                                }
+                            }
+                        }
+                    }, "Android")
+                    webViewRef.value = this
+                    loadUrl("https://music.youtube.com")
+                }
+            }
+        )
+    }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            webViewRef.value?.destroy()
+            webViewRef.value = null
+        }
     }
 
     BackHandler(enabled = webViewRef.value?.canGoBack() == true) {

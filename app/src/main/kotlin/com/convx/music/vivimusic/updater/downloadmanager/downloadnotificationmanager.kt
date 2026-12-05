@@ -21,9 +21,16 @@ object DownloadNotificationManager {
     private const val NOTIFICATION_ID = 5678
     private const val COMPLETE_NOTIFICATION_ID = 5679
 
+    fun ensureInitialized(context: Context) {
+        if (!::appContext.isInitialized || !::notificationManager.isInitialized) {
+            initialize(context)
+        }
+    }
+
     fun initialize(context: Context) {
-        appContext = context
-        notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val resolvedContext = context.applicationContext
+        appContext = resolvedContext
+        notificationManager = resolvedContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             // Delete old noisy channel if it exists
@@ -34,10 +41,10 @@ object DownloadNotificationManager {
             // Progress channel - strictly LOW importance, completely silent, no vibration, no popup
             val progressChannel = NotificationChannel(
                 CHANNEL_ID,
-                context.getString(R.string.download_progress_channel),
+                resolvedContext.getString(R.string.download_progress_channel),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = context.getString(R.string.download_progress_description)
+                description = resolvedContext.getString(R.string.download_progress_description)
                 setShowBadge(false)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 enableVibration(false)
@@ -50,10 +57,10 @@ object DownloadNotificationManager {
             // Complete channel - DEFAULT importance so user is alerted when download is ready to install
             val completeChannel = NotificationChannel(
                 CHANNEL_COMPLETE_ID,
-                context.getString(R.string.download_complete_channel),
+                resolvedContext.getString(R.string.download_complete_channel),
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = context.getString(R.string.download_complete_description)
+                description = resolvedContext.getString(R.string.download_complete_description)
                 setShowBadge(true)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -145,7 +152,7 @@ object DownloadNotificationManager {
             .setProgress(0)
 
         val builder = Notification.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground) // Your app icon
+            .setSmallIcon(R.drawable.convx_notification)
             .setContentTitle(appContext.getString(R.string.downloading_update))
             .setContentText(appContext.getString(R.string.version_file_size, version, fileSize))
             .setOngoing(true)
@@ -183,7 +190,7 @@ object DownloadNotificationManager {
             .setProgress(progress)
 
         val builder = Notification.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground) // Your app icon
+            .setSmallIcon(R.drawable.convx_notification)
             .setContentTitle(appContext.getString(R.string.downloading_update))
             .setContentText(appContext.getString(R.string.version_progress, version, progress))
             .setOngoing(progress < 100)
@@ -287,7 +294,7 @@ object DownloadNotificationManager {
     // ============ Legacy Implementation (Pre-Android 16) ============
     private fun showDownloadStartingLegacy(version: String, fileSize: String) {
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground) // Your app icon
+            .setSmallIcon(R.drawable.convx_notification)
             .setContentTitle(appContext.getString(R.string.downloading_update))
             .setContentText(appContext.getString(R.string.version_file_size, version, fileSize))
             .setProgress(100, 0, false)
@@ -304,7 +311,7 @@ object DownloadNotificationManager {
 
     private fun updateDownloadProgressLegacy(progress: Int, version: String) {
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher) // Your app icon
+            .setSmallIcon(R.drawable.convx_notification)
             .setContentTitle(appContext.getString(R.string.downloading_update))
             .setContentText(appContext.getString(R.string.version_progress, version, progress))
             .setProgress(100, progress, false)

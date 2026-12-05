@@ -79,4 +79,29 @@ class AlphabetScrollBarTest {
     fun `an empty list produces no stops`() {
         assertTrue(buildProportionalSectionIndex(itemCount = 0, stops = 27).isEmpty())
     }
+
+    @Test
+    fun `explicit headerCount ignores trailing footer items`() {
+        // 2 header items + 50 songs + 1 bottom footer = 53 total items
+        assertEquals(2, resolveScrollRailHeaderOffset(totalItemsCount = 53, itemCount = 50, explicitHeaderCount = 2))
+        // Without explicitHeaderCount it falls back to totalItemsCount - itemCount
+        assertEquals(3, resolveScrollRailHeaderOffset(totalItemsCount = 53, itemCount = 50, explicitHeaderCount = null))
+        // Negative values clamp to 0
+        assertEquals(0, resolveScrollRailHeaderOffset(totalItemsCount = 1, itemCount = 10, explicitHeaderCount = null))
+        assertEquals(0, resolveScrollRailHeaderOffset(totalItemsCount = 10, itemCount = 5, explicitHeaderCount = -2))
+    }
+
+    @Test
+    fun `mapSectionIndexForColumns maps item indices to tablet row indices`() {
+        val raw = mapOf("A" to 0, "B" to 1, "C" to 2, "D" to 5, "Z" to 10)
+        assertEquals(raw, mapSectionIndexForColumns(raw, columns = 1))
+        assertEquals(
+            mapOf("A" to 0, "B" to 0, "C" to 1, "D" to 2, "Z" to 5),
+            mapSectionIndexForColumns(raw, columns = 2),
+        )
+        assertEquals(
+            mapOf("A" to 0, "B" to 0, "C" to 0, "D" to 1, "Z" to 3),
+            mapSectionIndexForColumns(raw, columns = 3),
+        )
+    }
 }

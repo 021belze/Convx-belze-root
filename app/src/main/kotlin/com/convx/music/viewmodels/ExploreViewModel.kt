@@ -20,6 +20,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -33,7 +34,17 @@ constructor(
 ) : ViewModel() {
     val explorePage = MutableStateFlow<ExplorePage?>(null)
 
+    private val _isLoading = MutableStateFlow(true)
+    val isLoading = _isLoading.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error = _error.asStateFlow()
+
     private suspend fun load() {
+        if (explorePage.value == null) {
+            _isLoading.value = true
+        }
+        _error.value = null
         YouTube
             .explore()
             .onSuccess { page ->
@@ -67,8 +78,10 @@ constructor(
                             }.filterExplicit(context.dataStore.get(HideExplicitKey, false)),
                     )
             }.onFailure {
+                _error.value = it.message ?: "Failed to load explore"
                 reportException(it)
             }
+        _isLoading.value = false
     }
 
     init {
@@ -81,4 +94,6 @@ constructor(
             load()
         }
     }
+
+    fun retry() = refresh()
 }

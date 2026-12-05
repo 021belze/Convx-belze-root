@@ -5,6 +5,7 @@
 
 package com.convx.music.api
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -13,9 +14,11 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object DeepLService {
+    private const val MAX_TEXTS_PER_REQUEST = 50
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
@@ -30,39 +33,81 @@ object DeepLService {
         formality: String = "default",
         maxRetries: Int = 3
     ): Result<List<String>> = withContext(Dispatchers.IO) {
-        var currentAttempt = 0
-        
         // Validate input
         if (text.isBlank()) {
             return@withContext Result.failure(Exception("Input text is empty"))
         }
-        
+
+        val trimmedKey = apiKey.trim()
         val lines = text.lines()
         val lineCount = lines.size
-        
-        // DeepL language codes (uppercase)
-        val deeplLangCode = when (targetLanguage.lowercase()) {
-            "zh", "zh-cn", "zh-hans" -> "ZH"
-            "zh-tw", "zh-hant" -> "ZH"
-            "en", "en-us" -> "EN-US"
-            "en-gb" -> "EN-GB"
-            "pt", "pt-pt" -> "PT-PT"
-            "pt-br" -> "PT-BR"
-            else -> targetLanguage.uppercase().take(2)
+
+        // Resolve "system" / blank to current locale before mapping to DeepL language codes
+        val normalizedTarget = targetLanguage.trim().lowercase(Locale.ROOT).let { raw ->
+            if (raw.isBlank() || raw == "system") {
+                Locale.getDefault().toLanguageTag().lowercase(Locale.ROOT)
+            } else {
+                raw
+            }
         }
-        
-        // Determine if using free or pro API
-        val baseUrl = if (apiKey.endsWith(":fx")) {
+        val deeplLangCode = when {
+            normalizedTarget in setOf("zh-tw", "zh-hant", "zh-hk") || normalizedTarget.startsWith("zh-hant") -> "ZH-HANT"
+            normalizedTarget in setOf("zh", "zh-cn", "zh-hans") || normalizedTarget.startsWith("zh") -> "ZH-HANS"
+            normalizedTarget == "en-gb" -> "EN-GB"
+            normalizedTarget == "en" || normalizedTarget.startsWith("en-") -> "EN-US"
+            normalizedTarget == "pt-br" -> "PT-BR"
+            normalizedTarget == "pt" || normalizedTarget.startsWith("pt-") -> "PT-PT"
+            else -> normalizedTarget.substringBefore('-').uppercase(Locale.ROOT).take(2).ifBlank { "EN-US" }
+        }
+
+        // Determine if using free or pro API (must trim before checking :fx suffix)
+        val baseUrl = if (trimmedKey.endsWith(":fx")) {
             "https://api-free.deepl.com/v2/translate"
         } else {
             "https://api.deepl.com/v2/translate"
         }
-        
+
+        val allTranslated = mutableListOf<String>()
+        for (chunk in lines.chunked(MAX_TEXTS_PER_REQUEST)) {
+            val chunkResult = translateChunk(
+                chunk = chunk,
+                deeplLangCode = deeplLangCode,
+                trimmedKey = trimmedKey,
+                baseUrl = baseUrl,
+                formality = formality,
+                maxRetries = maxRetries,
+            )
+            if (chunkResult.isFailure) {
+                return@withContext chunkResult
+            }
+            allTranslated.addAll(chunkResult.getOrThrow())
+        }
+
+        return@withContext when {
+            allTranslated.size == lineCount -> Result.success(allTranslated)
+            allTranslated.size > lineCount -> Result.success(allTranslated.take(lineCount))
+            else -> {
+                val padded = allTranslated.toMutableList()
+                while (padded.size < lineCount) padded.add("")
+                Result.success(padded)
+            }
+        }
+    }
+
+    private suspend fun translateChunk(
+        chunk: List<String>,
+        deeplLangCode: String,
+        trimmedKey: String,
+        baseUrl: String,
+        formality: String,
+        maxRetries: Int,
+    ): Result<List<String>> {
+        var currentAttempt = 0
         while (currentAttempt < maxRetries) {
             try {
                 val jsonBody = JSONObject().apply {
                     put("text", JSONArray().apply {
-                        lines.forEach { put(it) }
+                        chunk.forEach { put(it) }
                     })
                     put("target_lang", deeplLangCode)
                     if (formality != "default") {
@@ -73,29 +118,34 @@ object DeepLService {
 
                 val request = Request.Builder()
                     .url(baseUrl)
-                    .addHeader("Authorization", "DeepL-Auth-Key ${apiKey.trim()}")
+                    .addHeader("Authorization", "DeepL-Auth-Key $trimmedKey")
                     .addHeader("Content-Type", "application/json")
                     .post(jsonBody.toString().toRequestBody(JSON))
                     .build()
 
-                val response = client.newCall(request).execute()
-                val responseBody = response.body?.string()
+                var isSuccessful = false
+                var statusCode = 0
+                var statusMessage = ""
+                val responseBody = client.newCall(request).execute().use { response ->
+                    isSuccessful = response.isSuccessful
+                    statusCode = response.code
+                    statusMessage = response.message
+                    response.body?.string()
+                }
 
-                if (!response.isSuccessful) {
-                    // Retry on server errors (5xx)
-                    if (response.code >= 500) {
+                if (!isSuccessful) {
+                    if (statusCode >= 500) {
                         currentAttempt++
                         kotlinx.coroutines.delay(1000L * currentAttempt)
                         continue
                     }
-                    
                     val errorMsg = try {
-                        JSONObject(responseBody ?: "").optString("message") 
-                            ?: "HTTP ${response.code}: ${response.message}"
+                        JSONObject(responseBody ?: "").optString("message").takeIf { it.isNotBlank() }
+                            ?: "HTTP $statusCode: $statusMessage"
                     } catch (e: Exception) {
-                        "HTTP ${response.code}: ${response.message}"
+                        "HTTP $statusCode: $statusMessage"
                     }
-                    return@withContext Result.failure(Exception("Translation failed: $errorMsg"))
+                    return Result.failure(Exception("Translation failed: $errorMsg"))
                 }
 
                 if (responseBody == null) {
@@ -106,30 +156,29 @@ object DeepLService {
                 val jsonResponse = JSONObject(responseBody)
                 val translations = jsonResponse.optJSONArray("translations")
                 if (translations != null && translations.length() > 0) {
-                    val translatedLines = (0 until translations.length()).map { i ->
+                    val translatedChunk = (0 until translations.length()).map { i ->
                         translations.getJSONObject(i).optString("text", "")
                     }
-                    
-                    if (translatedLines.size == lineCount) {
-                        return@withContext Result.success(translatedLines)
-                    } else if (translatedLines.size > lineCount) {
-                        return@withContext Result.success(translatedLines.take(lineCount))
-                    } else {
-                        val paddedLines = translatedLines.toMutableList()
-                        while (paddedLines.size < lineCount) {
-                            paddedLines.add("")
+                    return when {
+                        translatedChunk.size == chunk.size -> Result.success(translatedChunk)
+                        translatedChunk.size > chunk.size -> Result.success(translatedChunk.take(chunk.size))
+                        else -> {
+                            val padded = translatedChunk.toMutableList()
+                            while (padded.size < chunk.size) padded.add("")
+                            Result.success(padded)
                         }
-                        return@withContext Result.success(paddedLines)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 if (currentAttempt == maxRetries - 1) {
-                    return@withContext Result.failure(e)
+                    return Result.failure(e)
                 }
             }
             currentAttempt++
             kotlinx.coroutines.delay(1000L * currentAttempt)
         }
-        return@withContext Result.failure(Exception("Max retries exceeded"))
+        return Result.failure(Exception("Max retries exceeded"))
     }
 }

@@ -2,10 +2,13 @@ package com.convx.music.ui.screens.library
 
 import android.Manifest
 import android.os.Build
+import com.convx.music.ui.screens.Screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -458,7 +461,7 @@ fun LocalMusicScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                navController.navigate("library/songs")
+                                navController.navigate(Screens.Songs.route)
                             }
                             .padding(horizontal = 20.dp, vertical = 12.dp),
                     )
@@ -575,7 +578,7 @@ private fun SongListItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

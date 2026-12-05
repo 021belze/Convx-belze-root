@@ -1,30 +1,22 @@
 package com.convx.music.utils
 
+import com.convx.music.canvas.AppleMusicTokenProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
-import io.ktor.client.request.get
-import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.*
-import java.util.Locale
 import timber.log.Timber
 
 /**
  * Utility for fetching album descriptions from Apple Music via the AMP API.
  */
 object AppleMusicAboutAlbum {
-
-    // Public read-only JWT used by the Apple Music web player for unauthenticated catalog reads.
-    private const val APPLE_MUSIC_TOKEN =
-        "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6IldlYlBsYXlLaWQifQ" +
-        ".eyJpc3MiOiJBTVBXZWJQbGF5IiwiaWF0IjoxNzc0NDU2MzgyLCJleHAiOjE3ODE3" +
-        "MTM5ODIsInJvb3RfaHR0cHNfb3JpZ2luIjpbImFwcGxlLmNvbSJdfQ" +
-        ".4n8qYF4qa18sL1E0G9A3qX35cD8wQ-IJcS9Bh8ZT8JV_yLBtVq46B-9-2ZS3EvWHuw3yK9BYFYAhAdTaDm38vQ"
 
     private const val AMP_BASE_URL = "https://amp-api.music.apple.com"
 
@@ -70,10 +62,7 @@ object AppleMusicAboutAlbum {
             }
 
             val searchUrl = "$AMP_BASE_URL/v1/catalog/$storefront/search"
-            val searchResponse = client.get(searchUrl) {
-                header("Authorization", "Bearer $APPLE_MUSIC_TOKEN")
-                header("Origin", "https://music.apple.com")
-                header("Referer", "https://music.apple.com/")
+            val searchResponse = AppleMusicTokenProvider.authorizedGet(client, searchUrl) {
                 parameter("term", query)
                 parameter("types", "albums")
                 parameter("limit", "5")
@@ -113,6 +102,7 @@ object AppleMusicAboutAlbum {
             // Remove HTML tags if present
             description?.replace(Regex("<[^>]*>"), "")?.trim()
         }.onFailure {
+            if (it is CancellationException) throw it
             Timber.w("Failed to fetch Apple Music description for $albumTitle: ${it.message}")
         }.getOrNull()
     }

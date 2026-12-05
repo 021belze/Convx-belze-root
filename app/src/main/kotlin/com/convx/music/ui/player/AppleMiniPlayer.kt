@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -59,6 +60,10 @@ import com.convx.music.listentogether.ListenTogetherManager
 import com.convx.music.models.MediaMetadata
 import com.convx.music.playback.CastConnectionHandler
 import com.convx.music.playback.PlayerConnection
+import com.convx.music.ui.component.GlassComponent
+import com.convx.music.ui.component.LocalGlassEffectConfig
+import com.convx.music.ui.component.isGlassAllowed
+import com.convx.music.ui.component.liquidGlass
 import com.convx.music.ui.screens.settings.DarkMode
 import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.utils.rememberPreference
@@ -88,6 +93,7 @@ fun AppleMiniPlayer(
     // Player states
     val playbackState by playerConnection.playbackState.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
+    val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val canSkipNext by playerConnection.canSkipNext.collectAsState()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsState()
     
@@ -140,13 +146,31 @@ fun AppleMiniPlayer(
     )
     
     // Memoize colors
-    val backgroundColor = if (pureBlack && useDarkTheme) Color.Black else MaterialTheme.colorScheme.surface
+    val miniPlayerGlass = LocalGlassEffectConfig.current
+    val usesGlassSurface =
+        miniPlayerGlass.isEnabledFor(GlassComponent.MINI_PLAYER) && isGlassAllowed()
+    val staticColor by rememberPreference(PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt())
+    val backgroundColor = when {
+        usesGlassSurface -> Color.Transparent
+        pureBlack && useDarkTheme -> Color.Black
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+    }
     val isDynamicBackground = miniPlayerBackground != PlayerBackgroundStyle.DEFAULT
-    
-    val primaryColor = if (isDynamicBackground) Color.White else MaterialTheme.colorScheme.primary
-    val outlineColor = if (isDynamicBackground) Color.White.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
-    val onSurfaceColor = if (isDynamicBackground) Color.White else MaterialTheme.colorScheme.onSurface
+    val dynamicContentColor = when {
+        miniPlayerBackground == PlayerBackgroundStyle.STATIC ->
+            if (Color(staticColor).luminance() > 0.45f) Color(0xFF1A1A1A) else Color.White
+        usesGlassSurface -> miniPlayerGlass.textColor
+        else -> Color.White
+    }
+    val useDynamicColors = isDynamicBackground || usesGlassSurface
+    val primaryColor = if (useDynamicColors) dynamicContentColor else MaterialTheme.colorScheme.primary
+    val outlineColor = if (useDynamicColors) dynamicContentColor.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
+    val onSurfaceColor = if (useDynamicColors) dynamicContentColor else MaterialTheme.colorScheme.onSurface
     val errorColor = MaterialTheme.colorScheme.error
+
+    val latestLayoutDirection by androidx.compose.runtime.rememberUpdatedState(layoutDirection)
+    val latestSwipeSensitivity by androidx.compose.runtime.rememberUpdatedState(swipeSensitivity)
+    val latestAutoSwipeThreshold by androidx.compose.runtime.rememberUpdatedState(autoSwipeThreshold)
 
     Box(
         modifier = modifier
@@ -169,7 +193,7 @@ fun AppleMiniPlayer(
                             },
                             onHorizontalDrag = { _, dragAmount ->
                                 val adjustedDragAmount =
-                                    if (layoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
+                                    if (latestLayoutDirection == LayoutDirection.Rtl) -dragAmount else dragAmount
                                 val canSkipPreviousLocal = playerConnection.player.previousMediaItemIndex != -1
                                 val canSkipNextLocal = playerConnection.player.nextMediaItemIndex != -1
                                 val tryingToSwipeRight = adjustedDragAmount > 0
@@ -193,19 +217,19 @@ fun AppleMiniPlayer(
                                 val velocity = if (dragDuration > 0) totalDragDistance / dragDuration else 0f
                                 val currentOffset = offsetXAnimatable.value
                                 val minDistanceThreshold = 50f
-                                val velocityThreshold = (swipeSensitivity * -8.25f) + 8.5f
+                                val velocityThreshold = (latestSwipeSensitivity * -8.25f) + 8.5f
 
                                 val canSkipPreviousLocal = playerConnection.player.previousMediaItemIndex != -1
                                 val canSkipNextLocal = playerConnection.player.nextMediaItemIndex != -1
 
                                 val shouldChangeSong = (kotlin.math.abs(currentOffset) > minDistanceThreshold && velocity > velocityThreshold) ||
-                                    (kotlin.math.abs(currentOffset) > autoSwipeThreshold)
+                                    (kotlin.math.abs(currentOffset) > latestAutoSwipeThreshold)
 
                                 if (shouldChangeSong) {
                                     if (currentOffset > 0 && canSkipPreviousLocal) {
-                                        playerConnection.player.seekToPreviousMediaItem()
+                                        playerConnection.seekToPrevious()
                                     } else if (currentOffset <= 0 && canSkipNextLocal) {
-                                        playerConnection.player.seekToNext()
+                                        playerConnection.seekToNext()
                                     }
                                 }
                                 coroutineScope.launch {
@@ -223,13 +247,25 @@ fun AppleMiniPlayer(
                 .height(64.dp)
                 .offset { IntOffset(offsetXAnimatable.value.roundToInt(), 0) }
                 .clip(RoundedCornerShape(8.dp)) // Apple rectangular shape with slightly rounded corners
+                .then(
+                    if (usesGlassSurface) {
+                        Modifier.liquidGlass(
+                            config = miniPlayerGlass,
+                            shape = RoundedCornerShape(8.dp),
+                            highlightAlpha = 0.25f,
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .background(color = backgroundColor)
         ) {
             // Background Layers
             MiniPlayerBackgroundLayer(
                 style = miniPlayerBackground,
                 mediaMetadata = mediaMetadata,
-                gradientColors = gradientColors
+                gradientColors = gradientColors,
+                isPlaying = isPlaying,
             )
 
             // Bottom Progress Bar

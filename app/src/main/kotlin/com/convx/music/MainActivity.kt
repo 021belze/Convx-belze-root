@@ -7,15 +7,24 @@ package com.convx.music
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.SearchManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
+import android.os.PowerManager
 import android.widget.Toast
 import android.os.IBinder
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -97,12 +106,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
@@ -121,6 +132,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
@@ -151,13 +163,20 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.toBitmap
+import com.convx.music.ui.component.backdrop.BackdropEffectScope
+import com.convx.music.ui.component.backdrop.GlassPoolScale
+import com.convx.music.ui.component.backdrop.glassPool
+import com.convx.music.ui.component.backdrop.rememberGlassPool
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
 import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
 import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.convx.music.ui.component.backdrop.backdrops.rememberNavTransitionFreeze
 import com.convx.music.ui.component.backdrop.backdrops.rememberPagerTransitionFreeze
+import com.convx.music.ui.component.backdrop.effects.blur
+import com.convx.music.ui.component.backdrop.effects.colorControls
 import com.convx.music.ui.screens.search.SearchScreen
 import com.convx.music.ui.utils.Motion
+import com.convx.music.ui.utils.computePreferredRefreshRate
 import com.convx.music.ui.utils.LocalSharedTransitionScope
 import com.convx.music.ui.utils.markSharedArtworkSource
 import com.convx.music.ui.utils.markMorphDirection
@@ -196,6 +215,8 @@ import com.convx.music.constants.NavigationBarAnimationSpec
 import com.convx.music.constants.NavigationBarHeight
 import com.convx.music.constants.OverlayMenuStyleKey
 import com.convx.music.constants.PauseListenHistoryKey
+import com.convx.music.constants.PlayerBackgroundStyle
+import com.convx.music.constants.PlayerBackgroundStyleKey
 import com.convx.music.constants.LiquidGlassGlobalEnabledKey
 import com.convx.music.constants.LiquidGlassPlayerEnabledKey
 import com.convx.music.constants.LiquidGlassMiniPlayerEnabledKey
@@ -258,8 +279,16 @@ import com.convx.music.ui.component.NavSearchState
 import com.convx.music.ui.component.GlassEffectConfig
 import com.convx.music.ui.component.LocalGlassEffectConfig
 import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.LocalAppBackdropFrozen
+import com.convx.music.ui.component.LocalAppMotionFrozen
+import com.convx.music.ui.component.LocalPooledGlass
+import com.convx.music.ui.component.PooledGlass
 import com.convx.music.ui.component.GlassStyle
+import com.convx.music.ui.component.computeGlassPoolMarginDp
+import com.convx.music.ui.component.effectiveSideBarCollapsed
+import com.convx.music.ui.component.hasActiveAppBackdropConsumer
 import com.convx.music.ui.component.glassContentColorFor
+import com.convx.music.ui.component.glassSaturation
 import com.convx.music.ui.component.LocalAppleMusicUi
 import com.convx.music.ui.component.isGlassAllowed
 import com.convx.music.ui.component.AppFloatingNowPlayingPill
@@ -315,9 +344,11 @@ import com.convx.music.ui.player.CanvasArtworkPlaybackCache
 import com.convx.music.utils.rememberPreference
 import com.convx.music.constants.IosOverscrollKey
 import com.convx.music.ui.utils.rememberIosOverscrollFactory
+import com.convx.music.utils.ArtworkProcessing
 import com.convx.music.utils.reportException
 import com.convx.music.utils.setAppLocale
 import com.convx.music.viewmodels.HistoryViewModel
+import com.convx.music.ui.component.floatingtabbar.FloatingTabBarInlineBehavior
 import com.convx.music.ui.component.floatingtabbar.rememberFloatingTabBarScrollConnection
 import com.convx.music.viewmodels.HomeViewModel
 import com.convx.music.ui.component.InAppUpdateDialog
@@ -329,16 +360,17 @@ import com.convx.music.vivimusic.updater.getUpdateNotificationsSetting
 import com.convx.music.vivimusic.updater.saveUpdateAvailableState
 import com.valentinilk.shimmer.LocalShimmerTheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
-import java.net.URLDecoder
-import java.net.URLEncoder
 import java.util.Locale
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
@@ -467,6 +499,7 @@ class MainActivity : ComponentActivity() {
     private var pendingIntent: Intent? = null
 
     private var playerConnection by mutableStateOf<PlayerConnection?>(null)
+    private var scaledDensityOverride by mutableStateOf<Float?>(null)
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -510,13 +543,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        // Request notification permission on Android 13+
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1000)
-            }
-        }
-
         // On Android 12+, we can't start foreground services from background
         // Use BIND_AUTO_CREATE which will create the service if needed
         // The service will call startForeground() in onCreate() when bound
@@ -534,6 +560,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        listenTogetherManager.setPlayerConnection(null)
         playerConnection?.dispose()
         // Covers a deliberate back-out, where the activity really is finishing. The swipe
         // -from-recents case is handled in MusicService.onTaskRemoved instead: there
@@ -552,6 +579,12 @@ class MainActivity : ComponentActivity() {
         playerConnection = null
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        com.dpi.DensityScaler.applyToActivityConfig(this, newConfig)
+        super.onConfigurationChanged(newConfig)
+        scaledDensityOverride = com.dpi.DensityScaler.scaledDensityOrNull()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // Live handling goes through the addOnNewIntentListener registered once
@@ -566,8 +599,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        scaledDensityOverride = com.dpi.DensityScaler.scaledDensityOrNull()
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
         WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1000)
+            }
+        }
 
         // Listen Together temporarily disabled — same "needs more work before shipping"
         // treatment PlayerSettings.kt already gives DJ mixing/creative transitions. Skipping
@@ -601,12 +641,39 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            vivimusicApp(
-                playerConnection = playerConnection,
-                database = database,
-                downloadUtil = downloadUtil,
-                syncUtils = syncUtils,
-            )
+            val baseDensity = LocalDensity.current
+            val effectiveDensity = remember(baseDensity, scaledDensityOverride) {
+                scaledDensityOverride?.let { Density(density = it, fontScale = baseDensity.fontScale) }
+                    ?: baseDensity
+            }
+            var showLoopinIntro by remember {
+                mutableStateOf(!com.convx.music.ui.component.LoopinIntroSessionState.hasPlayed)
+            }
+            CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    vivimusicApp(
+                        playerConnection = playerConnection,
+                        database = database,
+                        downloadUtil = downloadUtil,
+                        syncUtils = syncUtils,
+                    )
+                    if (showLoopinIntro) {
+                        com.convx.music.ui.component.LoopinIntroOverlay(
+                            onFinished = {
+                                com.convx.music.ui.component.LoopinIntroSessionState.hasPlayed = true
+                                showLoopinIntro = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        window.decorView.post {
+            Looper.myQueue().addIdleHandler {
+                (application as? App)?.schedulePostFirstDrawPrewarm()
+                false
+            }
         }
     }
 
@@ -661,51 +728,61 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(enableHighRefreshRate) {
-            val window = this@MainActivity.window
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val layoutParams = window.attributes
-                val modes = window.windowManager.defaultDisplay.supportedModes
-                val currentMode = window.windowManager.defaultDisplay.mode
-                if (enableHighRefreshRate) {
-                    // preferredDisplayModeId = 0 means "no preference", i.e. exactly what
-                    // the window already had. It does not ask for anything, so with the
-                    // setting ON the app was leaving the choice to the platform, and an
-                    // adaptive-refresh panel showing mostly-static content will happily
-                    // settle at 60. Ask for the fastest mode explicitly instead.
-                    //
-                    // Restricted to modes at the current resolution: supportedModes also
-                    // lists lower-resolution modes, and some devices offer their highest
-                    // refresh rates only there. Switching resolution to chase a refresh
-                    // rate would reflow the whole UI.
-                    val fastest = modes
-                        .filter {
-                            it.physicalWidth == currentMode.physicalWidth &&
-                                it.physicalHeight == currentMode.physicalHeight
-                        }
-                        .maxByOrNull { it.refreshRate }
-                    layoutParams.preferredDisplayModeId = fastest?.modeId ?: 0
-                } else {
-                    val mode60 = modes.firstOrNull { kotlin.math.abs(it.refreshRate - 60f) < 1f }
-                        ?: modes.minByOrNull { kotlin.math.abs(it.refreshRate - 60f) }
-
-                    if (mode60 != null) {
-                        layoutParams.preferredDisplayModeId = mode60.modeId
-                    }
+        val powerManager = remember(context) { context.getSystemService(PowerManager::class.java) }
+        var isPowerSaveMode by remember(powerManager) {
+            mutableStateOf(powerManager?.isPowerSaveMode == true)
+        }
+        DisposableEffect(context, powerManager) {
+            if (powerManager == null) return@DisposableEffect onDispose {}
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(c: Context?, intent: Intent?) {
+                    isPowerSaveMode = powerManager.isPowerSaveMode
                 }
-                window.attributes = layoutParams
-            } else {
-                val params = window.attributes
-                params.preferredRefreshRate = if (enableHighRefreshRate) {
-                    // Same fix as the R+ branch above: 0f is "no preference", not "fastest".
-                    window.windowManager.defaultDisplay.supportedRefreshRates
-                        .maxOrNull()
-                        ?: 0f
-                } else {
-                    60f
-                }
-                window.attributes = params
             }
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            isPowerSaveMode = powerManager.isPowerSaveMode
+            onDispose { runCatching { context.unregisterReceiver(receiver) } }
+        }
+        val activeConfiguration = LocalConfiguration.current
+        val currentDisplayId = remember(activeConfiguration) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                this@MainActivity.display?.displayId ?: 0
+            } else {
+                0
+            }
+        }
+        LaunchedEffect(enableHighRefreshRate, isPowerSaveMode, currentDisplayId) {
+            val window = this@MainActivity.window
+            val layoutParams = window.attributes
+            val maxRate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val activeDisplay = this@MainActivity.display
+                val currentMode = activeDisplay?.mode
+                val modes = activeDisplay?.supportedModes?.toList().orEmpty()
+                val sameResModes = if (currentMode != null) {
+                    modes.filter {
+                        it.physicalWidth == currentMode.physicalWidth &&
+                            it.physicalHeight == currentMode.physicalHeight
+                    }.ifEmpty { modes }
+                } else {
+                    modes
+                }
+                layoutParams.preferredDisplayModeId = 0
+                sameResModes.maxOfOrNull { it.refreshRate } ?: 0f
+            } else {
+                @Suppress("DEPRECATION")
+                window.windowManager.defaultDisplay.supportedRefreshRates.maxOrNull() ?: 0f
+            }
+            layoutParams.preferredRefreshRate = computePreferredRefreshRate(
+                enableHighRefreshRate = enableHighRefreshRate,
+                isPowerSaveMode = isPowerSaveMode,
+                maxSupportedRefreshRate = maxRate,
+            )
+            window.attributes = layoutParams
         }
 
         val darkTheme by rememberEnumPreference(DarkModeKey, defaultValue = DarkMode.AUTO)
@@ -713,9 +790,13 @@ class MainActivity : ComponentActivity() {
         val useDarkTheme = remember(darkTheme, isSystemInDarkTheme) {
             if (darkTheme == DarkMode.AUTO) isSystemInDarkTheme else darkTheme == DarkMode.ON
         }
+        val appBackgroundColorInt by rememberPreference(AppBackgroundColorKey, defaultValue = 0)
+        val effectiveDarkSystemBars = remember(appBackgroundColorInt, useDarkTheme) {
+            if (appBackgroundColorInt != 0) Color(appBackgroundColorInt).luminance() <= 0.5f else useDarkTheme
+        }
 
-        LaunchedEffect(useDarkTheme) {
-            setSystemBarAppearance(useDarkTheme)
+        LaunchedEffect(effectiveDarkSystemBars) {
+            setSystemBarAppearance(effectiveDarkSystemBars)
         }
 
         val pureBlackEnabled by rememberPreference(PureBlackKey, defaultValue = false)
@@ -766,34 +847,45 @@ class MainActivity : ComponentActivity() {
                     val cached = themeColorCache.get(song.id)
                     if (cached != null) {
                         themeColor = cached
-                    } else withContext(Dispatchers.IO) {
+                    } else {
                         try {
-                            // Prefer a frame from the song's canvas video over the static
-                            // cover art when one's already been fetched/confirmed playing
-                            // (see Player.kt) â€” canvas videos are often more colorful/
-                            // representative than the plain album art.
-                            val canvasVideoUrl = CanvasArtworkPlaybackCache
-                                .get("${song.id}:${canvasSource.name}")
-                                ?.preferredAnimationUrl
+                            val extracted = ArtworkProcessing.cached(
+                                key = "themeColor:${song.id}",
+                                lookup = { themeColorCache.get(song.id) },
+                            ) {
+                                val canvasVideoUrl = CanvasArtworkPlaybackCache
+                                    .get("${song.id}:${canvasSource.name}")
+                                    ?.preferredAnimationUrl
 
-                            val extracted = canvasVideoUrl?.let { extractThemeColorFromVideoFrame(it) }
-                                ?: imageLoader.execute(
-                                    ImageRequest.Builder(this@MainActivity)
-                                        .data(song.thumbnailUrl)
-                                        .allowHardware(false)
-                                        .memoryCachePolicy(CachePolicy.ENABLED)
-                                        .diskCachePolicy(CachePolicy.ENABLED)
-                                        .networkCachePolicy(CachePolicy.ENABLED)
-                                        .crossfade(false)
-                                        .build()
-                                ).image?.toBitmap()?.extractThemeColor()
+                                val videoColor = canvasVideoUrl?.let { url ->
+                                    withContext(Dispatchers.IO) { extractThemeColorFromVideoFrame(url) }
+                                }
+                                if (videoColor != null) {
+                                    themeColorCache.put(song.id, videoColor)
+                                    return@cached videoColor
+                                }
 
-                            if (extracted != null) {
-                                themeColorCache.put(song.id, extracted)
-                                themeColor = extracted
-                            } else {
-                                themeColor = selectedThemeColor
+                                val bitmap = withContext(Dispatchers.IO) {
+                                    imageLoader.execute(
+                                        ImageRequest.Builder(this@MainActivity)
+                                            .data(song.thumbnailUrl)
+                                            .allowHardware(false)
+                                            .memoryCachePolicy(CachePolicy.ENABLED)
+                                            .diskCachePolicy(CachePolicy.ENABLED)
+                                            .networkCachePolicy(CachePolicy.ENABLED)
+                                            .crossfade(false)
+                                            .build()
+                                    ).image?.toBitmap()
+                                } ?: return@cached null
+
+                                withContext(ArtworkProcessing.dispatcher) {
+                                    bitmap.extractThemeColor()
+                                }.also { themeColorCache.put(song.id, it) }
                             }
+
+                            themeColor = extracted ?: selectedThemeColor
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             // Fallback to default on error
                             themeColor = selectedThemeColor
@@ -906,7 +998,9 @@ class MainActivity : ComponentActivity() {
                 val floatingNavigationItems = remember(navigationItems) {
                     navigationItems + Screens.Settings
                 }
-                val floatingNavBarScrollConnection = rememberFloatingTabBarScrollConnection()
+                val floatingNavBarScrollConnection = rememberFloatingTabBarScrollConnection(
+                    inlineBehavior = FloatingTabBarInlineBehavior.ExpandedAtTopOnly,
+                )
                 val (liquidGlassGlobalEnabled) = rememberPreference(LiquidGlassGlobalEnabledKey, defaultValue = true)
                 val (liquidGlassVibrancy) = rememberPreference(LiquidGlassVibrancyKey, defaultValue = 1.2f)
                 val (liquidGlassBlurRadius) = rememberPreference(LiquidGlassBlurRadiusKey, defaultValue = 2f)
@@ -983,7 +1077,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val glassEffectConfig = remember(
-                    liquidGlassGlobalEnabled, liquidGlassVibrancy, liquidGlassBlurRadius,
+                    liquidGlassGlobalEnabled, liquidGlassAdaptiveContrast, liquidGlassVibrancy, liquidGlassBlurRadius,
                     liquidGlassLensHeight, liquidGlassLensAmount, liquidGlassChromaticAberration,
                     liquidGlassDepthEffect, liquidGlassSurfaceTintColorInt,
                     liquidGlassSurfaceOpacity, liquidGlassTextColorInt, liquidGlassPlayerEnabled,
@@ -1019,7 +1113,7 @@ class MainActivity : ComponentActivity() {
                         style = liquidGlassStyle,
                         puckColor = if (liquidGlassPuckColorInt == 0) Color.Unspecified else Color(liquidGlassPuckColorInt),
                         puckOpacity = liquidGlassPuckOpacity,
-                        textColor = if (liquidGlassTextColorInt == 0) adaptiveGlassTextColor else Color(liquidGlassTextColorInt),
+                        textColor = if (liquidGlassAdaptiveContrast || liquidGlassTextColorInt == 0) adaptiveGlassTextColor else Color(liquidGlassTextColorInt),
                         playerEnabled = liquidGlassPlayerEnabled,
                         miniPlayerEnabled = liquidGlassMiniPlayerEnabled,
                         navBarEnabled = liquidGlassNavBarEnabled,
@@ -1030,7 +1124,7 @@ class MainActivity : ComponentActivity() {
                         sidePanelLensAmount = liquidGlassSidePanelLensAmount,
                         sidePanelColor = if (liquidGlassSidePanelColorInt == 0) Color.Unspecified else Color(liquidGlassSidePanelColorInt),
                         sidePanelSurfaceOpacity = liquidGlassSidePanelSurfaceOpacity,
-                        sidePanelTextColor = if (liquidGlassSidePanelTextColorInt == 0) adaptiveSidePanelTextColor else Color(liquidGlassSidePanelTextColorInt),
+                        sidePanelTextColor = if (liquidGlassAdaptiveContrast || liquidGlassSidePanelTextColorInt == 0) adaptiveSidePanelTextColor else Color(liquidGlassSidePanelTextColorInt),
                     )
                 }
                 // API level + low-RAM gate, hoisted so the backdrop capture below can
@@ -1043,8 +1137,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val tabOpenedFromShortcut = remember {
                     when (intent?.action) {
-                        ACTION_SEARCH -> NavigationTab.LIBRARY
-                        ACTION_LIBRARY -> NavigationTab.SEARCH
+                        ACTION_SEARCH -> NavigationTab.SEARCH
+                        ACTION_LIBRARY -> NavigationTab.LIBRARY
                         else -> null
                     }
                 }
@@ -1111,6 +1205,8 @@ class MainActivity : ComponentActivity() {
                 // visual state, so the shrink/expand animation plays out before the
                 // actual navigation call lands (see enterSearch/exitSearch below).
                 var searchVisualOverride by remember { mutableStateOf<Boolean?>(null) }
+                var searchTransitionJob by remember { mutableStateOf<Job?>(null) }
+                var suppressSearchAutoClose by remember { mutableStateOf(false) }
 
                 val onSearch: (String) -> Unit = remember(localOnlyMode, playerConnection, focusManager, keyboardController, onQueryChange) {
                     { searchQuery ->
@@ -1128,10 +1224,13 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 is YouTubeUrlParser.ParsedUrl.Artist -> {
-                                    navController.navigate("artist/${parsedUrl.id}")
+                                    navController.navigate("artist/${Uri.encode(parsedUrl.id)}")
+                                }
+                                is YouTubeUrlParser.ParsedUrl.Album -> {
+                                    navController.navigate("album/${Uri.encode(parsedUrl.id)}")
                                 }
                                 null -> {
-                                    if (!localOnlyMode) navController.navigate("search/${URLEncoder.encode(searchQuery, "UTF-8")}") {
+                                    if (!localOnlyMode) navController.navigate("search/${Uri.encode(searchQuery)}") {
                                         popUpTo("search/{query}") { inclusive = true }
                                     }
                                 }
@@ -1183,7 +1282,9 @@ class MainActivity : ComponentActivity() {
                 }
                 LaunchedEffect(currentRoute) {
                     val route = currentRoute
-                    if (searchOverlayOpen && route != null && route != Screens.Search.route && route != "search_input" && !route.startsWith("search/")) {
+                    if (suppressSearchAutoClose) {
+                        suppressSearchAutoClose = false
+                    } else if (searchOverlayOpen && route != null && route != Screens.Search.route && route != "search_input" && !route.startsWith("search/")) {
                         searchOverlayOpen = false
                         searchKeyboardActive = false
                     }
@@ -1195,7 +1296,6 @@ class MainActivity : ComponentActivity() {
                     floatingNavigationItems.map { it.route }.toSet()
                 }
 
-                val isKeyboardOpen = WindowInsets.isImeVisible
                 val shouldShowNavigationBar = remember(currentRoute) {
                     when {
                         // By design: nav bar shows only at Settings root ("settings"
@@ -1226,10 +1326,15 @@ class MainActivity : ComponentActivity() {
                 val isTablet = androidConfiguration.smallestScreenWidthDp >= 600
                 val isWideScreen = isTablet && configuration.containerDpSize.width >= TabletWidthThreshold
                 val showRail = forceTabletLayout || isWideScreen
+                val canExpandSideBar = configuration.containerDpSize.width >= 600.dp
                 val (sideBarCollapsed, onSideBarCollapsedChange) = rememberPreference(SideBarCollapsedKey, defaultValue = false)
+                val effectiveCollapsed = effectiveSideBarCollapsed(
+                    userCollapsed = sideBarCollapsed,
+                    containerWidthDp = configuration.containerDpSize.width.value,
+                )
                 val sideBarContentInset by animateDpAsState(
                     targetValue = if (showRail) {
-                        if (sideBarCollapsed) SideBarCollapsedWidth + SideBarMargin * 2 else SideBarContentInset
+                        if (effectiveCollapsed) SideBarCollapsedWidth + SideBarMargin * 2 else SideBarContentInset
                     } else {
                         0.dp
                     },
@@ -1264,6 +1369,7 @@ class MainActivity : ComponentActivity() {
                     // dismissed and the standalone collapsed mini player never shows.
                     collapsedBound = 0.dp,
                     expandedBound = maxHeight,
+                    animateOnMount = false,
                 )
 
                 // Both ends of the mini-to-full morph are recorded into GraphicsLayers
@@ -1275,6 +1381,9 @@ class MainActivity : ComponentActivity() {
                 val playerAboveBars by remember(playerBottomSheetState) {
                     derivedStateOf { playerBottomSheetState.progress > 0f }
                 }
+                val isPlayerExpanded by remember(playerBottomSheetState) {
+                    derivedStateOf { playerBottomSheetState.isExpanded }
+                }
 
                 // Only reserve space for the docked player accessory on screens where the
                 // floating tab bar is actually visible; other screens (e.g. settings) get
@@ -1284,10 +1393,15 @@ class MainActivity : ComponentActivity() {
                 val hasDockedPlayerAccessory =
                     playerMediaMetadata != null && !showRail && shouldShowNavigationBar &&
                         (!inSearchScreen || !searchKeyboardActive)
+                // Only reserve standalone MiniPlayerHeight when collapsedBound sits above dismissedBound;
+                // otherwise opening/closing the player flips isDismissed and re-layouts the whole page (~125ms freeze).
+                val reservesStandaloneMini =
+                    playerBottomSheetState.collapsedBound > playerBottomSheetState.dismissedBound &&
+                        !playerBottomSheetState.isDismissed
                 val playerAwareWindowInsets = remember(
                     bottomInset,
                     shouldShowNavigationBar,
-                    playerBottomSheetState.isDismissed,
+                    reservesStandaloneMini,
                     showRail,
                     hasDockedPlayerAccessory,
                     sideBarContentInset,
@@ -1297,7 +1411,7 @@ class MainActivity : ComponentActivity() {
                     if (shouldShowNavigationBar && !showRail) {
                         bottom += NavigationBarHeight
                     }
-                    if (!playerBottomSheetState.isDismissed && !inSearchInputScreen) bottom += MiniPlayerHeight
+                    if (reservesStandaloneMini && !inSearchInputScreen) bottom += MiniPlayerHeight
                     if (hasDockedPlayerAccessory) bottom += DockedAccessoryHeight
                     windowsInsets
                         .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
@@ -1342,17 +1456,10 @@ class MainActivity : ComponentActivity() {
                     // so tapping search never NPEs.
                     val rawQuery = navBackStackEntry?.arguments?.getString("query")
                     if (inSearchScreen && rawQuery != null) {
-                        val searchQuery = withContext(Dispatchers.IO) {
-                            try {
-                                URLDecoder.decode(rawQuery, "UTF-8")
-                            } catch (e: IllegalArgumentException) {
-                                rawQuery
-                            }
-                        }
                         onQueryChange(
                             TextFieldValue(
-                                searchQuery,
-                                TextRange(searchQuery.length)
+                                rawQuery,
+                                TextRange(rawQuery.length)
                             )
                         )
                     } else if (navigationItems.fastAny { it.route == effectiveRoute }) {
@@ -1433,24 +1540,6 @@ class MainActivity : ComponentActivity() {
                 val ringtoneViewModel: com.convx.music.ui.screens.settings.RingtoneViewModel = viewModel()
                 val ringtoneUiState by ringtoneViewModel.uiState.collectAsStateWithLifecycle()
 
-                LaunchedEffect(Unit) {
-                    if (pendingIntent != null) {
-                        handleDeepLinkIntent(pendingIntent!!, navController)
-                        pendingIntent = null
-                    } else {
-                        handleDeepLinkIntent(intent, navController)
-                    }
-                }
-
-                DisposableEffect(Unit) {
-                    val listener = Consumer<Intent> { intent ->
-                        handleDeepLinkIntent(intent, navController)
-                    }
-
-                    addOnNewIntentListener(listener)
-                    onDispose { removeOnNewIntentListener(listener) }
-                }
-
                 val currentTitleRes = remember(effectiveRoute) {
                     when (effectiveRoute) {
                         Screens.Home.route -> R.string.music
@@ -1464,8 +1553,14 @@ class MainActivity : ComponentActivity() {
 
 
                 val pauseListenHistory by rememberPreference(PauseListenHistoryKey, defaultValue = false)
-                val eventCount by database.eventCount().collectAsStateWithLifecycle(initialValue = 0)
                 val (historyButtonEnabled) = rememberPreference(ShowHistoryButtonKey, defaultValue = true)
+                val eventCount by remember(pauseListenHistory, historyButtonEnabled) {
+                    if (historyButtonEnabled && pauseListenHistory) {
+                        database.eventCount()
+                    } else {
+                        kotlinx.coroutines.flow.flowOf(1)
+                    }
+                }.collectAsStateWithLifecycle(initialValue = 1)
                 val (showStatsButton) = rememberPreference(ShowStatsButtonKey, defaultValue = true)
                 val showHistoryButton = remember(pauseListenHistory, eventCount, historyButtonEnabled) {
                     historyButtonEnabled && !(pauseListenHistory && eventCount == 0)
@@ -1506,9 +1601,98 @@ class MainActivity : ComponentActivity() {
                 // scroll. OR'd in here rather than folded into BackdropFreeze itself,
                 // which many other screens also use for their own local backdrops.
                 val navTransitionFreeze = rememberNavTransitionFreeze(effectiveRoute)
-                val backdropFrozenProvider = {
-                    backdropFreeze.frozen() ||
-                        (navTransitionFreeze.frozen() && effectiveRoute !in TabRootRoutes)
+                val latestEffectiveRoute by androidx.compose.runtime.rememberUpdatedState(effectiveRoute)
+                val backdropFrozenProvider = remember(
+                    backdropFreeze,
+                    floatingNavBarScrollConnection,
+                    navTransitionFreeze,
+                ) {
+                    {
+                        backdropFreeze.frozen() ||
+                            floatingNavBarScrollConnection.isScrolling() ||
+                            (navTransitionFreeze.frozen() && latestEffectiveRoute !in TabRootRoutes)
+                    }
+                }
+
+                val glassPoolBackdrop = rememberGlassPool()
+                val poolSaturation = glassSaturation(glassEffectConfig.vibrancy)
+                val poolBlurPx = with(density) {
+                    glassEffectConfig.blurRadius.dp.toPx()
+                } * GlassPoolScale
+                val poolEffects: BackdropEffectScope.() -> Unit = remember(poolSaturation, poolBlurPx) {
+                    {
+                        if (poolSaturation != 1f) colorControls(saturation = poolSaturation)
+                        if (poolBlurPx > 0f) blur(poolBlurPx)
+                    }
+                }
+                val inWebViewRoute = currentRoute in WebViewRoutes
+                val playerBackground by rememberEnumPreference(
+                    PlayerBackgroundStyleKey,
+                    defaultValue = PlayerBackgroundStyle.APPLE_MUSIC,
+                )
+                val showPhoneNavBar = !showRail && !showSettingDialoge &&
+                    currentRoute?.startsWith("settings/") != true &&
+                    currentRoute !in setOf("wrapped", "update", "listen_together/chat", "login", "equalizer", "ambient_mode")
+                val showBottomSheetPlayer = currentRoute != "wrapped" &&
+                    currentRoute != "update" &&
+                    currentRoute != "listen_together/chat" &&
+                    currentRoute != "ambient_mode"
+                val showTabletSidebar = showRail && currentRoute !in SidebarExcludedRoutes
+                val hasStandaloneMiniPlayer = showBottomSheetPlayer && reservesStandaloneMini && !inSearchInputScreen
+                val hasTabletMiniPlayerPill = showTabletSidebar && !inSearchScreen && playerMediaMetadata != null
+                val hasPlayerDefaultGlass =
+                    showBottomSheetPlayer && playerAboveBars && playerBackground == PlayerBackgroundStyle.DEFAULT
+                val backdropHasConsumer = hasActiveAppBackdropConsumer(
+                    config = glassEffectConfig,
+                    glassAllowed = glassAllowed,
+                    inWebViewRoute = inWebViewRoute,
+                    showPhoneNavBar = showPhoneNavBar,
+                    showTabletSidebar = showTabletSidebar,
+                    hasStandaloneMiniPlayer = hasStandaloneMiniPlayer,
+                    hasTabletMiniPlayerPill = hasTabletMiniPlayerPill,
+                    isTabletSearchOpen = inSearchScreen,
+                    hasPlayerDefaultGlass = hasPlayerDefaultGlass,
+                    hasPhoneMiniPlayer = showPhoneNavBar && hasDockedPlayerAccessory,
+                )
+                val appMotionFrozenState = remember(backdropFreeze, playerBottomSheetState) {
+                    derivedStateOf {
+                        backdropFreeze.isScrolling ||
+                            playerBottomSheetState.isExpanded ||
+                            com.convx.music.ui.player.PlayerMorph.active ||
+                            com.convx.music.ui.player.PlayerMorph.landingActive
+                    }
+                }
+                LaunchedEffect(backdropFreeze) {
+                    snapshotFlow { backdropFreeze.isScrolling }.collectLatest { scrolling ->
+                        if (scrolling) {
+                            while (backdropFreeze.frozen()) {
+                                delay(150L)
+                            }
+                            backdropFreeze.clearScrollingState()
+                        }
+                    }
+                }
+                val pooledGlass = remember(
+                    appBackdrop,
+                    glassPoolBackdrop,
+                    glassEffectConfig.blurRadius,
+                    glassEffectConfig.vibrancy,
+                    glassEffectConfig.chromaticAberration,
+                    backdropHasConsumer,
+                ) {
+                    if (!DIAG_DISABLE_BACKDROP &&
+                        backdropHasConsumer &&
+                        !glassEffectConfig.chromaticAberration
+                    ) {
+                        PooledGlass(
+                            source = appBackdrop,
+                            backdrop = glassPoolBackdrop,
+                            blurRadiusDp = glassEffectConfig.blurRadius,
+                            vibrancy = glassEffectConfig.vibrancy,
+                        )
+                    } else {
+                        null
+                    }
                 }
 
                 // One provider replaces Android's stretch/glow edge effect with the
@@ -1520,43 +1704,48 @@ class MainActivity : ComponentActivity() {
                 // target (search-expanded / normal) for one animation beat before the
                 // actual navigation call, so the shrink/expand-to-pill animation plays
                 // out first instead of racing the route's own screen transition.
-                val enterSearch: () -> Unit = remember(navController, coroutineScope) {
+                val enterSearch: () -> Unit = remember(navController, coroutineScope, floatingNavBarScrollConnection) {
                     {
-                        searchVisualOverride = true
-                        coroutineScope.launch {
-                            delay(SearchNavTransitionDelayMs)
-                            // Search opens over whatever tab is showing. Drilled into a
-                            // detail screen, pop back to the tab root first so the overlay
-                            // does not sit on top of an album page the user can no longer
-                            // see the back button for.
-                            if (navController.currentDestination?.route !in TabRootRoutes) {
-                                navController.popBackStack(navController.graph.startDestinationId, inclusive = false)
-                            }
-                            searchOverlayOpen = true
-                            searchVisualOverride = null
+                        searchTransitionJob?.cancel()
+                        searchTransitionJob = null
+                        floatingNavBarScrollConnection.expand()
+                        searchKeyboardActive = false
+                        if (navController.currentDestination?.route !in TabRootRoutes) {
+                            val popped = navController.popBackStack(navController.graph.startDestinationId, inclusive = false)
+                            if (popped) suppressSearchAutoClose = true
                         }
+                        searchOverlayOpen = true
+                        searchVisualOverride = null
                     }
                 }
-                val exitSearch: () -> Unit = remember(navController, coroutineScope) {
+                val exitSearch: () -> Unit = remember(navController, coroutineScope, floatingNavBarScrollConnection) {
                     {
+                        searchTransitionJob?.cancel()
                         searchKeyboardActive = false
-                        searchVisualOverride = false
-                        coroutineScope.launch {
-                            delay(SearchNavTransitionDelayMs)
-                            val wasInSearchResult = navController.currentDestination?.route?.startsWith("search/") == true
-                            if (wasInSearchResult) {
-                                navController.navigateUp()
-                                searchOverlayOpen = true
-                            } else {
-                                searchOverlayOpen = false
-                            }
+                        floatingNavBarScrollConnection.expand()
+                        val wasInSearchResult = navController.currentDestination?.route?.startsWith("search/") == true
+                        if (wasInSearchResult) {
+                            val navigatedUp = navController.navigateUp()
+                            if (navigatedUp) suppressSearchAutoClose = true
+                            searchOverlayOpen = true
                             searchVisualOverride = null
+                        } else {
+                            searchVisualOverride = false
+                            searchTransitionJob = coroutineScope.launch {
+                                delay(SearchNavTransitionDelayMs)
+                                searchOverlayOpen = false
+                                searchVisualOverride = null
+                                searchTransitionJob = null
+                            }
                         }
                     }
                 }
 
                 val dismissSearchOverlay: () -> Unit = remember(focusManager, keyboardController) {
                     {
+                        searchTransitionJob?.cancel()
+                        searchTransitionJob = null
+                        searchVisualOverride = null
                         searchKeyboardActive = false
                         searchOverlayOpen = false
                         focusManager.clearFocus(force = true)
@@ -1567,33 +1756,83 @@ class MainActivity : ComponentActivity() {
                 // The nav bar (rendered outside/above search_input and search/{query} in
                 // the tree below) owns the actual search text field now — both screens
                 // just read this to filter/display results.
-                val navSearchState = NavSearchState(
-                    visualActive = searchVisualOverride ?: inSearchScreen,
-                    keyboardActive = searchKeyboardActive,
-                    query = query,
-                    onQueryChange = onQueryChange,
-                    onSubmit = onSearch,
-                    searchSource = searchSource,
-                    onToggleSource = {
+                val onToggleSearchSource = remember {
+                    {
                         storedSearchSource =
                             if (storedSearchSource == SearchSource.ONLINE) SearchSource.LOCAL else SearchSource.ONLINE
-                    },
-                    canToggleSource = !localOnlyMode,
-                    onTapSearchIcon = enterSearch,
-                    onTapBar = {
-                        searchKeyboardActive = true
-                    },
-                    onExit = exitSearch,
-                    onCloseKeyboard = { searchKeyboardActive = false },
-                    onDismissOverlay = dismissSearchOverlay,
-                    focusRequester = searchFocusRequester,
-                )
+                    }
+                }
+                val onTapSearchBar = remember { { searchKeyboardActive = true } }
+                val onCloseSearchKeyboard = remember { { searchKeyboardActive = false } }
+                val navSearchVisualActive = searchVisualOverride ?: inSearchScreen
+                val navSearchState = remember(
+                    navSearchVisualActive,
+                    searchKeyboardActive,
+                    query,
+                    onQueryChange,
+                    onSearch,
+                    searchSource,
+                    localOnlyMode,
+                    enterSearch,
+                    exitSearch,
+                    dismissSearchOverlay,
+                    searchFocusRequester,
+                ) {
+                    NavSearchState(
+                        visualActive = navSearchVisualActive,
+                        keyboardActive = searchKeyboardActive,
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        onSubmit = onSearch,
+                        searchSource = searchSource,
+                        onToggleSource = onToggleSearchSource,
+                        canToggleSource = !localOnlyMode,
+                        onTapSearchIcon = enterSearch,
+                        onTapBar = onTapSearchBar,
+                        onExit = exitSearch,
+                        onCloseKeyboard = onCloseSearchKeyboard,
+                        onDismissOverlay = dismissSearchOverlay,
+                        focusRequester = searchFocusRequester,
+                    )
+                }
+
+                val openLibraryFromIntent: () -> Unit = remember(navController, dismissSearchOverlay) {
+                    {
+                        dismissSearchOverlay()
+                        navController.navigate(Screens.Library.route) {
+                            popUpTo(navController.graph.startDestinationId) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    if (pendingIntent != null) {
+                        handleDeepLinkIntent(pendingIntent!!, navController, enterSearch, openLibraryFromIntent)
+                        pendingIntent = null
+                    } else {
+                        handleDeepLinkIntent(intent, navController, enterSearch, openLibraryFromIntent)
+                    }
+                }
+
+                DisposableEffect(Unit) {
+                    val listener = Consumer<Intent> { newIntent ->
+                        handleDeepLinkIntent(newIntent, navController, enterSearch, openLibraryFromIntent)
+                    }
+
+                    addOnNewIntentListener(listener)
+                    onDispose { removeOnNewIntentListener(listener) }
+                }
 
                 CompositionLocalProvider(
                     LocalOverscrollFactory provides
                         if (iosOverscroll) iosOverscrollFactory else LocalOverscrollFactory.current,
                     LocalDatabase provides database,
                     LocalNavSearchState provides navSearchState,
+                    LocalIsPlayerExpanded provides isPlayerExpanded,
                     // onSurface already carries the accent-contrast treatment (see
                     // ColorScheme.accentText), so pure black must not force plain white
                     // back over it.
@@ -1610,6 +1849,8 @@ class MainActivity : ComponentActivity() {
                     LocalGlassEffectConfig provides glassEffectConfig,
                     LocalTabView provides showRail,
                     LocalAppBackdrop provides appBackdrop,
+                    LocalAppBackdropFrozen provides backdropFrozenProvider,
+                    LocalAppMotionFrozen provides appMotionFrozenState,
                     LocalAppleMusicUi provides appleMusicUi,
                     LocalRingtoneViewModel provides ringtoneViewModel,
                     // Read once here instead of inside every list row and grid tile —
@@ -1652,46 +1893,39 @@ class MainActivity : ComponentActivity() {
                                         // The fade is asymmetric on purpose: coming back has
                                         // to feel immediate, because it trails the scroll
                                         // that asked for it. Going away can be lazy.
-                                        val chromeAlpha by animateFloatAsState(
+                                        val chromeAlphaState = animateFloatAsState(
                                             targetValue = if (topBarChrome.visible) 1f else 0f,
                                             animationSpec = tween(
                                                 durationMillis = if (topBarChrome.visible) 90 else 200
                                             ),
                                             label = "topBarChromeAlpha",
                                         )
-                                        // The scrim is the screen's OWN background faded
-                                        // out, not a fixed black: hardcoded black read as
-                                        // a dark band across the top of every light-theme
-                                        // screen. Same expression the top-level screens
-                                        // paint behind their content, so it honours the
-                                        // picked theme colour when dynamic colour is off.
+                                        val showChromeScrim by remember {
+                                            derivedStateOf { chromeAlphaState.value > 0.01f }
+                                        }
+                                        val isTopBarActionEnabled by remember {
+                                            derivedStateOf { chromeAlphaState.value > 0.1f }
+                                        }
                                         val scrimColor = rememberAppBackgroundTint(
                                             MaterialTheme.colorScheme.background
                                         )
-                                        if (chromeAlpha > 0.01f) {
-                                            // Replaces the blur that used to sit here: one drawn
-                                            // rect, no capture, no layer of its own beyond the
-                                            // alpha fade. Weighted toward the top and held near
-                                            // full opacity across the whole bar rather than
-                                            // falling off immediately — the bar's title and icons
-                                            // sit in the first two thirds, and with the blur gone
-                                            // there is nothing but this gradient separating them
-                                            // from whatever artwork scrolls underneath.
+                                        val topBarScrimBrush = remember(scrimColor) {
+                                            Brush.verticalGradient(
+                                                0f to scrimColor.copy(alpha = 0.82f),
+                                                0.42f to scrimColor.copy(alpha = 0.70f),
+                                                0.68f to scrimColor.copy(alpha = 0.38f),
+                                                0.86f to scrimColor.copy(alpha = 0.14f),
+                                                1f to Color.Transparent,
+                                            )
+                                        }
+                                        if (showChromeScrim) {
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(AppBarHeight * 1.9f)
                                                     .align(Alignment.TopCenter)
-                                                    .graphicsLayer { alpha = chromeAlpha }
-                                                    .background(
-                                                        Brush.verticalGradient(
-                                                            0f to scrimColor.copy(alpha = 0.82f),
-                                                            0.42f to scrimColor.copy(alpha = 0.70f),
-                                                            0.68f to scrimColor.copy(alpha = 0.38f),
-                                                            0.86f to scrimColor.copy(alpha = 0.14f),
-                                                            1f to Color.Transparent,
-                                                        )
-                                                    )
+                                                    .graphicsLayer { alpha = chromeAlphaState.value }
+                                                    .background(topBarScrimBrush)
                                             )
                                         }
                                         TopAppBar(
@@ -1740,7 +1974,7 @@ class MainActivity : ComponentActivity() {
                                                           }
                                                       }
                                                   },
-                                                  enabled = if (effectiveRoute == Screens.Home.route) chromeAlpha > 0.1f else true
+                                                  enabled = if (effectiveRoute == Screens.Home.route) isTopBarActionEnabled else true
                                               ) {
                                                 TopBarSettingsButtonContent(accountImageUrl)
                                             }
@@ -1756,7 +1990,7 @@ class MainActivity : ComponentActivity() {
                                         ),
                                         modifier = Modifier
                                             .graphicsLayer {
-                                                alpha = if (effectiveRoute == Screens.Home.route) chromeAlpha else 1f
+                                                alpha = if (effectiveRoute == Screens.Home.route) chromeAlphaState.value else 1f
                                             }
                                             .windowInsetsPadding(
                                                 cutoutInsets.only(WindowInsetsSides.Start + WindowInsetsSides.End)
@@ -1857,13 +2091,6 @@ class MainActivity : ComponentActivity() {
                             }
 
                             val navBarTotalHeight = bottomInset + NavigationBarHeight
-                            val showPhoneNavBar = !showRail && !showSettingDialoge &&
-                                currentRoute?.startsWith("settings/") != true &&
-                                currentRoute !in setOf("wrapped", "update", "listen_together/chat", "login", "equalizer", "ambient_mode")
-                            val showBottomSheetPlayer = currentRoute != "wrapped" &&
-                                currentRoute != "update" &&
-                                currentRoute != "listen_together/chat" &&
-                                currentRoute != "ambient_mode"
 
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 if (showBottomSheetPlayer) {
@@ -1920,6 +2147,7 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
 
+                                        CompositionLocalProvider(LocalPooledGlass provides pooledGlass) {
                                         AppFloatingNavBar(
                                         navigationItems = floatingNavigationItems,
                                         currentRoute = effectiveRoute,
@@ -1969,6 +2197,7 @@ class MainActivity : ComponentActivity() {
 
                                             }
                                     )
+                                    }
                                 }
                             }
 
@@ -2097,42 +2326,13 @@ class MainActivity : ComponentActivity() {
                                         // display-list recording per frame on a Galaxy M34, on
                                         // every screen including a plain settings list.
                                         .then(
-                                            if (DIAG_DISABLE_BACKDROP ||
-                                                currentRoute in WebViewRoutes ||
-                                                !glassEffectConfig.anyComponentEnabled ||
-                                                !glassAllowed
-                                            ) {
+                                            if (DIAG_DISABLE_BACKDROP || !backdropHasConsumer) {
                                                 Modifier
                                             } else {
-                                                // graphicsLayer BEFORE layerBackdrop, not
-                                                // after: the layer must enclose the backdrop
-                                                // node, otherwise that node's draw still
-                                                // re-runs every time anything else in the
-                                                // window redraws. The mini player and nav bar
-                                                // are siblings of this Box, yet their
-                                                // per-frame ticks were forcing a full
-                                                // re-record of this subtree â€” 117ms/frame at
-                                                // idle with a song playing. Defaults only, so
-                                                // nothing about the rendered result changes.
-                                                Modifier
-                                                    // OUTER layer: isolates this subtree from
-                                                    // sibling redraws (mini player waveform,
-                                                    // 10Hz position poll), which were forcing
-                                                    // a full re-record. 117ms -> ~48ms idle
-                                                    // while playing.
-                                                    .graphicsLayer()
-                                                    .layerBackdrop(
-                                                        appBackdrop,
-                                                        frozen = backdropFrozenProvider,
-                                                    )
-                                                    // INNER layer: the content becomes ONE
-                                                    // cached RenderNode, so the backdrop's
-                                                    // layer.record { drawContent() } records a
-                                                    // single drawRenderNode instead of
-                                                    // re-issuing every op in the tree. Compose
-                                                    // keeps that node up to date incrementally
-                                                    // on its normal draw path.
-                                                    .graphicsLayer()
+                                                Modifier.layerBackdrop(
+                                                    appBackdrop,
+                                                    frozen = backdropFrozenProvider,
+                                                )
                                             }
                                         )
                                         .nestedScroll(backdropFreezeConnection)
@@ -2141,6 +2341,10 @@ class MainActivity : ComponentActivity() {
                                         .nestedScroll(floatingNavBarScrollConnection)
                                 ) {
                                 // NavHost with animations (Material 3 Expressive style)
+                                CompositionLocalProvider(
+                                    com.convx.music.ui.component.LocalHomeVideoBackgroundPaused provides
+                                        (searchOverlayOpen || playerBottomSheetState.isExpanded)
+                                ) {
                                 NavHost(
                                     navController = navController,
                                     // Which tab this opens on (launch shortcut / the
@@ -2202,6 +2406,7 @@ class MainActivity : ComponentActivity() {
                                         snackbarHostState = snackbarHostState,
                                     )
                                 }
+                                }
 
                                 // Search, over the tabs rather than beside them. This box
                                 // (not NavHost's own modifier) is what carries layerBackdrop
@@ -2224,14 +2429,40 @@ class MainActivity : ComponentActivity() {
                                     enter = fadeIn(Motion.appear()),
                                     exit = fadeOut(Motion.appear()),
                                 ) {
-                                    SearchScreen(
-                                        navController = navController,
-                                        pureBlack = pureBlack,
+                                    androidx.activity.compose.BackHandler(
+                                        enabled = showRail && searchOverlayOpen,
+                                        onBack = exitSearch,
                                     )
+                                    CompositionLocalProvider(
+                                        com.convx.music.ui.component.LocalHomeVideoBackgroundPaused provides
+                                            playerBottomSheetState.isExpanded
+                                    ) {
+                                        SearchScreen(
+                                            navController = navController,
+                                            pureBlack = pureBlack,
+                                        )
+                                    }
                                 }
                                 } // Box(layerBackdrop)
                                 } // CompositionLocalProvider(LocalSharedTransitionScope)
                                 } // SharedTransitionLayout
+
+                                if (pooledGlass != null) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .glassPool(
+                                                source = appBackdrop,
+                                                pooled = glassPoolBackdrop,
+                                                effects = poolEffects,
+                                                scale = GlassPoolScale,
+                                                coverageMarginDp = computeGlassPoolMarginDp(
+                                                    glassEffectConfig.blurRadius,
+                                                    glassEffectConfig.lensAmount,
+                                                ),
+                                            )
+                                    )
+                                }
                             }
 
                             com.convx.music.ui.component.RingtoneTrimmerDialog(
@@ -2241,7 +2472,7 @@ class MainActivity : ComponentActivity() {
                                 duration = ringtoneUiState.targetSongDuration,
                                 onDismiss = { ringtoneViewModel.hideTrimmer() },
                                 onResolveStreamUrl = { ringtoneViewModel.getStreamUrl(this@MainActivity, it) },
-                                onConfirm = { start, end -> ringtoneViewModel.setAsRingtone(this@MainActivity, start, end) }
+                                onConfirm = { start, end -> ringtoneViewModel.setAsRingtone(this@MainActivity, start, end, database) }
                             )
 
                             if (ringtoneUiState.showProgress) {
@@ -2263,33 +2494,25 @@ class MainActivity : ComponentActivity() {
                             // width for them, so content runs underneath instead of
                             // being clipped short of them.
                             //
-                            // Ambient mode forces landscape orientation (see AmbientModeScreen's
-                            // DisposableEffect), which alone flips showRail true on a phone that
-                            // would never otherwise qualify for the rail layout — excluded here
-                            // the same way ambient_mode is already excluded from the bottom/
-                            // floating nav bar above, or the rail floats over its full-screen
-                            // visualizer with no route-based reason to.
-                            val showTabletSidebar = showRail && currentRoute !in SidebarExcludedRoutes
-                                // No global floating Back here anymore: each screen's own
-                                // back button (TopAppBar nav icon or floating chrome row)
-                                // now insets clear of the side panel, so a second global
-                                // one just duplicated it.
-
-                                // Everything the top bar carries on a phone moves in
-                                // here, plus the user's pinned playlists â€” the DAO's
-                                // playlists() already filters to bookmarkedAt, so this
-                                // is the pinned set, not every local playlist.
+                            // Everything the top bar carries on a phone moves in
+                            // here, plus the user's pinned playlists — showTabletSidebar is computed above.
                                 val (currentLibraryFilter, onLibraryFilterChange) = rememberEnumPreference(
                                     ChipSortTypeKey,
                                     defaultValue = LibraryFilter.LIBRARY
                                 )
-                                val sidebarPlaylists by database
-                                    .playlists(PlaylistSortType.NAME, descending = false)
-                                    .collectAsStateWithLifecycle(initialValue = emptyList())
+                                val sidebarPlaylists by remember(showTabletSidebar) {
+                                    if (showTabletSidebar) {
+                                        database.playlists(PlaylistSortType.NAME, descending = false)
+                                    } else {
+                                        kotlinx.coroutines.flow.flowOf(emptyList())
+                                    }
+                                }.collectAsStateWithLifecycle(initialValue = emptyList())
+                                val listenTogetherAvailable = LocalListenTogetherManager.current != null
                                 val sidebarSections = remember(
                                     showHistoryButton,
                                     showStatsButton,
                                     listenTogetherInTopBar,
+                                    listenTogetherAvailable,
                                     sidebarPlaylists,
                                     effectiveRoute,
                                     currentLibraryFilter,
@@ -2322,7 +2545,7 @@ class MainActivity : ComponentActivity() {
                                                     )
                                                 )
                                             }
-                                            if (listenTogetherInTopBar) {
+                                            if (listenTogetherInTopBar && listenTogetherAvailable) {
                                                 add(
                                                     SideBarLink(
                                                         label = getString(R.string.together),
@@ -2430,8 +2653,12 @@ class MainActivity : ComponentActivity() {
                                         onItemClick = onRailItemClick,
                                         sections = sidebarSections,
                                         pureBlack = pureBlack,
-                                        collapsed = sideBarCollapsed,
-                                        onToggleCollapsed = { onSideBarCollapsedChange(!sideBarCollapsed) },
+                                        collapsed = effectiveCollapsed,
+                                        onToggleCollapsed = {
+                                            if (canExpandSideBar) {
+                                                onSideBarCollapsedChange(!sideBarCollapsed)
+                                            }
+                                        },
                                         footer = { footerCollapsed ->
                                             SideBarAccountRow(
                                                 accountImageUrl = accountImageUrl,
@@ -2475,7 +2702,11 @@ class MainActivity : ComponentActivity() {
                                         .fillMaxSize()
                                         .padding(start = sideBarContentInset),
                                 ) pillScope@{
-                                    val pillWidth = maxWidth * FloatingMiniPlayerWidthFraction
+                                    val pillWidth = if (maxWidth < 420.dp) {
+                                        (maxWidth - 16.dp).coerceAtLeast(0.dp)
+                                    } else {
+                                        maxWidth * FloatingMiniPlayerWidthFraction
+                                    }
                                     val pillEnter = slideInVertically(
                                         animationSpec = tween(220, easing = FastOutSlowInEasing)
                                     ) { it } + fadeIn(tween(180))
@@ -2483,6 +2714,7 @@ class MainActivity : ComponentActivity() {
                                         animationSpec = tween(200, easing = FastOutSlowInEasing)
                                     ) { it } + fadeOut(tween(160))
 
+                                    CompositionLocalProvider(LocalPooledGlass provides pooledGlass) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
@@ -2521,6 +2753,7 @@ class MainActivity : ComponentActivity() {
                                                 pureBlack = pureBlack,
                                             )
                                         }
+                                    }
                                     }
                                 }
                             }
@@ -2613,21 +2846,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleDeepLinkIntent(intent: Intent, navController: NavHostController) {
+    private fun handleDeepLinkIntent(
+        intent: Intent,
+        navController: NavHostController,
+        onOpenSearch: () -> Unit = {},
+        onOpenLibrary: () -> Unit = {},
+    ) {
         if (intent.getBooleanExtra("open_updater", false)) {
             intent.removeExtra("open_updater")
             navController.navigate("update")
             return
         }
-        val uri = intent.data ?: intent.extras?.getString(Intent.EXTRA_TEXT)?.toUri() ?: return
+        when (intent.action) {
+            ACTION_SEARCH -> {
+                intent.action = null
+                onOpenSearch()
+                return
+            }
+            ACTION_LIBRARY -> {
+                intent.action = null
+                onOpenLibrary()
+                return
+            }
+            MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> {
+                val query = intent.getStringExtra(SearchManager.QUERY)?.trim()
+                intent.removeExtra(SearchManager.QUERY)
+                intent.action = null
+                if (!query.isNullOrEmpty()) {
+                    navController.navigate("search/${Uri.encode(query)}") { launchSingleTop = true }
+                }
+                return
+            }
+        }
+
+        val rawExtraText = intent.extras?.getString(Intent.EXTRA_TEXT)
+        val extractedExtraUrl = rawExtraText?.let {
+            Regex("""(?:https?://\S+|vnd\.youtube:\S+)""").find(it)?.value
+        }
+        val uri = intent.data ?: extractedExtraUrl?.toUri() ?: return
         intent.data = null
         intent.removeExtra(Intent.EXTRA_TEXT)
         val coroutineScope = lifecycle.coroutineScope
+        fun Uri.safeQueryParam(name: String): String? =
+            if (isHierarchical) getQueryParameter(name) else null
 
-        val listenCode = uri.getQueryParameter("code")
-            ?: uri.getQueryParameter("room")
-            ?: uri.pathSegments.getOrNull(1)
         val isListenLink = uri.pathSegments.firstOrNull() == "listen" || uri.host?.equals("listen", ignoreCase = true) == true
+        val listenCode = uri.safeQueryParam("code")
+            ?: uri.safeQueryParam("room")
+            ?: if (uri.host?.equals("listen", ignoreCase = true) == true) uri.pathSegments.firstOrNull() else uri.pathSegments.getOrNull(1)
         if (!listenCode.isNullOrBlank() && isListenLink) {
             val username = dataStore.get(ListenTogetherUsernameKey, "").ifBlank { "Guest" }
             listenTogetherManager.joinRoom(listenCode, username)
@@ -2635,52 +2901,60 @@ class MainActivity : ComponentActivity() {
         }
 
         when (val path = uri.pathSegments.firstOrNull()) {
-            "playlist" -> uri.getQueryParameter("list")?.let { playlistId ->
+            "playlist" -> uri.safeQueryParam("list")?.takeIf { it.isNotBlank() }?.let { playlistId ->
                 if (playlistId.startsWith("OLAK5uy_")) {
                     coroutineScope.launch(Dispatchers.IO) {
                         YouTube.albumSongs(playlistId).onSuccess { songs ->
-                            songs.firstOrNull()?.album?.id?.let { browseId ->
+                            songs.firstOrNull()?.album?.id?.takeIf { it.isNotBlank() }?.let { browseId ->
                                 withContext(Dispatchers.Main) {
-                                    navController.navigate("album/$browseId") { launchSingleTop = true }
+                                    navController.navigate("album/${Uri.encode(browseId)}") { launchSingleTop = true }
                                 }
                             }
                         }.onFailure { reportException(it) }
                     }
                 } else {
-                    navController.navigate("online_playlist/$playlistId") { launchSingleTop = true }
+                    navController.navigate("online_playlist/${Uri.encode(playlistId)}") { launchSingleTop = true }
                 }
             }
 
-            "browse" -> uri.lastPathSegment?.let { browseId ->
-                navController.navigate("album/$browseId") { launchSingleTop = true }
+            "browse" -> uri.lastPathSegment?.takeIf { it.isNotBlank() }?.let { browseId ->
+                navController.navigate("album/${Uri.encode(browseId)}") { launchSingleTop = true }
             }
 
-            "channel", "c" -> uri.lastPathSegment?.let { artistId ->
-                navController.navigate("artist/$artistId") { launchSingleTop = true }
+            "channel", "c" -> uri.lastPathSegment?.takeIf { it.isNotBlank() }?.let { artistId ->
+                navController.navigate("artist/${Uri.encode(artistId)}") { launchSingleTop = true }
             }
 
             "search" -> {
-                uri.getQueryParameter("q")?.let {
-                    navController.navigate("search/${URLEncoder.encode(it, "UTF-8")}") { launchSingleTop = true }
+                uri.safeQueryParam("q")?.takeIf { it.isNotBlank() }?.let {
+                    navController.navigate("search/${Uri.encode(it)}") { launchSingleTop = true }
                 }
             }
 
             else -> {
                 val videoId = when {
-                    path == "watch" -> uri.getQueryParameter("v")
-                    uri.host == "youtu.be" -> uri.pathSegments.firstOrNull()
+                    uri.scheme.equals("vnd.youtube", ignoreCase = true) ->
+                        uri.schemeSpecificPart.substringBefore('?').trim('/').takeIf { it.isNotBlank() }
+                    path == "watch" -> uri.safeQueryParam("v")?.takeIf { it.isNotBlank() }
+                    path == "shorts" || path == "v" || path == "embed" ->
+                        uri.pathSegments.getOrNull(1)?.takeIf { it.isNotBlank() }
+                    uri.host == "youtu.be" -> uri.pathSegments.firstOrNull()?.takeIf { it.isNotBlank() }
                     else -> null
                 }
 
-                val playlistId = uri.getQueryParameter("list")
+                val playlistId = uri.safeQueryParam("list")?.takeIf { it.isNotBlank() }
 
                 if (videoId != null) {
                     coroutineScope.launch(Dispatchers.IO) {
                         YouTube.queue(listOf(videoId), playlistId).onSuccess { queue ->
+                            val connection = withTimeoutOrNull(5_000L) {
+                                while (playerConnection == null) delay(100L)
+                                playerConnection
+                            } ?: return@onSuccess
                             withContext(Dispatchers.Main) {
-                                playerConnection?.playQueue(
+                                connection.playQueue(
                                     YouTubeQueue(
-                                        WatchEndpoint(videoId = queue.firstOrNull()?.id, playlistId = playlistId),
+                                        WatchEndpoint(videoId = queue.firstOrNull()?.id ?: videoId, playlistId = playlistId),
                                         queue.firstOrNull()?.toMediaMetadata()
                                     )
                                 )
@@ -2693,8 +2967,12 @@ class MainActivity : ComponentActivity() {
                     coroutineScope.launch(Dispatchers.IO) {
                         YouTube.queue(null, playlistId).onSuccess { queue ->
                             val firstItem = queue.firstOrNull()
+                            val connection = withTimeoutOrNull(5_000L) {
+                                while (playerConnection == null) delay(100L)
+                                playerConnection
+                            } ?: return@onSuccess
                             withContext(Dispatchers.Main) {
-                                playerConnection?.playQueue(
+                                connection.playQueue(
                                     YouTubeQueue(
                                         WatchEndpoint(videoId = firstItem?.id, playlistId = playlistId),
                                         firstItem?.toMediaMetadata()

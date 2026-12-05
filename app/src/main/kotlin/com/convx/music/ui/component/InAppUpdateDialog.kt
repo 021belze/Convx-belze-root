@@ -34,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -88,40 +89,46 @@ fun InAppUpdateDialog(
         DownloadNotificationManager.initialize(context)
     }
 
-    // Observe WorkManager for download progress
-    LaunchedEffect(Unit) {
-        WorkManager.getInstance(context)
+    // Observe WorkManager for download progress and remove observer cleanly on dispose
+    DisposableEffect(context, data.version) {
+        val liveData = WorkManager.getInstance(context)
             .getWorkInfosForUniqueWorkLiveData("update_download")
-            .observeForever { workInfos ->
-                val workInfo = workInfos?.firstOrNull() ?: return@observeForever
-                when (workInfo.state) {
-                    WorkInfo.State.RUNNING -> {
-                        isDownloading = true
-                        downloadProgress = workInfo.progress.getFloat("progress", 0f)
-                    }
-                    WorkInfo.State.SUCCEEDED -> {
-                        isDownloading = false
+        var sawActiveWork = false
+        val safeVersion = data.version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val observer = androidx.lifecycle.Observer<List<WorkInfo>> { workInfos ->
+            val workInfo = workInfos?.firstOrNull() ?: return@Observer
+            when (workInfo.state) {
+                WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING -> {
+                    sawActiveWork = true
+                    isDownloading = true
+                    downloadProgress = workInfo.progress.getFloat("progress", 0f)
+                }
+                WorkInfo.State.SUCCEEDED -> {
+                    isDownloading = false
+                    val filePath = workInfo.outputData.getString("file_path")
+                    val f = filePath?.let { File(it) }?.takeIf { it.exists() && it.name == "convx-$safeVersion.apk" }
+                    if (f != null && sawActiveWork) {
                         isDownloadComplete = true
                         downloadProgress = 1f
-                        val filePath = workInfo.outputData.getString("file_path")
-                        if (filePath != null) {
-                            val f = File(filePath)
-                            downloadedFile = f
-                            // Auto trigger package installer on complete
-                            installApk(context, f)
-                        }
+                        downloadedFile = f
+                        installApk(context, f)
+                    } else if (f != null) {
+                        isDownloadComplete = true
+                        downloadProgress = 1f
+                        downloadedFile = f
                     }
-                    WorkInfo.State.FAILED -> {
-                        isDownloading = false
-                        downloadProgress = 0f
-                    }
-                    WorkInfo.State.CANCELLED -> {
-                        isDownloading = false
-                        downloadProgress = 0f
-                    }
-                    else -> {}
                 }
+                WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
+                    isDownloading = false
+                    downloadProgress = 0f
+                }
+                else -> {}
             }
+        }
+        liveData.observeForever(observer)
+        onDispose {
+            liveData.removeObserver(observer)
+        }
     }
 
     BasicAlertDialog(

@@ -124,13 +124,7 @@ val AppLanguageKey = stringPreferencesKey("appLanguage")
 val ContentLanguageKey = stringPreferencesKey("contentLanguage")
 val ContentCountryKey = stringPreferencesKey("contentCountry")
 val SuggestionRegionKey = stringPreferencesKey("suggestionRegion")
-val EnableKugouKey = booleanPreferencesKey("enableKugou")
 val EnableLrcLibKey = booleanPreferencesKey("enableLrclib")
-val EnableBetterLyricsKey = booleanPreferencesKey("enableBetterLyrics")
-val EnableSimpMusicKey = booleanPreferencesKey("enableSimpMusic")
-val EnableYouLyPlusKey = booleanPreferencesKey("enableYouLyPlus")
-val EnablePaxsenixKey = booleanPreferencesKey("enablePaxsenix")
-val EnableMusixmatchKey = booleanPreferencesKey("enableMusixmatch")
 val HideExplicitKey = booleanPreferencesKey("hideExplicit")
 val HideVideoSongsKey = booleanPreferencesKey("hideVideoSongs")
 val DataSaverEnabledKey = booleanPreferencesKey("dataSaverEnabled")
@@ -153,7 +147,6 @@ val HideYoutubeShortsKey = booleanPreferencesKey("hideYoutubeShorts")
 val ShowArtistDescriptionKey = booleanPreferencesKey("showArtistDescription")
 val ShowArtistSubscriberCountKey = booleanPreferencesKey("showArtistSubscriberCount")
 val ShowMonthlyListenersKey = booleanPreferencesKey("showMonthlyListeners")
-val ShowArtistVideoKey = booleanPreferencesKey("showArtistVideo")
 val ShowArtistBackgroundVideoKey = booleanPreferencesKey("showArtistBackgroundVideo")
 val ProxyEnabledKey = booleanPreferencesKey("proxyEnabled")
 val ProxyUrlKey = stringPreferencesKey("proxyUrl")
@@ -164,6 +157,7 @@ val YtmSyncKey = booleanPreferencesKey("ytmSync")
 val SelectedYtmPlaylistsKey = stringPreferencesKey("selectedYtmPlaylists")
 
 val AudioQualityKey = stringPreferencesKey("audioQuality")
+val DownloadQualityKey = stringPreferencesKey("downloadQuality")
 val IpVersionKey = stringPreferencesKey("ipVersion")
 
 enum class AudioQuality {
@@ -174,16 +168,9 @@ enum class AudioQuality {
 
 val AudioOffload = booleanPreferencesKey("enableOffload")
 
-// JioSaavn streaming
-val EnableSaavnStreamingKey = booleanPreferencesKey("enableSaavnStreaming")
-val SaavnAudioQualityKey    = stringPreferencesKey("saavnAudioQuality")
-/** On (default): a JioSaavn miss (no match, no stream URL) falls through to a normal
- *  YouTube fetch, so playback never just fails. Off: a miss fails the playback attempt
- *  instead, for a user who wants Saavn-or-nothing rather than a silent audio swap. */
-val SaavnFallbackToYouTubeKey = booleanPreferencesKey("saavnFallbackToYouTube")
-/** Circuit breaker: on forces the quality picked above no matter what — a lossless-capable
- *  Spine module or Tidal will never silently upgrade the stream to FLAC. Off (default) lets
- *  those sources win when enabled, same as before this switch existed. */
+/** Circuit breaker: on forces the quality picked above no matter what — Tidal
+ *  will never silently upgrade the stream to FLAC. Off (default) lets Tidal
+ *  win when enabled. */
 val ForceSelectedQualityKey = booleanPreferencesKey("forceSelectedQuality")
 
 // Lossless (TIDAL via hifi-api). Opt-in, off by default. Streaming only for now.
@@ -203,24 +190,6 @@ enum class TidalQuality {
     fun toLabel() = when (this) {
         LOSSLESS -> "Lossless (16-bit FLAC)"
         HI_RES   -> "Hi-Res (24-bit)"
-    }
-}
-
-enum class SaavnAudioQuality {
-    QUALITY_320,
-    QUALITY_160,
-    QUALITY_96;
-
-    fun toApiValue() = when (this) {
-        QUALITY_320 -> "320kbps"
-        QUALITY_160 -> "160kbps"
-        QUALITY_96  -> "96kbps"
-    }
-
-    fun toLabel() = when (this) {
-        QUALITY_320 -> "High (320 kbps)"
-        QUALITY_160 -> "Medium (160 kbps)"
-        QUALITY_96  -> "Low (96 kbps)"
     }
 }
 
@@ -319,7 +288,7 @@ val AddToPlaylistSortDescendingKey = booleanPreferencesKey("addToPlaylistSortDes
 val ArtistSongSortTypeKey = stringPreferencesKey("artistSongSortType")
 val ArtistSongSortDescendingKey = booleanPreferencesKey("artistSongSortDescending")
 val MixSortTypeKey = stringPreferencesKey("mixSortType")
-val MixSortDescendingKey = booleanPreferencesKey("albumSortDescending")
+val MixSortDescendingKey = booleanPreferencesKey("mixSortDescending")
 
 val SongFilterKey = stringPreferencesKey("songFilter")
 val ArtistFilterKey = stringPreferencesKey("artistFilter")
@@ -726,12 +695,6 @@ val CustomFontNameKey = stringPreferencesKey("customFontName")
 /** When on, the installed custom font renders only on artist names instead of app-wide. */
 val CustomFontArtistOnlyKey = booleanPreferencesKey("customFontArtistOnly")
 
-// 8spine Modules
-val ModuleSourcesKey = stringPreferencesKey("moduleSources")
-val EnabledModulesKey = stringPreferencesKey("enabledModules")
-val ModuleSettingsKey = stringPreferencesKey("moduleSettings")
-val FetchedModulesKey = stringPreferencesKey("fetchedModules")
-
 
 val LyricsAnimationStyleKey = stringPreferencesKey("lyricsAnimationStyle")
 enum class LyricsAnimationStyle {
@@ -760,9 +723,7 @@ val CanvasSourceKey = stringPreferencesKey("canvasSource")
 
 enum class CanvasSource {
     AUTO,
-    ECHO_MUSIC,
     APPLE_MUSIC,
-    VIVIMUSIC,
     TIDAL,
 }
 val SwipeSensitivityKey = floatPreferencesKey("swipeSensitivity")

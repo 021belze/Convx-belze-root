@@ -27,6 +27,9 @@ import com.convx.music.playback.queues.Queue
 import com.convx.music.utils.reportException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -40,8 +43,9 @@ class PlayerConnection(
     context: Context,
     binder: MusicBinder,
     val database: MusicDatabase,
-    scope: CoroutineScope,
+    parentScope: CoroutineScope,
 ) : Player.Listener {
+    private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
     private companion object {
         private const val TAG = "PlayerConnection"
         private const val PLAYER_INIT_TIMEOUT_MS = 5000L // 5 second timeout for player initialization
@@ -87,7 +91,9 @@ class PlayerConnection(
         val initialState = try {
             val initialPlayer = getPlayerSafe()
             Triple(initialPlayer.playbackState, initialPlayer.playWhenReady, 
-                   initialPlayer.playWhenReady && initialPlayer.playbackState != STATE_ENDED)
+                   initialPlayer.playWhenReady &&
+                       initialPlayer.playbackState != STATE_ENDED &&
+                       initialPlayer.playbackState != Player.STATE_IDLE)
         } catch (e: Exception) {
             Timber.tag(TAG).e(e, "Error during PlayerConnection initialization, using defaults")
             Triple(Player.STATE_IDLE, false, false)
@@ -96,7 +102,7 @@ class PlayerConnection(
         playbackState = MutableStateFlow(initialState.first)
         playWhenReady = MutableStateFlow(initialState.second)
         isPlaying = combine(playbackState, playWhenReady) { state, ready ->
-            ready && state != STATE_ENDED
+            ready && state != STATE_ENDED && state != Player.STATE_IDLE
         }.stateIn(
             scope,
             SharingStarted.Lazily,
@@ -117,19 +123,27 @@ class PlayerConnection(
     }
     
     // Effective playing state, considers Cast when active
-    val isEffectivelyPlaying = combine(
-        isPlaying,
-        service.castConnectionHandler?.isCasting ?: MutableStateFlow(false),
-        service.castConnectionHandler?.castIsPlaying ?: MutableStateFlow(false)
-    ) { localPlaying, isCasting, castPlaying ->
-        if (isCasting) castPlaying else localPlaying
-    }.stateIn(
-        scope,
-        SharingStarted.Lazily,
-        player.playbackState != STATE_ENDED && player.playWhenReady
-    )
+    val isEffectivelyPlaying = service.castConnectionHandlerFlow
+        .flatMapLatest { castHandler ->
+            if (castHandler == null) {
+                isPlaying
+            } else {
+                combine(
+                    isPlaying,
+                    castHandler.isCasting,
+                    castHandler.castIsPlaying,
+                ) { localPlaying, isCasting, castPlaying ->
+                    if (isCasting) castPlaying else localPlaying
+                }
+            }
+        }
+        .stateIn(
+            scope,
+            SharingStarted.Lazily,
+            isPlaying.value
+        )
     
-    val mediaMetadata = MutableStateFlow(player.currentMetadata)
+    val mediaMetadata = MutableStateFlow(runCatching { getPlayerSafe().currentMetadata }.getOrNull())
     val currentSong =
         mediaMetadata.flatMapLatest {
             database.song(it?.id)
@@ -166,6 +180,7 @@ class PlayerConnection(
     val isMuted = service.isMuted
 
     val waitingForNetworkConnection = service.waitingForNetworkConnection
+    val isNetworkConnected = service.isNetworkConnected
     
     // Callback to check if playback changes should be blocked (e.g., Listen Together guest)
     var shouldBlockPlaybackChanges: (() -> Boolean)? = null
@@ -178,6 +193,7 @@ class PlayerConnection(
     var onSkipNext: (() -> Unit)? = null
 
     private var attachedPlayer: Player? = null
+    private var attachedPlayerListener: Player.Listener? = null
 
     init {
         try {
@@ -204,20 +220,61 @@ class PlayerConnection(
     }
 
     private fun updateAttachedPlayer(newPlayer: Player) {
-        attachedPlayer?.removeListener(this)
+        attachedPlayerListener?.let { oldListener ->
+            attachedPlayer?.removeListener(oldListener)
+        }
         attachedPlayer = newPlayer
-        newPlayer.addListener(this)
+        val boundListener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (attachedPlayer !== newPlayer) return
+                this@PlayerConnection.onPlaybackStateChanged(state)
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (attachedPlayer !== newPlayer) return
+                this@PlayerConnection.onPlayWhenReadyChanged(playWhenReady, reason)
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (attachedPlayer !== newPlayer) return
+                this@PlayerConnection.onMediaItemTransition(mediaItem, reason)
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (attachedPlayer !== newPlayer) return
+                this@PlayerConnection.onTimelineChanged(timeline, reason)
+            }
+
+            override fun onShuffleModeEnabledChanged(enabled: Boolean) {
+                if (attachedPlayer !== newPlayer) return
+                this@PlayerConnection.onShuffleModeEnabledChanged(enabled)
+            }
+
+            override fun onRepeatModeChanged(mode: Int) {
+                if (attachedPlayer !== newPlayer) return
+                this@PlayerConnection.onRepeatModeChanged(mode)
+            }
+
+            override fun onPlayerErrorChanged(playbackError: PlaybackException?) {
+                if (attachedPlayer !== newPlayer) return
+                this@PlayerConnection.onPlayerErrorChanged(playbackError)
+            }
+        }
+        attachedPlayerListener = boundListener
+        newPlayer.addListener(boundListener)
         
         // Refresh all state from new player
         playbackState.value = newPlayer.playbackState
         playWhenReady.value = newPlayer.playWhenReady
         mediaMetadata.value = newPlayer.currentMetadata
+        error.value = newPlayer.playerError
         queueTitle.value = service.queueTitle
         queueWindows.value = newPlayer.getQueueWindows()
         currentWindowIndex.value = newPlayer.getCurrentQueueIndex()
         currentMediaItemIndex.value = newPlayer.currentMediaItemIndex
         shuffleModeEnabled.value = newPlayer.shuffleModeEnabled
         repeatMode.value = newPlayer.repeatMode
+        updateCanSkipPreviousAndNext(newPlayer)
         
         Timber.tag(TAG).d("Attached to new player instance: $newPlayer")
     }
@@ -256,8 +313,9 @@ class PlayerConnection(
 
     fun startRadioSeamlessly() {
         // Block if Listen Together guest
-        if (shouldBlockPlaybackChanges?.invoke() == true) {
+        if (playbackLockedByRoom) {
             Timber.tag("PlayerConnection").d("startRadioSeamlessly blocked - Listen Together guest")
+            playbackBlockedByRoom.value = true
             return
         }
         if (!playerReadinessFlow.value) {
@@ -333,6 +391,10 @@ class PlayerConnection(
      * Toggle play/pause - handles Cast when active
      */
     fun togglePlayPause() {
+        if (playbackLockedByRoom) {
+            playbackBlockedByRoom.value = true
+            return
+        }
         try {
             val castHandler = service.castConnectionHandler
             if (castHandler?.isCasting?.value == true) {
@@ -353,6 +415,10 @@ class PlayerConnection(
      * Start playback - handles Cast when active
      */
     fun play() {
+        if (playbackLockedByRoom) {
+            playbackBlockedByRoom.value = true
+            return
+        }
         try {
             val castHandler = service.castConnectionHandler
             if (castHandler?.isCasting?.value == true) {
@@ -374,6 +440,10 @@ class PlayerConnection(
      * Pause playback - handles Cast when active
      */
     fun pause() {
+        if (playbackLockedByRoom) {
+            playbackBlockedByRoom.value = true
+            return
+        }
         try {
             val castHandler = service.castConnectionHandler
             if (castHandler?.isCasting?.value == true) {
@@ -390,6 +460,10 @@ class PlayerConnection(
      * Seek to position - handles Cast when active
      */
     fun seekTo(position: Long) {
+        if (playbackLockedByRoom) {
+            playbackBlockedByRoom.value = true
+            return
+        }
         try {
             val castHandler = service.castConnectionHandler
             if (castHandler?.isCasting?.value == true) {
@@ -403,6 +477,10 @@ class PlayerConnection(
     }
 
     fun seekToNext() {
+        if (playbackLockedByRoom) {
+            playbackBlockedByRoom.value = true
+            return
+        }
         try {
             // When casting, use Cast skip instead of local player
             val castHandler = service.castConnectionHandler
@@ -434,6 +512,10 @@ class PlayerConnection(
     var onRestartSong: (() -> Unit)? = null
 
     fun seekToPrevious() {
+        if (playbackLockedByRoom) {
+            playbackBlockedByRoom.value = true
+            return
+        }
         try {
             // When casting, use Cast skip instead of local player
             val castHandler = service.castConnectionHandler
@@ -491,6 +573,7 @@ class PlayerConnection(
         timeline: Timeline,
         reason: Int,
     ) {
+        mediaMetadata.value = player.currentMetadata
         queueWindows.value = player.getQueueWindows()
         queueTitle.value = service.queueTitle
         currentMediaItemIndex.value = player.currentMediaItemIndex
@@ -517,18 +600,18 @@ class PlayerConnection(
         error.value = playbackError
     }
 
-    private fun updateCanSkipPreviousAndNext() {
-        val timeline = player.currentTimeline
-        val currentIndex = player.currentMediaItemIndex
+    private fun updateCanSkipPreviousAndNext(targetPlayer: Player = attachedPlayer ?: player) {
+        val timeline = targetPlayer.currentTimeline
+        val currentIndex = targetPlayer.currentMediaItemIndex
         if (!timeline.isEmpty && currentIndex in 0 until timeline.windowCount) {
             val window =
                 timeline.getWindow(currentIndex, Timeline.Window())
-            canSkipPrevious.value = player.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
+            canSkipPrevious.value = targetPlayer.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
                     !window.isLive ||
-                    player.isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    targetPlayer.isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             canSkipNext.value = window.isLive &&
                     window.isDynamic ||
-                    player.isCommandAvailable(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    targetPlayer.isCommandAvailable(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
         } else {
             canSkipPrevious.value = false
             canSkipNext.value = false
@@ -537,6 +620,7 @@ class PlayerConnection(
 
     fun dispose() {
         try {
+            scope.cancel()
             attachedPlayer?.removeListener(this)
             attachedPlayer = null
             Timber.tag(TAG).d("PlayerConnection disposed successfully")

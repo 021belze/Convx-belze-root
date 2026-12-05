@@ -10,13 +10,13 @@ object FunctionNameExtractor {
     // within a logical expression: VAR && (VAR = FUNC(NUM, decodeURIComponent(VAR)), ...)
     private val SIG_FUNCTION_PATTERNS = listOf(
         // Pattern 1 (2025+): &&(VAR=FUNC(NUM,decodeURIComponent(VAR))
-        Regex("""&&\s*\(\s*[a-zA-Z0-9$]+\s*=\s*([a-zA-Z0-9$]+)\s*\(\s*(\d+)\s*,\s*decodeURIComponent\s*\(\s*[a-zA-Z0-9$]+\s*\)"""),
+        Regex("""&&\s*\(\s*[a-zA-Z0-9_$]+\s*=\s*([a-zA-Z0-9_$]+)\s*\(\s*(\d+)\s*,\s*decodeURIComponent\s*\(\s*[a-zA-Z0-9_$]+\s*\)"""),
         // Classic patterns (pre-2025, kept as fallback)
-        Regex("""\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*encodeURIComponent\(([a-zA-Z0-9$]+)\("""),
-        Regex("""\b[a-zA-Z0-9]+\s*&&\s*[a-zA-Z0-9]+\.set\([^,]+\s*,\s*encodeURIComponent\(([a-zA-Z0-9$]+)\("""),
-        Regex("""\bm=([a-zA-Z0-9${'$'}]{2,})\(decodeURIComponent\(h\.s\)\)"""),
-        Regex("""\bc\s*&&\s*d\.set\([^,]+\s*,\s*(?:encodeURIComponent\s*\()([a-zA-Z0-9$]+)\("""),
-        Regex("""\bc\s*&&\s*[a-z]\.set\([^,]+\s*,\s*encodeURIComponent\(([a-zA-Z0-9$]+)\("""),
+        Regex("""\b[cs]\s*&&\s*[adf]\.set\([^,]+\s*,\s*encodeURIComponent\(([a-zA-Z0-9_$]+)\("""),
+        Regex("""\b[a-zA-Z0-9_$]+\s*&&\s*[a-zA-Z0-9_$]+\.set\([^,]+\s*,\s*encodeURIComponent\(([a-zA-Z0-9_$]+)\("""),
+        Regex("""\bm=([a-zA-Z0-9_${'$'}]{2,})\(decodeURIComponent\(h\.s\)\)"""),
+        Regex("""\bc\s*&&\s*d\.set\([^,]+\s*,\s*(?:encodeURIComponent\s*\()([a-zA-Z0-9_$]+)\("""),
+        Regex("""\bc\s*&&\s*[a-z]\.set\([^,]+\s*,\s*encodeURIComponent\(([a-zA-Z0-9_$]+)\("""),
     )
 
     // N-parameter (throttle) transform function patterns
@@ -24,13 +24,13 @@ object FunctionNameExtractor {
     // Pattern: .get("n"))&&(b=FUNC[INDEX](a[0]))  or  .get("n"))&&(b=FUNC(a[0]))
     private val N_FUNCTION_PATTERNS = listOf(
         // Pattern 1: .get("n"))&&(b=FUNC[IDX](VAR)
-        Regex("""\.get\("n"\)\)&&\(b=([a-zA-Z0-9$]+)(?:\[(\d+)\])?\(([a-zA-Z0-9])\)"""),
+        Regex("""\.get\("n"\)\)&&\(b=([a-zA-Z0-9_$]+)(?:\[(\d+)\])?\(([a-zA-Z0-9_$]+)\)"""),
         // Pattern 2: .get("n"))&&(FUNC=VAR[IDX](FUNC)  (2025+ variant)
-        Regex("""\.get\("n"\)\)\s*&&\s*\(([a-zA-Z0-9$]+)\s*=\s*([a-zA-Z0-9$]+)(?:\[(\d+)\])?\(\1\)"""),
-        // Pattern 3: String.fromCharCode(110) variant (110 = 'n')
-        Regex("""\(\s*([a-zA-Z0-9$]+)\s*=\s*String\.fromCharCode\(110\)"""),
+        Regex("""\.get\("n"\)\)\s*&&\s*\(([a-zA-Z0-9_$]+)\s*=\s*([a-zA-Z0-9_$]+)(?:\[(\d+)\])?\(\1\)"""),
+        // Pattern 3: String.fromCharCode(110) variant (110 = 'n') followed by transform call
+        Regex("""String\.fromCharCode\(110\)[^;]{0,80}?&&\s*\(\s*[a-zA-Z0-9_$]+\s*=\s*([a-zA-Z0-9_$]+)(?:\[(\d+)\])?\("""),
         // Pattern 4: enhanced_except_ function pattern
-        Regex("""([a-zA-Z0-9$]+)\s*=\s*function\([a-zA-Z0-9]\)\s*\{[^}]*?enhanced_except_"""),
+        Regex("""([a-zA-Z0-9_$]+)\s*=\s*function\([a-zA-Z0-9_$]\)\s*\{[^}]*?enhanced_except_"""),
     )
 
     data class SigFunctionInfo(
@@ -73,6 +73,12 @@ object FunctionNameExtractor {
                         // Pattern 2: group2=funcName, group3=arrayIndex (optional)
                         val name = match.groupValues[2]
                         val arrayIdx = match.groupValues[3].toIntOrNull()
+                        Timber.tag(TAG).d("N-function found with pattern $index: $name (arrayIndex=$arrayIdx)")
+                        return NFunctionInfo(name, arrayIdx)
+                    }
+                    2 -> {
+                        val name = match.groupValues[1]
+                        val arrayIdx = match.groupValues[2].toIntOrNull()
                         Timber.tag(TAG).d("N-function found with pattern $index: $name (arrayIndex=$arrayIdx)")
                         return NFunctionInfo(name, arrayIdx)
                     }

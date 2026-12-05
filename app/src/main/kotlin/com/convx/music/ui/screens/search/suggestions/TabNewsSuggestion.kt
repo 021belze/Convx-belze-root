@@ -132,7 +132,7 @@ fun SuggestionsTabContent(
         suggestionTracks?.let { tracks ->
                 item {
                     TrendingAppleMusicSection(
-                        tracks = suggestionTracks!!,
+                        tracks = tracks,
                         countryCode = regionCode,
                         onTrackClick = { track ->
                             android.widget.Toast.makeText(context, "Loading ${track.title}...", android.widget.Toast.LENGTH_SHORT).show()
@@ -224,7 +224,7 @@ fun SuggestionsTabContent(
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         )
                         Text(
-                            text = "vivi-music",
+                            text = "Convx",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                             fontWeight = FontWeight.Bold
@@ -284,7 +284,7 @@ fun TrendingAppleMusicSection(
                         ) {
                             Icon(painterResource(R.drawable.globe_search), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                             Spacer(Modifier.width(12.dp))
-                            Text("View more on Apple Music", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                            Text(stringResource(R.string.view_more_apple_music), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                         }
                     } else if (i < displayTracks.size) {
                         val track = displayTracks[i]
@@ -320,11 +320,11 @@ fun TrendingAppleMusicSection(
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.surfaceContainer)) {
                 IconButton(onClick = { coroutineScope.launch { pagerState.animateScrollToPage(pagerState.currentPage - 1) } }, enabled = pagerState.currentPage > 0) {
-                    Icon(painterResource(R.drawable.chevron_leftpx), "Previous")
+                    Icon(painterResource(R.drawable.chevron_leftpx), stringResource(R.string.previous_page))
                 }
                 Text(stringResource(R.string.page_indicator, pagerState.currentPage + 1, pagerState.pageCount), style = MaterialTheme.typography.bodyMedium)
                 IconButton(onClick = { coroutineScope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) } }, enabled = pagerState.currentPage < pagerState.pageCount - 1) {
-                    Icon(painterResource(R.drawable.chevron_right_px), "Next")
+                    Icon(painterResource(R.drawable.chevron_right_px), stringResource(R.string.next_page))
                 }
             }
         }
@@ -339,7 +339,7 @@ fun TopArtistsSection(
 ) {
     if (artists.isEmpty()) return
     Column(modifier = Modifier.fillMaxWidth()) {
-        NavigationTitle(title = "Trending Artists")
+        NavigationTitle(title = stringResource(R.string.trending_artists))
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -383,7 +383,7 @@ fun TrendingAlbumsSection(
     if (albums.isEmpty()) return
     Column(modifier = Modifier.fillMaxWidth()) {
         NavigationTitle(
-            title = "Trending Albums",
+            title = stringResource(R.string.trending_albums),
             onClick = onMoreClick,
         )
         LazyRow(
@@ -436,7 +436,7 @@ fun TrendingAlbumsSection(
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "More",
+                        text = stringResource(R.string.more_label),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
@@ -462,7 +462,7 @@ fun TrendingVideosSection(
 
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp)) {
         NavigationTitle(
-            title = "Trending Music Videos",
+            title = stringResource(R.string.trending_music_videos),
             onClick = onMoreClick,
         )
 

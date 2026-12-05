@@ -156,7 +156,7 @@ fun ChartsScreen(
         val chromeShape = ContinuousRoundedRectangle(percent = 50)
         
         Box(modifier = Modifier.fillMaxSize()) {
-            if (isLoading || chartsPage == null) {
+            if (isLoading && chartsPage == null) {
                 ShimmerHost(
                     modifier = Modifier.fillMaxSize(),
                 ) {
@@ -230,6 +230,26 @@ fun ChartsScreen(
                         }
                     }
                 }
+            } else if (chartsPage == null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = stringResource(R.string.error_unknown),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = onTint,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { viewModel.loadCharts() }
+                    ) {
+                        Text(stringResource(R.string.retry))
+                    }
+                }
             } else {
                 LazyColumn(
                     // No bounce here: the top pull drives the hero zoom instead.
@@ -247,8 +267,8 @@ fun ChartsScreen(
                         )
                     }
 
-                    chartsPage?.sections?.filter { it.title != "Top music videos" }?.forEach { section ->
-                        item(key = "section_title_${section.title}") {
+                    chartsPage?.sections?.filter { it.title != "Top music videos" }?.forEachIndexed { sectionIndex, section ->
+                        item(key = "section_title_${sectionIndex}_${section.title}") {
                             NavigationTitle(
                                 title = when (section.title) {
                                     "Trending" -> stringResource(R.string.trending)
@@ -257,7 +277,7 @@ fun ChartsScreen(
                                 modifier = Modifier.animateItem(),
                             )
                         }
-                        item(key = "section_content_${section.title}") {
+                        item(key = "section_content_${sectionIndex}_${section.title}") {
                             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                                 val horizontalLazyGridItemWidthFactor = if (maxWidth * 0.475f >= 320.dp) 0.475f else 0.9f
                                 val horizontalLazyGridItemWidth = maxWidth * horizontalLazyGridItemWidthFactor

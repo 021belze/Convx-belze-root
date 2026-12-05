@@ -20,6 +20,10 @@ object YouTubeUrlParser {
         data class Artist(
             override val id: String,
         ) : ParsedUrl()
+
+        data class Album(
+            override val id: String,
+        ) : ParsedUrl()
     }
 
     /**
@@ -31,6 +35,9 @@ object YouTubeUrlParser {
             Regex("""(?:https?://)?(?:www\.)?(?:music\.)?youtube\.com/watch\?v=([a-zA-Z0-9_-]{11})"""),
             Regex("""(?:https?://)?youtu\.be/([a-zA-Z0-9_-]{11})"""),
             Regex("""(?:https?://)?(?:www\.)?youtube\.com/shorts/([a-zA-Z0-9_-]{11})"""),
+            Regex("""(?:https?://)?(?:www\.)?youtube\.com/v/([a-zA-Z0-9_-]{11})"""),
+            Regex("""(?:https?://)?(?:www\.)?youtube\.com/embed/([a-zA-Z0-9_-]{11})"""),
+            Regex("""vnd\.youtube:([a-zA-Z0-9_-]{11})"""),
         )
 
     /**
@@ -39,6 +46,13 @@ object YouTubeUrlParser {
     private val ARTIST_URL_PATTERNS =
         listOf(
             Regex("""(?:https?://)?(?:www\.)?music\.youtube\.com/channel/([a-zA-Z0-9_-]+)"""),
+        )
+
+    /**
+     * Pattern for matching YouTube Music album URLs.
+     */
+    private val ALBUM_URL_PATTERNS =
+        listOf(
             Regex("""(?:https?://)?(?:www\.)?music\.youtube\.com/browse/(MPRE[a-zA-Z0-9_-]+)"""),
         )
 
@@ -55,31 +69,34 @@ object YouTubeUrlParser {
      */
     fun parse(url: String): ParsedUrl? {
         val trimmedUrl = url.trim()
-        println("[LINK_PARSE_DEBUG] Parsing URL: $trimmedUrl")
 
         // Check for video URLs
         for (pattern in VIDEO_URL_PATTERNS) {
             pattern.find(trimmedUrl)?.let { matchResult ->
                 matchResult.groupValues.getOrNull(1)?.let { videoId ->
-                    println("[LINK_PARSE_DEBUG] Detected Video ID: $videoId")
                     return ParsedUrl.Video(videoId)
                 }
             }
         }
 
-        // Check for artist URLs
+        // Check for artist / album URLs on music.youtube.com
         if (trimmedUrl.contains("music.youtube.com")) {
+            for (pattern in ALBUM_URL_PATTERNS) {
+                pattern.find(trimmedUrl)?.let { matchResult ->
+                    matchResult.groupValues.getOrNull(1)?.let { albumId ->
+                        return ParsedUrl.Album(albumId)
+                    }
+                }
+            }
             for (pattern in ARTIST_URL_PATTERNS) {
                 pattern.find(trimmedUrl)?.let { matchResult ->
                     matchResult.groupValues.getOrNull(1)?.let { artistId ->
-                        println("[LINK_PARSE_DEBUG] Detected Artist ID: $artistId")
                         return ParsedUrl.Artist(artistId)
                     }
                 }
             }
         }
 
-        println("[LINK_PARSE_DEBUG] No match found or type restricted")
         return null
     }
 

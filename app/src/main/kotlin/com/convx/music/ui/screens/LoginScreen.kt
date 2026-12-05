@@ -6,6 +6,8 @@
 package com.convx.music.ui.screens
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -14,7 +16,9 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -92,19 +96,39 @@ fun LoginScreen(
     // leaving the user to back out.
     val validationAttempts = remember { AtomicInteger(0) }
 
-    Box(
+    androidx.compose.foundation.layout.Column(
         modifier = Modifier.fillMaxSize()
     ) {
+        TopAppBar(
+            title = { Text(stringResource(R.string.login)) },
+            navigationIcon = {
+                IconButton(
+                    onClick = navController::navigateUp,
+                    onLongClick = navController::backToMain
+                ) {
+                    Icon(
+                        painterResource(R.drawable.arrow_back),
+                        contentDescription = null
+                    )
+                }
+            }
+        )
+
         AndroidView(
             modifier = Modifier
-                .windowInsetsPadding(LocalPlayerAwareWindowInsets.current)
-                .fillMaxSize(),
+                .weight(1f)
+                .fillMaxSize()
+                .windowInsetsPadding(
+                    LocalPlayerAwareWindowInsets.current.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                ),
             factory = { webViewContext ->
                 WebView(webViewContext).apply {
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView, url: String?) {
-                            loadUrl("javascript:Android.onRetrieveVisitorData(window.yt.config_.VISITOR_DATA)")
-                            loadUrl("javascript:Android.onRetrieveDataSyncId(window.yt.config_.DATASYNC_ID)")
+                            loadUrl("javascript:Android.onRetrieveVisitorData(window?.yt?.config_?.VISITOR_DATA)")
+                            loadUrl("javascript:Android.onRetrieveDataSyncId(window?.yt?.config_?.DATASYNC_ID)")
 
                             if (url?.startsWith("https://music.youtube.com") == true && !hasCompletedLogin) {
                                 val cookie = CookieManager.getInstance().getCookie(url)
@@ -236,7 +260,7 @@ fun LoginScreen(
                     addJavascriptInterface(object {
                         @JavascriptInterface
                         fun onRetrieveVisitorData(newVisitorData: String?) {
-                            if (!newVisitorData.isNullOrBlank() && newVisitorData != "null") {
+                            if (!newVisitorData.isNullOrBlank() && newVisitorData != "null" && newVisitorData != "undefined") {
                                 // The WebView's JS-to-native bridge can hand this string back
                                 // still percent-encoded (seen with trailing "%3D%3D" instead of
                                 // the raw "==" base64 padding) — a WebView/Chromium marshaling
@@ -246,7 +270,9 @@ fun LoginScreen(
                                 // already-clean string, so this is safe either way.
                                 val decoded = android.net.Uri.decode(newVisitorData)
                                 liveVisitorData.set(decoded)
-                                visitorData = decoded
+                                Handler(Looper.getMainLooper()).post {
+                                    visitorData = decoded
+                                }
                             }
                         }
                         @JavascriptInterface
@@ -256,10 +282,12 @@ fun LoginScreen(
                             // account's primary identity. Stripping it meant the
                             // app could only ever authenticate as the primary
                             // channel no matter which one was active.
-                            if (!newDataSyncId.isNullOrBlank() && newDataSyncId != "null") {
+                            if (!newDataSyncId.isNullOrBlank() && newDataSyncId != "null" && newDataSyncId != "undefined") {
                                 val decoded = android.net.Uri.decode(newDataSyncId)
                                 liveDataSyncId.set(decoded)
-                                dataSyncId = decoded
+                                Handler(Looper.getMainLooper()).post {
+                                    dataSyncId = decoded
+                                }
                             }
                         }
                     }, "Android")
@@ -268,21 +296,13 @@ fun LoginScreen(
                 }
             }
         )
+    }
 
-        TopAppBar(
-            title = { Text(stringResource(R.string.login)) },
-            navigationIcon = {
-                IconButton(
-                    onClick = navController::navigateUp,
-                    onLongClick = navController::backToMain
-                ) {
-                    Icon(
-                        painterResource(R.drawable.arrow_back),
-                        contentDescription = null
-                    )
-                }
-            }
-        )
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            webViewRef.value?.destroy()
+            webViewRef.value = null
+        }
     }
 
     BackHandler(enabled = webViewRef.value?.canGoBack() == true) {

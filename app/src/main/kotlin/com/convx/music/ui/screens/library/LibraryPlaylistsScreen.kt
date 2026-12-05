@@ -71,6 +71,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
 import com.music.innertube.utils.parseCookieString
+import com.convx.music.extensions.hasAuthCookie
 import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.R
 import com.convx.music.constants.CONTENT_TYPE_HEADER
@@ -202,13 +203,14 @@ fun LibraryPlaylistsScreen(
 
     val (innerTubeCookie) = rememberPreference(InnerTubeCookieKey, "")
     val isLoggedIn = remember(innerTubeCookie) {
-        "SAPISID" in parseCookieString(innerTubeCookie)
+        innerTubeCookie.hasAuthCookie()
     }
 
     val (ytmSync) = rememberPreference(YtmSyncKey, true)
+    val (localOnly) = rememberPreference(com.convx.music.constants.LocalOnlyModeKey, false)
 
-    LaunchedEffect(Unit) {
-        if (ytmSync) {
+    LaunchedEffect(ytmSync, localOnly) {
+        if (ytmSync && !localOnly) {
             withContext(Dispatchers.IO) {
                 viewModel.sync()
             }
@@ -239,6 +241,21 @@ fun LibraryPlaylistsScreen(
         )
     }
 
+    val autoPlaylistIds = remember {
+        setOf(
+            PlaylistEntity.LIKED_PLAYLIST_ID,
+            PlaylistEntity.DOWNLOADED_PLAYLIST_ID,
+            PlaylistEntity.TOP_PLAYLIST_ID,
+            PlaylistEntity.CACHED_PLAYLIST_ID,
+            PlaylistEntity.UPLOADED_PLAYLIST_ID,
+            PlaylistEntity.LOCAL_PLAYLIST_ID,
+        )
+    }
+    // Filter out auto-playlist IDs so they don't duplicate under visiblePlaylists
+    val visiblePlaylists = remember(playlists) {
+        playlists.filter { it.id !in autoPlaylistIds }.distinctBy { it.id }
+    }
+
     val headerContent = @Composable {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -265,8 +282,8 @@ fun LibraryPlaylistsScreen(
             Text(
                 text = pluralStringResource(
                     R.plurals.n_playlist,
-                    playlists.size,
-                    playlists.size
+                    visiblePlaylists.size,
+                    visiblePlaylists.size
                 ),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.secondary,
@@ -304,21 +321,6 @@ fun LibraryPlaylistsScreen(
         }
     }
 
-    val autoPlaylistIds = remember {
-        setOf(
-            PlaylistEntity.LIKED_PLAYLIST_ID,
-            PlaylistEntity.DOWNLOADED_PLAYLIST_ID,
-            PlaylistEntity.TOP_PLAYLIST_ID,
-            PlaylistEntity.CACHED_PLAYLIST_ID,
-            PlaylistEntity.UPLOADED_PLAYLIST_ID,
-            PlaylistEntity.LOCAL_PLAYLIST_ID,
-        )
-    }
-    // Filter out auto-playlist IDs so they don't duplicate under visiblePlaylists
-    val visiblePlaylists = remember(playlists) {
-        playlists.filter { it.id !in autoPlaylistIds }.distinctBy { it.id }
-    }
-
     Box(
         modifier = Modifier.fillMaxSize(),
     ) {
@@ -354,7 +356,7 @@ fun LibraryPlaylistsScreen(
                     if (showLiked) {
                         item(
                             key = "likedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = likedPlaylist,
@@ -370,7 +372,7 @@ fun LibraryPlaylistsScreen(
                     if (showDownloaded) {
                         item(
                             key = "downloadedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = downloadPlaylist,
@@ -386,7 +388,7 @@ fun LibraryPlaylistsScreen(
                     if (showTop) {
                         item(
                             key = "TopPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = topPlaylist,
@@ -402,7 +404,7 @@ fun LibraryPlaylistsScreen(
                     if (showCached) {
                         item(
                             key = "cachePlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = cachePlaylist,
@@ -418,7 +420,7 @@ fun LibraryPlaylistsScreen(
                     if (showUploaded) {
                         item(
                             key = "uploadedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = uploadedPlaylist,
@@ -507,7 +509,7 @@ fun LibraryPlaylistsScreen(
                     if (showLiked) {
                         item(
                             key = "likedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = likedPlaylist,
@@ -523,7 +525,7 @@ fun LibraryPlaylistsScreen(
                     if (showDownloaded) {
                         item(
                             key = "downloadedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = downloadPlaylist,
@@ -539,7 +541,7 @@ fun LibraryPlaylistsScreen(
                     if (showTop) {
                         item(
                             key = "TopPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = topPlaylist,
@@ -555,7 +557,7 @@ fun LibraryPlaylistsScreen(
                     if (showCached) {
                         item(
                             key = "cachePlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = cachePlaylist,
@@ -571,7 +573,7 @@ fun LibraryPlaylistsScreen(
                     if (showUploaded) {
                         item(
                             key = "uploadedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             AutoPlaylistCard(
                                 playlist = uploadedPlaylist,

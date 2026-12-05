@@ -8,10 +8,13 @@ package com.convx.music.utils
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
+import androidx.annotation.ColorRes
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import com.convx.music.R
 import com.convx.music.WelcomeActivity
+import timber.log.Timber
 
 /**
  * The launcher icon variants shipped with the app.
@@ -30,8 +33,15 @@ enum class AppIcon(
     val alias: String,
     @DrawableRes val previewRes: Int,
     @StringRes val labelRes: Int,
+    @ColorRes val backgroundRes: Int = R.color.ic_launcher_tile,
 ) {
-    WHITE("white", ".LauncherWhite", R.mipmap.ic_launcher_white_fg, R.string.app_icon_white),
+    WHITE(
+        id = "white",
+        alias = ".LauncherWhite",
+        previewRes = R.drawable.ic_loopin_foreground,
+        labelRes = R.string.app_icon_white,
+        backgroundRes = R.color.ic_launcher_background,
+    ),
     AZURE("azure", ".LauncherAzure", R.mipmap.ic_launcher_azure_fg, R.string.app_icon_azure),
     SKY("sky", ".LauncherSky", R.mipmap.ic_launcher_sky_fg, R.string.app_icon_sky),
     TEAL("teal", ".LauncherTeal", R.mipmap.ic_launcher_teal_fg, R.string.app_icon_teal),
@@ -69,20 +79,64 @@ enum class AppIcon(
          * next package scan. [PackageManager.DONT_KILL_APP] keeps playback alive; the launcher
          * usually redraws within a second or two on its own.
          */
-        fun apply(context: Context, icon: AppIcon) {
+        fun apply(context: Context, icon: AppIcon): Boolean {
             val pm = context.packageManager
-            pm.setComponentEnabledSetting(
-                componentFor(context, icon),
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP,
-            )
-            entries.filter { it != icon }.forEach {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val batched = runCatching {
+                    val settings = entries.map { entry ->
+                        val state = if (entry == icon) {
+                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                        } else {
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                        }
+                        PackageManager.ComponentEnabledSetting(
+                            componentFor(context, entry),
+                            state,
+                            PackageManager.DONT_KILL_APP,
+                        )
+                    }
+                    pm.setComponentEnabledSettings(settings)
+                }
+                if (batched.isSuccess) return true
+                Timber.tag("AppIcon").w(batched.exceptionOrNull(), "Batched icon update failed, falling back")
+            }
+
+            val enableResult = runCatching {
                 pm.setComponentEnabledSetting(
-                    componentFor(context, it),
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    componentFor(context, icon),
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP,
                 )
             }
+            if (enableResult.isFailure) {
+                Timber.tag("AppIcon").w(enableResult.exceptionOrNull(), "Failed to enable ${icon.id}")
+                return false
+            }
+            entries.filter { it != icon }.forEach { other ->
+                runCatching {
+                    val component = componentFor(context, other)
+                    if (pm.getComponentEnabledSetting(component) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                        pm.setComponentEnabledSetting(
+                            component,
+                            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP,
+                        )
+                    }
+                }.onFailure { e ->
+                    Timber.tag("AppIcon").w(e, "Failed to disable ${other.id}")
+                }
+            }
+            return true
+        }
+
+        fun currentEnabled(context: Context): AppIcon {
+            val pm = context.packageManager
+            return entries.firstOrNull { entry ->
+                runCatching {
+                    pm.getComponentEnabledSetting(componentFor(context, entry)) ==
+                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                }.getOrDefault(false)
+            } ?: DEFAULT
         }
 
         /**

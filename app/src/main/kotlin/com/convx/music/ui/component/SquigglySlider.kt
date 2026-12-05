@@ -125,6 +125,8 @@ fun SquigglySlider(
         }
     }
 
+    val wavePath = remember { Path() }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -199,8 +201,9 @@ fun SquigglySlider(
                 }
             }
 
-            // Build wavy path for played portion
-            val path = Path()
+            // Build wavy path for played portion (reusing Path buffer across frames)
+            val path = wavePath
+            path.rewind()
             val waveStart = -phaseOffset - waveLength / 2f
             val waveEnd = if (transitionEnabled) totalWidth else waveProgressPx
 

@@ -17,6 +17,7 @@ import com.convx.music.constants.DataSaverEnabledKey
 import com.convx.music.constants.HistorySource
 import com.convx.music.constants.InnerTubeCookieKey
 import com.music.innertube.utils.parseCookieString
+import com.convx.music.extensions.hasAuthCookie
 import com.convx.music.db.MusicDatabase
 import com.convx.music.utils.dataStore
 import com.convx.music.utils.reportException
@@ -54,10 +55,6 @@ constructor(
     var historySource = MutableStateFlow(HistorySource.LOCAL)
     val isSyncing = MutableStateFlow(false)
 
-    private val today = LocalDate.now()
-    private val thisMonday = today.with(DayOfWeek.MONDAY)
-    private val lastMonday = thisMonday.minusDays(7)
-
     val historyPage = MutableStateFlow<HistoryPage?>(null)
 
     val events =
@@ -68,10 +65,14 @@ constructor(
                 database
                     .events()
                     .map { events ->
+                        val today = LocalDate.now()
+                        val thisMonday = today.with(DayOfWeek.MONDAY)
+                        val lastMonday = thisMonday.minusDays(7)
                         events
                             .filter { !hideVideoSongs || !it.song.song.isVideo }
                             .groupBy {
-                                val date = it.event.timestamp.toLocalDate()
+                                val rawDate = it.event.timestamp.toLocalDate()
+                                val date = if (rawDate.isAfter(today)) today else rawDate
                                 val daysAgo = ChronoUnit.DAYS.between(date, today).toInt()
                                 when {
                                     daysAgo == 0 -> DateAgo.Today
@@ -96,12 +97,12 @@ constructor(
                     }
             }
             .flowOn(Dispatchers.Default)
-            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val flatEvents = events
         .map { map -> map.values.flatten() }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val searchQuery = MutableStateFlow("")
 
@@ -119,7 +120,7 @@ constructor(
             }.filterValues { it.isNotEmpty() }
         }
     }.flowOn(Dispatchers.Default)
-     .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val filteredFlatEvents = combine(flatEvents, searchQuery) { flatList, queryText ->
         if (queryText.isEmpty()) {
@@ -133,7 +134,7 @@ constructor(
             }
         }
     }.flowOn(Dispatchers.Default)
-     .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val filteredRemoteContent = combine(historyPage, searchQuery) { page, queryText ->
         if (queryText.isEmpty()) {
@@ -159,7 +160,7 @@ constructor(
                 .map { it[InnerTubeCookieKey] ?: "" }
                 .distinctUntilChanged()
                 .collect { cookie ->
-                    val loggedIn = "SAPISID" in parseCookieString(cookie)
+                    val loggedIn = cookie.hasAuthCookie()
                     if (!loggedIn) {
                         historyPage.value = null
                         historySource.value = HistorySource.LOCAL
@@ -198,20 +199,33 @@ constructor(
             emptyList()
         }
         val existingKeys = existingEvents.map { "${it.event.songId}_${it.event.timestamp.toLocalDate()}" }.toMutableSet()
+        val existingSongIds = existingEvents.map { it.event.songId }.toMutableSet()
 
         database.transaction {
             sections.forEachIndexed { sectionIndex, section ->
+                val isTodayOrYesterday =
+                    section.title.contains("today", ignoreCase = true) ||
+                        section.title.contains("hari ini", ignoreCase = true) ||
+                        section.title.contains("yesterday", ignoreCase = true) ||
+                        section.title.contains("kemarin", ignoreCase = true)
                 val baseTime = when {
                     section.title.contains("today", ignoreCase = true) || section.title.contains("hari ini", ignoreCase = true) -> now
                     section.title.contains("yesterday", ignoreCase = true) || section.title.contains("kemarin", ignoreCase = true) -> now.minusDays(1)
                     section.title.contains("week", ignoreCase = true) || section.title.contains("minggu", ignoreCase = true) -> now.minusDays(3 + sectionIndex.toLong())
                     else -> now.minusDays(7 + sectionIndex.toLong() * 2)
                 }
+                val dayStart = baseTime.toLocalDate().atStartOfDay()
 
                 section.songs.forEachIndexed { songIndex, song ->
-                    val timestamp = baseTime.minusMinutes(songIndex.toLong() * 5)
+                    val rawTimestamp = baseTime.minusMinutes(songIndex.toLong() * 5)
+                    val timestamp = if (rawTimestamp.isBefore(dayStart)) dayStart else rawTimestamp
                     val key = "${song.id}_${timestamp.toLocalDate()}"
-                    if (key !in existingKeys) {
+                    val shouldInsert = if (isTodayOrYesterday) {
+                        key !in existingKeys
+                    } else {
+                        song.id !in existingSongIds
+                    }
+                    if (shouldInsert) {
                         try {
                             insert(song.toMediaMetadata())
                             insert(
@@ -222,6 +236,7 @@ constructor(
                                 )
                             )
                             existingKeys.add(key)
+                            existingSongIds.add(song.id)
                         } catch (_: Exception) {
                         }
                     }

@@ -239,66 +239,61 @@ fun AddToPlaylistDialogOnline(
                     shape = listItemShape(index = index + 1, count = totalItemsCount),
                     modifier = Modifier.clickable {
                         selectedPlaylist = playlist
-                        coroutineScope.launch(Dispatchers.IO) {
-                            onDismiss()
-                            val songsTot = songs.count().toDouble()
-                            var  songsIdx = 0.toDouble()
-                            onProgressStart(true)
-                            songs.reversed().forEach{
-                                    song ->
-                                var allArtists = ""
-                                song.artists.forEach {
-                                        artist ->
-                                    allArtists += " ${URLDecoder.decode(artist.name, StandardCharsets.UTF_8.toString())}"
-                                }
-                                val query = "${song.title} - $allArtists"
-
-                                coroutineScope.launch {
+                        val songsToImport = songs.toList().reversed()
+                        onDismiss()
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                            val total = songsToImport.size
+                            if (total == 0) return@launch
+                            withContext(Dispatchers.Main) {
+                                onProgressStart(true)
+                                onPercentageChange(0)
+                            }
+                            try {
+                                songsToImport.forEachIndexed { idx, song ->
+                                    val allArtists = song.artists.joinToString(" ") { artist ->
+                                        runCatching {
+                                            URLDecoder.decode(artist.name, StandardCharsets.UTF_8.toString())
+                                        }.getOrDefault(artist.name)
+                                    }
+                                    val query = "${song.title} - $allArtists"
                                     try {
                                         YouTube.search(query, YouTube.SearchFilter.FILTER_SONG)
                                             .onSuccess { result ->
-                                                val items = result.items.distinctBy { it.id }
-                                                if (items.isNotEmpty()) {
-                                                    viewStateMap[YouTube.SearchFilter.FILTER_SONG.value] =
-                                                        ItemsPage(items, result.continuation)
-                                                    val itemsPage = viewStateMap.entries.firstOrNull()?.value
-                                                    val firstSong = itemsPage?.items?.firstOrNull() as? SongItem
-                                                    if (firstSong != null) {
-                                                        val firstSongMedia = firstSong.toMediaMetadata()
-                                                        val ids = listOf(firstSong.id)
-                                                        withContext(Dispatchers.IO) {
-                                                            try {
-                                                                database.insert(firstSongMedia)
-                                                            } catch (e: Exception) {
-                                                                Timber.tag("Exception inserting song in database:")
-                                                                    .e(e.toString())
-                                                            }
-                                                            database.addSongToPlaylist(playlist, ids)
-                                                            syncUtils.uploadPlaylistToYouTube(playlist.id, ids)
-                                                        }
+                                                val firstSong = result.items
+                                                    .distinctBy { it.id }
+                                                    .firstOrNull() as? SongItem
+                                                if (firstSong != null) {
+                                                    val firstSongMedia = firstSong.toMediaMetadata()
+                                                    val ids = listOf(firstSong.id)
+                                                    try {
+                                                        database.insert(firstSongMedia)
+                                                    } catch (e: Exception) {
+                                                        Timber.tag("Exception inserting song in database:")
+                                                            .e(e.toString())
                                                     }
-                                                    viewStateMap.clear()
+                                                    database.addSongToPlaylist(playlist, ids)
+                                                    syncUtils.uploadPlaylistToYouTube(playlist.id, ids)
                                                 }
-                                                songsIdx += 1
                                             }
                                             .onFailure {
                                                 reportException(it)
-                                                songsIdx += 1
                                             }
-
-                                        if (songsIdx.toInt() == songsTot.toInt() - 1) {
-                                            onProgressStart(false)
-                                        }
-                                        onPercentageChange(((songsIdx / songsTot) * 100).toInt())
-
-                                    } catch (e: Exception){
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
                                         Timber.tag("ERROR").v(e.toString())
                                     }
-
+                                    val completed = idx + 1
+                                    val percent = ((completed.toDouble() / total.toDouble()) * 100).toInt().coerceIn(0, 100)
+                                    withContext(Dispatchers.Main) {
+                                        onPercentageChange(percent)
+                                    }
                                 }
-
+                            } finally {
+                                withContext(Dispatchers.Main) {
+                                    onProgressStart(false)
+                                }
                             }
-
                         }
                     }
                 )
@@ -307,67 +302,62 @@ fun AddToPlaylistDialogOnline(
             item {
                 ListItem(
                     modifier = Modifier.clickable {
-                        coroutineScope.launch(Dispatchers.IO) {
-                            onDismiss()
-                            val songsTot = songs.count().toDouble()
-                            var  songsIdx = 0.toDouble()
-                            onProgressStart(true)
-                            songs.reversed().forEach{
-                                    song ->
-                                var allArtists = ""
-                                song.artists.forEach {
-                                        artist ->
-                                    allArtists += " ${URLDecoder.decode(artist.name, StandardCharsets.UTF_8.toString())}"
-                                }
-                                val query = "${song.title} - $allArtists"
-
-                                coroutineScope.launch {
+                        val songsToImport = songs.toList().reversed()
+                        onDismiss()
+                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                            val total = songsToImport.size
+                            if (total == 0) return@launch
+                            withContext(Dispatchers.Main) {
+                                onProgressStart(true)
+                                onPercentageChange(0)
+                            }
+                            try {
+                                songsToImport.forEachIndexed { idx, song ->
+                                    val allArtists = song.artists.joinToString(" ") { artist ->
+                                        runCatching {
+                                            URLDecoder.decode(artist.name, StandardCharsets.UTF_8.toString())
+                                        }.getOrDefault(artist.name)
+                                    }
+                                    val query = "${song.title} - $allArtists"
                                     try {
                                         YouTube.search(query, YouTube.SearchFilter.FILTER_SONG)
                                             .onSuccess { result ->
-                                                val items = result.items.distinctBy { it.id }
-                                                if (items.isNotEmpty()) {
-                                                    viewStateMap[YouTube.SearchFilter.FILTER_SONG.value] =
-                                                        ItemsPage(items, result.continuation)
-                                                    val itemsPage = viewStateMap.entries.firstOrNull()?.value
-                                                    val firstSong = itemsPage?.items?.firstOrNull() as? SongItem
-                                                    if (firstSong != null) {
-                                                        val firstSongMedia = firstSong.toMediaMetadata()
-                                                        val firstSongEnt = firstSong.toMediaMetadata().toSongEntity()
-                                                        withContext(Dispatchers.IO) {
-                                                            try {
-                                                                database.insert(firstSongMedia)
-                                                                database.query {
-                                                                    update(firstSongEnt.toggleLike())
-                                                                }
-                                                            } catch (e: Exception) {
-                                                                Timber.tag("Exception inserting song in database:")
-                                                                    .e(e.toString())
-                                                            }
+                                                val firstSong = result.items
+                                                    .distinctBy { it.id }
+                                                    .firstOrNull() as? SongItem
+                                                if (firstSong != null) {
+                                                    val firstSongMedia = firstSong.toMediaMetadata()
+                                                    val firstSongEnt = firstSongMedia.toSongEntity()
+                                                    try {
+                                                        database.insert(firstSongMedia)
+                                                        database.query {
+                                                            update(firstSongEnt.toggleLike())
                                                         }
+                                                    } catch (e: Exception) {
+                                                        Timber.tag("Exception inserting song in database:")
+                                                            .e(e.toString())
                                                     }
-                                                    viewStateMap.clear()
                                                 }
-                                                songsIdx += 1
                                             }
                                             .onFailure {
                                                 reportException(it)
-                                                songsIdx += 1
                                             }
-
-                                        if (songsIdx.toInt() == songsTot.toInt() - 1) {
-                                            onProgressStart(false)
-                                        }
-                                        onPercentageChange(((songsIdx / songsTot) * 100).toInt())
-
-                                    } catch (e: Exception){
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
                                         Timber.tag("ERROR").v(e.toString())
                                     }
-
+                                    val completed = idx + 1
+                                    val percent = ((completed.toDouble() / total.toDouble()) * 100).toInt().coerceIn(0, 100)
+                                    withContext(Dispatchers.Main) {
+                                        onPercentageChange(percent)
+                                    }
                                 }
-
+                            } finally {
+                                withContext(Dispatchers.Main) {
+                                    onProgressStart(false)
+                                }
                             }
-
                         }
                     },
                     title = stringResource(R.string.liked_songs),

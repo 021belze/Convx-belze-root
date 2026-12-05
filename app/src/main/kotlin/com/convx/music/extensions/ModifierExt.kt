@@ -6,16 +6,23 @@
 package com.convx.music.extensions
 
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.abs
 
+@Composable
 fun Modifier.SwipeGesture(
     enabled: Boolean = true,
     onSwipeRight: () -> Unit,
     onSwipeLeft: () -> Unit,
     swipeThreshold: Float = 100f
 ): Modifier = if (enabled) {
+    val latestOnSwipeRight by rememberUpdatedState(onSwipeRight)
+    val latestOnSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val latestThreshold by rememberUpdatedState(swipeThreshold)
     this.pointerInput(Unit) {
         var totalDrag = 0f
 
@@ -24,11 +31,11 @@ fun Modifier.SwipeGesture(
                 totalDrag = 0f
             },
             onDragEnd = {
-                if (abs(totalDrag) > swipeThreshold) {
+                if (abs(totalDrag) > latestThreshold) {
                     if (totalDrag > 0) {
-                        onSwipeRight()
+                        latestOnSwipeRight()
                     } else {
-                        onSwipeLeft()
+                        latestOnSwipeLeft()
                     }
                 }
                 totalDrag = 0f

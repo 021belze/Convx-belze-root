@@ -16,6 +16,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import timber.log.Timber
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -35,14 +37,27 @@ object ListenBrainzManager {
         if (title.isBlank()) return false
         return withContext(Dispatchers.IO) {
             try {
-                val releasePart = if (releaseName.isBlank()) "" else "\"release_name\":\"${escapeJson(releaseName)}\","
-                val trackMetadata = "{\"track_metadata\":{\"artist_name\":\"${escapeJson(
-                    artistNames,
-                )}\",\"track_name\":\"${escapeJson(
-                    title,
-                )}\",${releasePart}\"additional_info\":{\"duration_ms\":$durationMs,\"position_ms\":$positionMs,\"submission_client\":\"Convx Music\",\"submission_client_version\":\"1.5\"}}}"
-                val listensJson = "[$trackMetadata]"
-                val bodyJson = "{\"listen_type\":\"playing_now\",\"payload\":$listensJson}"
+                val additionalInfo = JSONObject().apply {
+                    put("duration_ms", durationMs)
+                    put("position_ms", positionMs)
+                    put("submission_client", "Convx Music")
+                    put("submission_client_version", "1.5")
+                }
+                val trackMetadata = JSONObject().apply {
+                    put("artist_name", artistNames)
+                    put("track_name", title)
+                    if (releaseName.isNotBlank()) {
+                        put("release_name", releaseName)
+                    }
+                    put("additional_info", additionalInfo)
+                }
+                val payloadItem = JSONObject().apply {
+                    put("track_metadata", trackMetadata)
+                }
+                val bodyJson = JSONObject().apply {
+                    put("listen_type", "playing_now")
+                    put("payload", JSONArray().put(payloadItem))
+                }.toString()
                 Timber.tag(logTag).d("submitPlayingNow JSON: %s", bodyJson)
                 val mediaType = "application/json".toMediaType()
                 val body = bodyJson.toRequestBody(mediaType)
@@ -93,20 +108,35 @@ object ListenBrainzManager {
         if (title.isBlank()) return false
         return withContext(Dispatchers.IO) {
             try {
-                val releasePart = if (releaseName.isBlank()) "" else "\"release_name\":\"${escapeJson(releaseName)}\","
                 var listenedAtStart = (startMs / 1000L)
                 val MIN_LISTEN_TS = 1033430400L
                 if (listenedAtStart < MIN_LISTEN_TS) {
                     Timber.tag(logTag).w("listened_at %s looks too small, replacing with current epoch seconds", listenedAtStart)
                     listenedAtStart = System.currentTimeMillis() / 1000L
                 }
-                val trackMetadataSingle = "{\"listened_at\":$listenedAtStart,\"track_metadata\":{\"artist_name\":\"${escapeJson(
-                    artistNames,
-                )}\",\"track_name\":\"${escapeJson(
-                    title,
-                )}\",${releasePart}\"additional_info\":{\"duration_ms\":$durationMs,\"start_ms\":$startMs,\"end_ms\":$endMs,\"submission_client\":\"Convx Music\",\"submission_client_version\":\"1.5\"}}}"
-                val listensJson = "[$trackMetadataSingle]"
-                val bodyJson = "{\"listen_type\":\"single\",\"payload\":$listensJson}"
+                val additionalInfo = JSONObject().apply {
+                    put("duration_ms", durationMs)
+                    put("start_ms", startMs)
+                    put("end_ms", endMs)
+                    put("submission_client", "Convx Music")
+                    put("submission_client_version", "1.5")
+                }
+                val trackMetadata = JSONObject().apply {
+                    put("artist_name", artistNames)
+                    put("track_name", title)
+                    if (releaseName.isNotBlank()) {
+                        put("release_name", releaseName)
+                    }
+                    put("additional_info", additionalInfo)
+                }
+                val payloadItem = JSONObject().apply {
+                    put("listened_at", listenedAtStart)
+                    put("track_metadata", trackMetadata)
+                }
+                val bodyJson = JSONObject().apply {
+                    put("listen_type", "single")
+                    put("payload", JSONArray().put(payloadItem))
+                }.toString()
                 Timber.tag(logTag).d("submitFinished JSON: %s", bodyJson)
                 val mediaType = "application/json".toMediaType()
                 val body = bodyJson.toRequestBody(mediaType)
@@ -142,8 +172,6 @@ object ListenBrainzManager {
             }
         }
     }
-
-    private fun escapeJson(s: String): String = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
 
     fun isRunning(): Boolean = started.get()
 }

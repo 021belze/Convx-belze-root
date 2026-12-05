@@ -161,7 +161,6 @@ import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.ChromeScrim
-import com.convx.music.ui.component.rememberChromeScrimProgress
 import com.convx.music.ui.component.IconButton
 import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.GlassComponent
@@ -214,7 +213,8 @@ import java.time.LocalDateTime
 import com.convx.music.playback.DownloadTarget
 import com.convx.music.playback.cancelDownloads
 import com.convx.music.playback.downloadSongs
-import com.convx.music.playback.removeDownloads
+import com.convx.music.playback.removeDownloadsAndClearDb
+import com.convx.music.playback.summarizeCollectionDownloads
 
 @SuppressLint("RememberReturnType")
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -273,13 +273,12 @@ fun LocalPlaylistScreen(
         }
 
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(isSearching) {
-        if (isSearching) {
-            focusRequester.requestFocus()
+    var inSelectMode by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(isSearching, inSelectMode) {
+        if (isSearching && !inSelectMode) {
+            runCatching { focusRequester.requestFocus() }
         }
     }
-
-    var inSelectMode by rememberSaveable { mutableStateOf(false) }
     val selection = rememberSaveable(
         saver = listSaver<MutableList<Int>, Int>(
             save = { it.toList() },
@@ -300,11 +299,6 @@ fun LocalPlaylistScreen(
         BackHandler(onBack = onExitSelectionMode)
     }
 
-    val downloadUtil = LocalDownloadUtil.current
-    var downloadState by remember {
-        mutableIntStateOf(Download.STATE_STOPPED)
-    }
-
     val editable: Boolean = playlist?.playlist?.isEditable == true
 
     LaunchedEffect(songs) {
@@ -319,22 +313,6 @@ fun LocalPlaylistScreen(
         mutableSongs.apply {
             clear()
             addAll(songs)
-        }
-        if (songs.isEmpty()) return@LaunchedEffect
-        downloadUtil.downloads.collect { downloads ->
-            downloadState =
-                if (songs.all { downloads[it.song.id]?.state == Download.STATE_COMPLETED }) {
-                    Download.STATE_COMPLETED
-                } else if (songs.all {
-                        downloads[it.song.id]?.state == Download.STATE_QUEUED ||
-                                downloads[it.song.id]?.state == Download.STATE_DOWNLOADING ||
-                                downloads[it.song.id]?.state == Download.STATE_COMPLETED
-                    }
-                ) {
-                    Download.STATE_DOWNLOADING
-                } else {
-                    Download.STATE_STOPPED
-                }
         }
     }
 
@@ -421,7 +399,7 @@ fun LocalPlaylistScreen(
                 Text(
                     text = stringResource(
                         R.string.remove_download_playlist_confirm,
-                        playlist?.playlist!!.name
+                        playlist?.playlist?.name.orEmpty()
                     ),
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 18.dp),
@@ -437,12 +415,8 @@ fun LocalPlaylistScreen(
                 TextButton(
                     onClick = {
                         showRemoveDownloadDialog = false
-                        if (!editable) {
-                            database.transaction {
-                                playlist?.id?.let { clearPlaylist(it) }
-                            }
-                        }
-                        removeDownloads(context, songs.map { it.song.id })
+                        val ids = songs.map { it.song }.filterNot { it.song.isLocal }.map { it.id }
+                        removeDownloadsAndClearDb(context, ids, database)
                     }
                 ) {
                     Text(text = stringResource(android.R.string.ok))
@@ -472,7 +446,7 @@ fun LocalPlaylistScreen(
                 Text(
                     text = stringResource(
                         R.string.delete_playlist_confirm,
-                        playlist?.playlist!!.name
+                        playlist?.playlist?.name.orEmpty()
                     ),
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 18.dp)
@@ -522,15 +496,17 @@ fun LocalPlaylistScreen(
         lazyListState = lazyListState,
         scrollThresholdPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()
     ) { from, to ->
-        if (to.index >= headerItems && from.index >= headerItems) {
+        val fromIndex = from.index - headerItems
+        val toIndex = to.index - headerItems
+        if (fromIndex in mutableSongs.indices && toIndex in mutableSongs.indices) {
             val currentDragInfo = dragInfo
             dragInfo = if (currentDragInfo == null) {
-                (from.index - headerItems) to (to.index - headerItems)
+                fromIndex to toIndex
             } else {
-                currentDragInfo.first to (to.index - headerItems)
+                currentDragInfo.first to toIndex
             }
 
-            mutableSongs.move(from.index - headerItems, to.index - headerItems)
+            mutableSongs.move(fromIndex, toIndex)
         }
     }
 
@@ -543,24 +519,23 @@ fun LocalPlaylistScreen(
             val info = dragInfo
             dragInfo = null
             info?.let { (from, to) ->
-                database.transaction {
-                    move(viewModel.playlistId, from, to)
-                }
+                if (from == to) return@let
+                val browseId = viewModel.playlist.value?.playlist?.browseId
+                viewModel.viewModelScope.launch(Dispatchers.IO) {
+                    database.withTransaction {
+                        move(viewModel.playlistId, from, to)
+                    }
 
-                // Sync order with YT Music
-                if (viewModel.playlist.value?.playlist?.browseId != null) {
-                    viewModel.viewModelScope.launch(Dispatchers.IO) {
+                    // Sync order with YT Music after the local move transaction has committed.
+                    if (browseId != null) {
                         val playlistSongMap = database.playlistSongMaps(viewModel.playlistId, 0)
-                        val successorIndex = if (from > to) to else to + 1
-                        val successorSetVideoId = playlistSongMap.getOrNull(successorIndex)?.setVideoId
-
-                        playlistSongMap.getOrNull(from)?.setVideoId?.let { setVideoId ->
-                            YouTube.moveSongPlaylist(
-                                viewModel.playlist.value?.playlist?.browseId!!,
-                                setVideoId,
-                                successorSetVideoId
-                            )
-                        }
+                        val movedSetVideoId = playlistSongMap.getOrNull(to)?.setVideoId ?: return@launch
+                        val successorSetVideoId = playlistSongMap.getOrNull(to + 1)?.setVideoId
+                        YouTube.moveSongPlaylist(
+                            browseId,
+                            movedSetVideoId,
+                            successorSetVideoId,
+                        )
                     }
                 }
             }
@@ -669,7 +644,23 @@ fun LocalPlaylistScreen(
                 .asPaddingValues(),
         ) {
             playlist?.let { playlist ->
-                if (playlist.songCount == 0 && playlist.playlist.remoteSongCount == 0) {
+                if (playlist.songCount == 0 && (playlist.playlist.remoteSongCount ?: 0) == 0) {
+                    if (!isSearching) {
+                        item(key = "playlist_header") {
+                            LocalPlaylistHeader(
+                                playlist = playlist,
+                                songs = songs,
+                                onShowEditDialog = { showEditDialog = true },
+                                onShowRemoveDownloadDialog = { showRemoveDownloadDialog = true },
+                                onshowDeletePlaylistDialog = { showDeletePlaylistDialog = true },
+                                onModifyWithAi = { showAiModifyDialog = true },
+                                onStartSearch = { isSearching = true },
+                                snackbarHostState = snackbarHostState,
+                                heroScale = heroZoom.scale,
+                                modifier = Modifier.animateItem()
+                            )
+                        }
+                    }
                     item(key = "empty_placeholder") {
                         EmptyPlaceholder(
                             icon = R.drawable.music_note,
@@ -766,25 +757,28 @@ fun LocalPlaylistScreen(
                     val currentItem by rememberUpdatedState(song)
 
                     fun deleteFromPlaylist() {
+                        val browseId = playlist?.playlist?.browseId
+                        val songId = currentItem.map.songId
+                        val setVideoId = currentItem.map.setVideoId
                         database.transaction {
-                            coroutineScope.launch {
-                                playlist?.playlist?.browseId?.let { browseId ->
-                                    val setVideoId = getSetVideoId(currentItem.map.songId)
-                                    setVideoId?.setVideoId?.let { setVideoIdValue ->
-                                        YouTube.removeFromPlaylist(
-                                            browseId,
-                                            currentItem.map.songId,
-                                            setVideoIdValue
-                                        )
-                                    }
-                                }
-                            }
                             move(
                                 currentItem.map.playlistId,
                                 currentItem.map.position,
                                 Int.MAX_VALUE
                             )
                             delete(currentItem.map.copy(position = Int.MAX_VALUE))
+                        }
+                        if (browseId != null) {
+                            coroutineScope.launch(Dispatchers.IO) {
+                                val remoteSetVideoId = setVideoId ?: database.getSetVideoId(songId)?.setVideoId
+                                remoteSetVideoId?.let { setVideoIdValue ->
+                                    YouTube.removeFromPlaylist(
+                                        browseId,
+                                        songId,
+                                        setVideoIdValue
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -879,9 +873,9 @@ fun LocalPlaylistScreen(
                                         } else {
                                             playerConnection.playQueue(
                                                 ListQueue(
-                                                    title = playlist!!.playlist.name,
+                                                    title = playlist?.playlist?.name.orEmpty(),
                                                     items = songs.map { it.song.toMediaItem() },
-                                                    startIndex = songs.indexOfFirst { it.map.id == song.map.id },
+                                                    startIndex = songs.indexOfFirst { it.map.id == song.map.id }.coerceAtLeast(0),
                                                 ),
                                             )
                                         }
@@ -920,7 +914,8 @@ fun LocalPlaylistScreen(
 
         ListScrollRail(
             lazyListState = lazyListState,
-            itemCount = filteredSongs.size,
+            itemCount = if (isSearching) filteredSongs.size else mutableSongs.size,
+            headerCount = if (playlist != null) 2 else 0,
             sectionIndexMap = when (sortType) {
                 PlaylistSongSortType.NAME ->
                     remember(filteredSongs) {
@@ -955,13 +950,12 @@ fun LocalPlaylistScreen(
         } else {
             Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f), chromeShape)
         }
-        val chromeScrimProgress = rememberChromeScrimProgress(lazyListState)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
         ) {
-        ChromeScrim(progress = chromeScrimProgress)
+        ChromeScrim(lazyListState = lazyListState)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1158,119 +1152,40 @@ fun LocalPlaylistHeader(
     // download is also available at click time — the download and cancel actions filter
     // on it, see DownloadActions.
     val downloads by downloadUtil.downloads.collectAsState()
-    val downloadState = remember(songs, downloads) {
-        when {
-            songs.isEmpty() -> Download.STATE_STOPPED
-            songs.all { downloads[it.song.id]?.state == Download.STATE_COMPLETED } ->
-                Download.STATE_COMPLETED
-
-            songs.all {
-                downloads[it.song.id]?.state == Download.STATE_QUEUED ||
-                    downloads[it.song.id]?.state == Download.STATE_DOWNLOADING ||
-                    downloads[it.song.id]?.state == Download.STATE_COMPLETED
-            } -> Download.STATE_DOWNLOADING
-
-            else -> Download.STATE_STOPPED
-        }
+    val downloadSummary = remember(songs, downloads) {
+        summarizeCollectionDownloads(songs.map { it.song }, downloads)
     }
+    val downloadState = downloadSummary.aggregateState
 
     val liked = playlist.playlist.bookmarkedAt != null
     val editable: Boolean = playlist.playlist.isEditable
 
-    val overrideThumbnail = remember {mutableStateOf<String?>(null)}
-    var isCustomThumbnail: Boolean = playlist.thumbnails.firstOrNull()?.let {
-        it.contains("studio_square_thumbnail") || it.contains("content://com.vivimusic.music")
-    } ?: false
+    val overrideThumbnail = remember { mutableStateOf<String?>(null) }
+    var isCustomThumbnail by remember(playlist.thumbnails, overrideThumbnail.value) {
+        mutableStateOf(
+            (overrideThumbnail.value ?: playlist.thumbnails.firstOrNull())?.let {
+                it.contains("studio_square_thumbnail") ||
+                    it.contains("playlist_covers") ||
+                    it.contains("content://${context.packageName}") ||
+                    it.contains("content://com.vivimusic.music")
+            } ?: false
+        )
+    }
 
-
-    val result = remember { mutableStateOf<Uri?>(null) }
-    var pendingCropDestUri by remember { mutableStateOf<Uri?>(null) }
     var showEditNoteDialog by remember { mutableStateOf(false) }
 
-    val cropLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == android.app.Activity.RESULT_OK) {
-            val output = res.data?.let { UCrop.getOutput(it) } ?: pendingCropDestUri
-            if (output != null) result.value = output
-        }
-    }
-
-    val (darkMode, _) = rememberEnumPreference(
-        DarkModeKey,
-        defaultValue = DarkMode.AUTO
+    val launchCoverPicker = com.convx.music.ui.component.rememberPlaylistCoverPicker(
+        playlist = playlist,
+        onError = { errorMsg ->
+            scope.launch(Dispatchers.Main) {
+                snackbarHostState.showSnackbar(errorMsg)
+            }
+        },
+        onCoverSaved = { savedUri ->
+            overrideThumbnail.value = savedUri
+            isCustomThumbnail = true
+        },
     )
-
-    val cropColor = MaterialTheme.colorScheme
-    val darkTheme = darkMode == DarkMode.ON || (darkMode == DarkMode.AUTO && isSystemInDarkTheme())
-
-    val pickLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        uri?.let { sourceUri ->
-            val destFile = java.io.File(context.cacheDir, "playlist_cover_crop_${System.currentTimeMillis()}.jpg")
-            val destUri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", destFile)
-            pendingCropDestUri = destUri
-    
-            val options = UCrop.Options().apply {
-                setCompressionFormat(Bitmap.CompressFormat.JPEG)
-                setCompressionQuality(90)
-                setHideBottomControls(true)
-                setToolbarTitle(context.getString(R.string.edit_playlist_cover))
-                
-                setStatusBarLight(!darkTheme)
-
-                setToolbarColor(cropColor.surface.toArgb())
-                setToolbarWidgetColor(cropColor.inverseSurface.toArgb())
-                setRootViewBackgroundColor(cropColor.surface.toArgb())
-                setLogoColor(cropColor.surface.toArgb())
-            }
-
-            val intent = UCrop.of(sourceUri, destUri)
-                .withAspectRatio(1f, 1f)
-                .withOptions(options)
-                .getIntent(context)
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            cropLauncher.launch(intent)
-        }
-    }
-
-    LaunchedEffect(result.value) {
-        val uri = result.value ?: return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            when {
-                playlist.playlist.browseId == null -> {
-                    overrideThumbnail.value = uri.toString()
-                    isCustomThumbnail = true
-
-                    // Update the database with the new thumbnail
-                    database.query {
-                        update(playlist.playlist.copy(thumbnailUrl = uri.toString()))
-                    }
-                }
-
-                else -> {
-                    val bytes = uriToByteArray(context, uri)
-                    YouTube.uploadCustomThumbnailLink(
-                        playlist.playlist.browseId,
-                        bytes!!
-                    ).onSuccess { newThumbnailUrl ->
-                        overrideThumbnail.value = newThumbnailUrl
-                        isCustomThumbnail = true
-
-                        // Update the database with the new thumbnail URL
-                        database.query {
-                            update(playlist.playlist.copy(thumbnailUrl = newThumbnailUrl))
-                        }
-                    }.onFailure {
-                        if (it is ClientRequestException) {
-                            snackbarHostState.showSnackbar("${it.response.status.value} ${it.response.status.description}")
-                        }
-                        reportException(it)
-                    }
-                }
-            }
-        }
-    }
 
     // See the main LocalPlaylistScreen composable: debounce against the local
     // scan streaming thumbnails in one at a time.
@@ -1304,9 +1219,7 @@ fun LocalPlaylistHeader(
                     onDismiss = { showEditNoteDialog = false },
                     onConfirm = {
                         showEditNoteDialog = false
-                        pickLauncher.launch(
-                            PickVisualMediaRequest(mediaType = ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        launchCoverPicker()
                     },
                     onCancel = { showEditNoteDialog = false }
                 ) {
@@ -1466,13 +1379,17 @@ fun LocalPlaylistHeader(
                                 songs = songs,
                                 context = context,
                                 downloadState = downloadState,
+                                showDownloadItem = downloadSummary.hasDownloadable,
+                                hasCompletedDownloads = downloadSummary.hasCompleted,
+                                onRemoveDownload = onShowRemoveDownloadDialog,
                                 onEdit = onShowEditDialog,
                                 onSync = {
+                                    val browseId = playlist.playlist.browseId ?: return@LocalPlaylistMenu
                                     scope.launch(Dispatchers.IO) {
-                                        val playlistPage = YouTube.playlist(playlist.playlist.browseId!!)
+                                        val playlistPage = YouTube.playlist(browseId)
                                             .completed()
                                             .getOrNull() ?: return@launch
-                                        database.transaction {
+                                        database.withTransaction {
                                             clearPlaylist(playlist.id)
                                             playlistPage.songs
                                                 .map(SongItem::toMediaMetadata)
@@ -1487,27 +1404,29 @@ fun LocalPlaylistHeader(
                                                 }
                                                 .forEach(::insert)
                                         }
-                                    }
-                                    scope.launch(Dispatchers.Main) {
-                                        snackbarHostState.showSnackbar(context.getString(R.string.playlist_synced))
+                                        withContext(Dispatchers.Main) {
+                                            snackbarHostState.showSnackbar(context.getString(R.string.playlist_synced))
+                                        }
                                     }
                                 },
                                 onDelete = onshowDeletePlaylistDialog,
                                 onDownload = {
+                                    val downloadable = songs.map { it.song }.filterNot { it.song.isLocal }
+                                    if (downloadable.isEmpty()) return@LocalPlaylistMenu
                                     when (downloadState) {
                                         Download.STATE_COMPLETED -> onShowRemoveDownloadDialog()
                                         // Cancel, not remove: this used to delete every
                                         // song in the playlist, finished ones included.
                                         Download.STATE_DOWNLOADING -> cancelDownloads(
                                             context,
-                                            songs.map { it.song.id },
+                                            downloadable.map { it.id },
                                             downloads,
                                         )
 
                                         else -> downloadSongs(
                                             context,
-                                            songs.map {
-                                                DownloadTarget(it.song.id, it.song.song.title)
+                                            downloadable.map {
+                                                DownloadTarget(it.id, it.song.title)
                                             },
                                             downloads,
                                         )

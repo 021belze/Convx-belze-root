@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -92,13 +93,24 @@ fun LocalFolderScreen(
         contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
     ) {
         item(key = "title") {
-            Text(
-                text = path.substringAfterLast('/'),
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-            )
+                    .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
+            ) {
+                IconButton(onClick = navController::navigateUp) {
+                    Icon(
+                        painter = painterResource(R.drawable.arrow_back),
+                        contentDescription = null,
+                    )
+                }
+                Text(
+                    text = path.substringAfterLast('/'),
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
         if (songs.isNotEmpty()) {
@@ -184,6 +196,7 @@ fun LocalFolderScreen(
             lazyListState = lazyListState,
             itemCount = songs.size,
             sectionIndexMap = null,
+            headerCount = if (songs.isNotEmpty()) 2 else 1,
         )
     }
 }

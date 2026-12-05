@@ -183,9 +183,9 @@ private fun SimpleEqMode(
 
     fun syncFromBands() {
         // Use more stable inverse mapping to avoid cross-talk drift
-        bass = bandGains[1] / 50f
-        mid = (bandGains[4] + bandGains[5]) / 2f / 50f
-        treble = bandGains[8] / 50f
+        bass = (bandGains.getOrNull(1) ?: 0f) / 50f
+        mid = ((bandGains.getOrNull(4) ?: 0f) + (bandGains.getOrNull(5) ?: 0f)) / 2f / 50f
+        treble = (bandGains.getOrNull(8) ?: 0f) / 50f
     }
 
     fun applyTriangle() {
@@ -539,7 +539,7 @@ private fun EqBandSlider(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "%.1f".format(value / 10f),
+            text = "%.1f".format(value / 50f),
             style = MaterialTheme.typography.labelSmall,
             color = if (enabled) MaterialTheme.colorScheme.primary
             else MaterialTheme.colorScheme.outline,

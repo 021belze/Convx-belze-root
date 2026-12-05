@@ -281,7 +281,7 @@ fun SpotifyScreen(
     }
 
     importProgress?.let { progress ->
-        val isFinished = progress.isFinished || progress.percent >= 1f
+        val isFinished = progress.isFinished
         DefaultDialog(
             onDismiss = {
                 if (isFinished) {
@@ -460,12 +460,12 @@ private fun SpotifyLoginSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("In-App Browser") }
+                    text = { Text(stringResource(R.string.in_app_browser)) }
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Manual Cookie") }
+                    text = { Text(stringResource(R.string.manual_cookie)) }
                 )
             }
 
@@ -501,7 +501,7 @@ private fun SpotifyLoginSheet(
                                 domStorageEnabled = true
                                 databaseEnabled = true
                                 cacheMode = WebSettings.LOAD_DEFAULT
-                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 allowContentAccess = true
                                 allowFileAccess = false
                                 setSupportZoom(true)
@@ -601,6 +601,12 @@ private fun SpotifyLoginSheet(
                     update = { view ->
                         webView = view
                     },
+                    onRelease = { view ->
+                        view.stopLoading()
+                        view.loadUrl("about:blank")
+                        view.destroy()
+                        if (webView === view) webView = null
+                    },
                 )
             } else {
                 // Manual Cookie Input Fallback
@@ -613,7 +619,7 @@ private fun SpotifyLoginSheet(
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Text(
-                        text = "If in-app login is blocked by your network or browser security, you can log in once to open.spotify.com in your normal browser, copy the 'sp_dc' cookie, and paste it below.",
+                        text = stringResource(R.string.manual_cookie_desc),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -622,8 +628,8 @@ private fun SpotifyLoginSheet(
                         value = manualCookieText,
                         onValueChange = { manualCookieText = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("sp_dc Cookie Value") },
-                        placeholder = { Text("AQ... or similar cookie value") },
+                        label = { Text(stringResource(R.string.sp_dc_cookie_label)) },
+                        placeholder = { Text(stringResource(R.string.sp_dc_cookie_placeholder)) },
                         singleLine = false,
                         maxLines = 4,
                         trailingIcon = {
@@ -654,7 +660,7 @@ private fun SpotifyLoginSheet(
                                 }
                             }
                         ) {
-                            Text("Paste from Clipboard")
+                            Text(stringResource(R.string.paste_from_clipboard))
                         }
 
                         Button(
@@ -672,7 +678,7 @@ private fun SpotifyLoginSheet(
                                 }
                             }
                         ) {
-                            Text("Connect")
+                            Text(stringResource(R.string.connect_label))
                         }
                     }
                 }

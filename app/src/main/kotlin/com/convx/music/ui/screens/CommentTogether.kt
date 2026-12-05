@@ -10,7 +10,7 @@ import androidx.compose.foundation.background
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -105,6 +105,7 @@ fun CommentTogetherScreen(navController: NavController) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .imePadding()
                     .padding(16.dp)
             ) {
@@ -199,10 +200,10 @@ fun CommentTogetherScreen(navController: NavController) {
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(
+                    itemsIndexed(
                         items = messages,
-                        key = { it.timestamp.toString() + it.userId }
-                    ) { message ->
+                        key = { index, msg -> "${msg.timestamp}_${msg.userId}_$index" }
+                    ) { _, message ->
                         MessageItem(
                             message = message,
                             isMe = message.userId == userId,
@@ -449,7 +450,9 @@ private fun formatMessageWithLinks(text: String): AnnotatedString {
                         context.startActivity(intent)
                         Toast.makeText(context, "Playing now", Toast.LENGTH_SHORT).show()
                     } catch (e: Exception) {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }
                     }
                 }
             )

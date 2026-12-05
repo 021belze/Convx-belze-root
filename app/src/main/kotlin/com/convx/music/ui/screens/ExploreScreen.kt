@@ -39,10 +39,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -115,8 +117,11 @@ fun ExploreScreen(
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
 
     val explorePage by exploreViewModel.explorePage.collectAsState()
+    val isExploreLoading by exploreViewModel.isLoading.collectAsState()
+    val exploreError by exploreViewModel.error.collectAsState()
     val chartsPage by chartsViewModel.chartsPage.collectAsState()
     val isChartsLoading by chartsViewModel.isLoading.collectAsState()
+    val chartsError by chartsViewModel.error.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
@@ -180,7 +185,7 @@ fun ExploreScreen(
                 color = onTint,
             )
 
-            if (isChartsLoading || chartsPage == null || explorePage == null) {
+            if ((isChartsLoading || isExploreLoading) && chartsPage == null && explorePage == null) {
                 ShimmerHost {
                     TextPlaceholder(
                         height = 36.dp,
@@ -279,6 +284,29 @@ fun ExploreScreen(
                         }
                     }
                 }
+            } else if (chartsPage == null && explorePage == null && (chartsError != null || exploreError != null)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 64.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = exploreError ?: chartsError ?: stringResource(R.string.error_unknown),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = onTint.copy(alpha = 0.8f),
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = {
+                            exploreViewModel.retry()
+                            chartsViewModel.loadCharts()
+                        },
+                    ) {
+                        Text(text = stringResource(R.string.retry))
+                    }
+                }
             } else {
                 chartsPage?.sections?.filter { it.title != "Top music videos" }?.forEach { section ->
                     NavigationTitle(
@@ -303,6 +331,9 @@ fun ExploreScreen(
                             )
                         }
 
+                        val sectionSongs = remember(section.items) {
+                            section.items.filterIsInstance<SongItem>().distinctBy { it.id }
+                        }
                         LazyHorizontalGrid(
                             state = lazyGridState,
                             rows = GridCells.Fixed(4),
@@ -318,8 +349,9 @@ fun ExploreScreen(
                                 .height(ListItemHeight * 4),
                         ) {
                             itemsIndexed(
-                                items = section.items.filterIsInstance<SongItem>().distinctBy { it.id },
+                                items = sectionSongs,
                                 key = { _, it -> it.id },
+                                contentType = { _, _ -> "chart_song" },
                             ) { index, song ->
                                 YouTubeListItem(
                                     item = song,
@@ -379,6 +411,7 @@ fun ExploreScreen(
                 }
 
                 explorePage?.newReleaseAlbums?.let { newReleaseAlbums ->
+                    val distinctAlbums = remember(newReleaseAlbums) { newReleaseAlbums.distinctBy { it.id } }
                     NavigationTitle(
                         title = stringResource(R.string.new_release_albums),
                         onClick = {
@@ -391,8 +424,9 @@ fun ExploreScreen(
                             .asPaddingValues(),
                     ) {
                         items(
-                            items = newReleaseAlbums.distinctBy { it.id },
+                            items = distinctAlbums,
                             key = { it.id },
+                            contentType = { "album_card" },
                         ) { album ->
                             YouTubeGridItem(
                                 item = album,
@@ -422,6 +456,9 @@ fun ExploreScreen(
                 }
 
                 chartsPage?.sections?.find { it.title == "Top music videos" }?.let { topVideosSection ->
+                    val distinctVideos = remember(topVideosSection.items) {
+                        topVideosSection.items.filterIsInstance<SongItem>().distinctBy { it.id }
+                    }
                     NavigationTitle(
                         title = stringResource(R.string.top_music_videos),
                     )
@@ -431,8 +468,9 @@ fun ExploreScreen(
                             .asPaddingValues(),
                     ) {
                         items(
-                            items = topVideosSection.items.filterIsInstance<SongItem>().distinctBy { it.id },
+                            items = distinctVideos,
                             key = { it.id },
+                            contentType = { "video_card" },
                         ) { video ->
                             YouTubeGridItem(
                                 item = video,
@@ -482,11 +520,23 @@ fun ExploreScreen(
                         contentPadding = PaddingValues(6.dp),
                         modifier = Modifier.height((MoodAndGenresButtonHeight + 12.dp) * 4 + 12.dp),
                     ) {
-                        items(moodAndGenres) {
+                        items(
+                            items = moodAndGenres.distinctBy {
+                                "${it.endpoint.browseId}_${it.endpoint.params.orEmpty()}_${it.title}"
+                            },
+                            key = { "${it.endpoint.browseId}_${it.endpoint.params.orEmpty()}_${it.title}" },
+                            contentType = { "mood_genre" },
+                        ) {
                             MoodAndGenresButton(
                                 title = it.title,
                                 onClick = {
-                                    navController.navigate("youtube_browse/${it.endpoint.browseId}?params=${it.endpoint.params}")
+                                    val encodedId = android.net.Uri.encode(it.endpoint.browseId)
+                                    val route = if (!it.endpoint.params.isNullOrBlank()) {
+                                        "youtube_browse/$encodedId?params=${android.net.Uri.encode(it.endpoint.params)}"
+                                    } else {
+                                        "youtube_browse/$encodedId"
+                                    }
+                                    navController.navigate(route)
                                 },
                                 modifier = Modifier
                                     .padding(6.dp)

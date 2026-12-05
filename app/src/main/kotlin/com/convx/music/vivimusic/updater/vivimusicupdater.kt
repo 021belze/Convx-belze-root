@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -143,39 +144,72 @@ fun UpdateScreen(navController: NavHostController) {
         DownloadNotificationManager.initialize(context)
     }
 
-    // Observe WorkManager for download progress
-    LaunchedEffect(Unit) {
-        WorkManager.getInstance(context)
+    // Observe WorkManager for download progress without leaking the observer across compositions
+    var sawActiveWork by remember { mutableStateOf(false) }
+    var succeededFilePath by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(context) {
+        val liveData = WorkManager.getInstance(context)
             .getWorkInfosForUniqueWorkLiveData("update_download")
-            .observeForever { workInfos ->
-                val workInfo = workInfos?.firstOrNull() ?: return@observeForever
+        val observer = androidx.lifecycle.Observer<List<WorkInfo>> { workInfos ->
+            val workInfo = workInfos?.firstOrNull() ?: return@Observer
 
-                when (workInfo.state) {
-                    WorkInfo.State.RUNNING -> {
-                        isDownloading = true
-                        downloadProgress = workInfo.progress.getFloat("progress", 0f)
-                    }
-                    WorkInfo.State.SUCCEEDED -> {
-                        isDownloading = false
-                        isDownloadComplete = true
-                        val filePath = workInfo.outputData.getString("file_path")
-                        if (filePath != null) {
-                            downloadedFile = File(filePath)
-                        }
-                    }
-                    WorkInfo.State.FAILED -> {
-                        isDownloading = false
+            when (workInfo.state) {
+                WorkInfo.State.ENQUEUED,
+                WorkInfo.State.BLOCKED -> {
+                    sawActiveWork = true
+                    succeededFilePath = null
+                }
+                WorkInfo.State.RUNNING -> {
+                    sawActiveWork = true
+                    isDownloading = true
+                    succeededFilePath = null
+                    downloadProgress = workInfo.progress.getFloat("progress", 0f)
+                }
+                WorkInfo.State.SUCCEEDED -> {
+                    isDownloading = false
+                    succeededFilePath = workInfo.outputData.getString("file_path")
+                }
+                WorkInfo.State.FAILED -> {
+                    isDownloading = false
+                    succeededFilePath = null
+                    if (sawActiveWork) {
+                        sawActiveWork = false
                         scope.launch {
                             snackbarHostState.showSnackbar(context.getString(R.string.download_failed))
                         }
                     }
-                    WorkInfo.State.CANCELLED -> {
-                        isDownloading = false
-                        downloadProgress = 0f
-                    }
-                    else -> {}
+                }
+                WorkInfo.State.CANCELLED -> {
+                    sawActiveWork = false
+                    isDownloading = false
+                    succeededFilePath = null
+                    downloadProgress = 0f
                 }
             }
+        }
+        liveData.observeForever(observer)
+        onDispose {
+            liveData.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(status, succeededFilePath) {
+        val availableStatus = status as? ViviUpdateStatus.Available
+        val path = succeededFilePath
+        if (availableStatus == null || path == null) {
+            isDownloadComplete = false
+            downloadedFile = null
+            return@LaunchedEffect
+        }
+        val safeVersion = availableStatus.version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val candidateFile = File(path)
+        if (candidateFile.exists() && candidateFile.name == "convx-$safeVersion.apk") {
+            isDownloadComplete = true
+            downloadedFile = candidateFile
+        } else {
+            isDownloadComplete = false
+            downloadedFile = null
+        }
     }
 
     // Check if downloaded file still exists
@@ -338,6 +372,7 @@ fun UpdateScreen(navController: NavHostController) {
                                                 .addTag("update_download")
                                                 .build()
                                             WorkManager.getInstance(context).enqueueUniqueWork("update_download", ExistingWorkPolicy.REPLACE, downloadRequest)
+                                            sawActiveWork = true
                                             isDownloading = true
                                         }
                                     },
@@ -466,9 +501,10 @@ fun UpdateScreen(navController: NavHostController) {
                                         Spacer(modifier = Modifier.height(24.dp))
                                     }
                                     if (!currentStatus.description.isNullOrBlank()) {
-                                        val urls = currentStatus.description.extractUrls()
+                                        val trimmedDescription = currentStatus.description.trim()
+                                        val urls = trimmedDescription.extractUrls()
                                         val annotatedText = buildAnnotatedString {
-                                            append(currentStatus.description.trim())
+                                            append(trimmedDescription)
                                             urls.forEach { (range, url) ->
                                                 addStringAnnotation("URL", url, range.first, range.last + 1)
                                                 addStyle(
@@ -631,6 +667,7 @@ data class ParsedVersion(
     val major: Int,
     val minor: Int,
     val patch: Int,
+    val subPatch: Int,
     val revision: Int,
     val isBeta: Boolean,
 )
@@ -645,6 +682,7 @@ fun parseVersion(versionStr: String): ParsedVersion {
     val major = semverParts.getOrElse(0) { 0 }
     val minor = semverParts.getOrElse(1) { 0 }
     val patch = semverParts.getOrElse(2) { 0 }
+    val subPatch = semverParts.getOrElse(3) { 0 }
 
     // Check revision in any part, e.g. "r10", "R8", "rev2"
     var rev = 0
@@ -655,12 +693,8 @@ fun parseVersion(versionStr: String): ParsedVersion {
             break
         }
     }
-    // Also check if 4th component exists in dot notation: 1.5.2.1
-    if (rev == 0 && semverParts.size > 3) {
-        rev = semverParts[3]
-    }
 
-    return ParsedVersion(major, minor, patch, rev, isBeta)
+    return ParsedVersion(major, minor, patch, subPatch, rev, isBeta)
 }
 
 // Robust version comparison: returns true if latestVersion > currentVersion
@@ -671,6 +705,7 @@ fun isNewerVersion(latestVersion: String, currentVersion: String): Boolean {
     if (latest.major != current.major) return latest.major > current.major
     if (latest.minor != current.minor) return latest.minor > current.minor
     if (latest.patch != current.patch) return latest.patch > current.patch
+    if (latest.subPatch != current.subPatch) return latest.subPatch > current.subPatch
 
     // If numerical components are equal, stable release is newer than beta
     if (current.isBeta && !latest.isBeta) return true
@@ -717,16 +752,29 @@ fun parseMarkdownChangelog(body: String, defaultTitle: String): List<ChangelogSe
     return if (sections.isNotEmpty()) sections else listOf(ChangelogSection(defaultTitle, listOf(body.trim())))
 }
 
+private fun fetchUrlTextWithTimeout(urlString: String, connectTimeoutMs: Int = 15_000, readTimeoutMs: Int = 15_000): String {
+    val conn = (URL(urlString).openConnection() as java.net.HttpURLConnection).apply {
+        connectTimeout = connectTimeoutMs
+        readTimeout = readTimeoutMs
+        setRequestProperty("User-Agent", "Convx-Updater/${BuildConfig.VERSION_NAME}")
+    }
+    return try {
+        conn.inputStream.bufferedReader().use { it.readText() }
+    } finally {
+        conn.disconnect()
+    }
+}
+
+private fun flavorPrefix(): String = if (BuildConfig.CAST_AVAILABLE) "convx-gms" else "convx-foss"
+
 // Real download size of the nightly zip, from the workflow run's artifact listing.
 // Returns "" on failure so the UI simply omits the size rather than lying about it.
-private fun fetchNightlyArtifactSize(runId: Long): String = try {
-    val artifactsUrl =
-        URL("https://api.github.com/repos/$GITHUB_REPO/actions/runs/$runId/artifacts")
-    val artifacts = JSONObject(artifactsUrl.openStream().bufferedReader().use { it.readText() })
-        .optJSONArray("artifacts")
+private fun fetchNightlyArtifactSize(runId: Long, artifactName: String): String = try {
+    val artifactsJson = fetchUrlTextWithTimeout("https://api.github.com/repos/$GITHUB_REPO/actions/runs/$runId/artifacts")
+    val artifacts = JSONObject(artifactsJson).optJSONArray("artifacts")
     val bytes = (0 until (artifacts?.length() ?: 0))
         .map { artifacts!!.getJSONObject(it) }
-        .firstOrNull { it.optString("name") == "convx-gms-nightly" }
+        .firstOrNull { it.optString("name") == artifactName }
         ?.optLong("size_in_bytes") ?: 0L
     if (bytes > 0) String.format("%.1f", bytes / (1024.0 * 1024.0)) else ""
 } catch (e: Exception) {
@@ -742,8 +790,7 @@ suspend fun checkForUpdate(
 ) {
     withContext(Dispatchers.IO) {
         try {
-            val url = URL("https://api.github.com/repos/$GITHUB_REPO/releases")
-            val json = url.openStream().bufferedReader().use { it.readText() }
+            val json = fetchUrlTextWithTimeout("https://api.github.com/repos/$GITHUB_REPO/releases")
             val releases = JSONArray(json)
             
             val currentVersion = BuildConfig.VERSION_NAME
@@ -795,9 +842,9 @@ suspend fun checkForUpdate(
                     var description: String? = null
                     var imageUrl: String? = null
                     try {
-                        val changelogUrl =
-                            URL("https://github.com/$GITHUB_REPO/releases/download/$tagWithPrefix/changelog.json")
-                        val changelogJson = changelogUrl.openStream().bufferedReader().use { it.readText() }
+                        val changelogJson = fetchUrlTextWithTimeout(
+                            "https://github.com/$GITHUB_REPO/releases/download/$tagWithPrefix/changelog.json"
+                        )
                         val changelogData = JSONObject(changelogJson)
 
                         description = changelogData.optString("description").takeIf { it.isNotEmpty() }
@@ -827,8 +874,9 @@ suspend fun checkForUpdate(
 
                     var bestApkUrl = ""
                     var bestApkSizeInMB = ""
-                    var bestMatchScore = -1
+                    var bestMatchScore = Int.MIN_VALUE
                     val targetArch = BuildConfig.ARCHITECTURE.lowercase()
+                    val isGms = BuildConfig.CAST_AVAILABLE
 
                     for (j in 0 until assets.length()) {
                         val asset = assets.getJSONObject(j)
@@ -838,16 +886,25 @@ suspend fun checkForUpdate(
                             val sizeMB = String.format("%.1f", apkSizeInBytes / (1024.0 * 1024.0))
                             val url = asset.getString("browser_download_url")
 
-                            var score = 0
-                            if (targetArch.isNotEmpty() && (assetName.contains(targetArch) || (targetArch == "arm64" && assetName.contains("arm64-v8a")))) {
-                                score = 3
-                            } else if (assetName.contains("universal")) {
-                                score = 2
-                            } else if (assetName == "convx.apk") {
-                                score = 1
+                            val isFossAsset = assetName.contains("foss")
+                            val isGmsAsset = assetName.contains("gms")
+                            if ((isGms && isFossAsset) || (!isGms && isGmsAsset)) {
+                                continue
                             }
+                            val flavorScore = when {
+                                isGms && isGmsAsset -> 10
+                                !isGms && isFossAsset -> 10
+                                else -> 0
+                            }
+                            val archScore = when {
+                                targetArch.isNotEmpty() && (assetName.contains(targetArch) || (targetArch == "arm64" && assetName.contains("arm64-v8a"))) -> 3
+                                assetName.contains("universal") -> 2
+                                assetName == "convx.apk" -> 1
+                                else -> 0
+                            }
+                            val score = flavorScore + archScore
 
-                            if (score > bestMatchScore || bestApkUrl.isEmpty()) {
+                            if (score >= 0 && (score > bestMatchScore || bestApkUrl.isEmpty())) {
                                 bestMatchScore = score
                                 bestApkUrl = url
                                 bestApkSizeInMB = sizeMB
@@ -865,27 +922,26 @@ suspend fun checkForUpdate(
             }
 
             // Step 2: Fallback for beta users if no newer GitHub Release was found: check workflow runs via nightly.link
-            if (betaEnabled) {
+            if (betaEnabled && BuildConfig.FLAVOR.contains("gms", ignoreCase = true)) {
                 var isBetaWorkflowUpdate = false
                 var betaRunObject: JSONObject? = null
                 var betaWorkflowFile = "beta.yml"
-                var betaArtifactName = "convx-gms-beta"
+                var betaArtifactName = "${flavorPrefix()}-beta"
 
                 // 1. Check beta branch workflow runs first (from .github/workflows/beta.yml)
                 try {
-                    val betaUrl = URL("https://api.github.com/repos/$GITHUB_REPO/actions/workflows/beta.yml/runs?status=success&per_page=1")
-                    val betaJson = betaUrl.openStream().bufferedReader().use { it.readText() }
+                    val betaJson = fetchUrlTextWithTimeout("https://api.github.com/repos/$GITHUB_REPO/actions/workflows/beta.yml/runs?status=success&per_page=1")
                     val betaData = JSONObject(betaJson)
                     val runs = betaData.optJSONArray("workflow_runs")
                     if (runs != null && runs.length() > 0) {
                         val firstRun = runs.getJSONObject(0)
                         val runNumber = firstRun.getInt("run_number")
 
-                        if (runNumber > BuildConfig.NIGHTLY_RUN) {
+                        if (BuildConfig.NIGHTLY_RUN > 0 && runNumber > BuildConfig.NIGHTLY_RUN) {
                             isBetaWorkflowUpdate = true
                             betaRunObject = firstRun
                             betaWorkflowFile = "beta.yml"
-                            betaArtifactName = "convx-gms-beta"
+                            betaArtifactName = "${flavorPrefix()}-beta"
                         }
                     }
                 } catch (e: Exception) {
@@ -895,19 +951,18 @@ suspend fun checkForUpdate(
                 // 2. Fallback to nightly.yml workflow if no beta.yml update found
                 if (!isBetaWorkflowUpdate) {
                     try {
-                        val nightlyUrl = URL("https://api.github.com/repos/$GITHUB_REPO/actions/workflows/nightly.yml/runs?status=success&per_page=1")
-                        val nightlyJson = nightlyUrl.openStream().bufferedReader().use { it.readText() }
+                        val nightlyJson = fetchUrlTextWithTimeout("https://api.github.com/repos/$GITHUB_REPO/actions/workflows/nightly.yml/runs?status=success&per_page=1")
                         val nightlyData = JSONObject(nightlyJson)
                         val runs = nightlyData.optJSONArray("workflow_runs")
                         if (runs != null && runs.length() > 0) {
                             val firstRun = runs.getJSONObject(0)
                             val runNumber = firstRun.getInt("run_number")
 
-                            if (runNumber > BuildConfig.NIGHTLY_RUN) {
+                            if (BuildConfig.NIGHTLY_RUN > 0 && runNumber > BuildConfig.NIGHTLY_RUN) {
                                 isBetaWorkflowUpdate = true
                                 betaRunObject = firstRun
                                 betaWorkflowFile = "nightly.yml"
-                                betaArtifactName = "convx-gms-nightly"
+                                betaArtifactName = "${flavorPrefix()}-nightly"
                             }
                         }
                     } catch (e: Exception) {
@@ -929,7 +984,7 @@ suspend fun checkForUpdate(
                     val formattedReleaseDate = formatGitHubDate(runUpdatedAt)
                     val runId = betaRunObject.getLong("id")
                     val apkDownloadUrl = "https://nightly.link/$GITHUB_REPO/actions/runs/$runId/$betaArtifactName.zip"
-                    val apkSize = fetchNightlyArtifactSize(runId)
+                    val apkSize = fetchNightlyArtifactSize(runId, betaArtifactName)
 
                     withContext(Dispatchers.Main) {
                         onSuccess(
@@ -957,18 +1012,21 @@ suspend fun checkForUpdate(
         }
     }
 }
+private val EXTRACT_URL_PATTERN: Pattern = Pattern.compile(
+    "(?:^|\\s)((https?://|www\\.|pic\\.)[\\w-]+(\\.[\\w-]+)+([/?#]\\S*)?)"
+)
+
 fun String.extractUrls(): List<Pair<IntRange, String>> {
-    val urlPattern = Pattern.compile(
-        "(?:^|[\\s])((https?://|www\\.|pic\\.)[\\w-]+(\\.[\\w-]+)+([/?].*)?)"
-    )
-    val matcher = urlPattern.matcher(this)
+    val matcher = EXTRACT_URL_PATTERN.matcher(this)
     val urlList = mutableListOf<Pair<IntRange, String>>()
 
     while (matcher.find()) {
-        val url = matcher.group(1)?.trim() ?: continue
-        val range = IntRange(matcher.start(1), matcher.end(1) - 1)
-        // Ensure URL has proper scheme
-        val fullUrl = if (url.startsWith("http")) url else "https://$url"
+        val rawUrl = matcher.group(1) ?: continue
+        val trimmedUrl = rawUrl.trimEnd('.', ',', ')', ';', ':', '!', '?', '"', '\'')
+        if (trimmedUrl.isEmpty()) continue
+        val start = matcher.start(1)
+        val range = IntRange(start, start + trimmedUrl.length - 1)
+        val fullUrl = if (trimmedUrl.startsWith("http")) trimmedUrl else "https://$trimmedUrl"
         urlList.add(range to fullUrl)
     }
 

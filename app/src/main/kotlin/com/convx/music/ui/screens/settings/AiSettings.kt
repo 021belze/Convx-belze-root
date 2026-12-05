@@ -5,105 +5,61 @@
 
 package com.convx.music.ui.screens.settings
 
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.layout.Column
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.layout.Spacer
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.layout.height
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.layout.only
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.layout.padding
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.layout.size
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.layout.windowInsetsPadding
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.rememberScrollState
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.foundation.verticalScroll
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.AlertDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.ExperimentalMaterial3Api
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.Icon
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.IconButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.MaterialTheme
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.Text
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.TextButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.TopAppBar
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.material3.TopAppBarScrollBehavior
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.runtime.Composable
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.widget.Toast
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalContext
-import com.convx.music.api.DeepLService
-import com.convx.music.api.OpenRouterService
-import com.convx.music.constants.ContentLanguageKey
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.convx.music.ui.utils.appTopBarWindowInsets
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.stringResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.text.input.TextFieldValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.navigation.NavController
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.LocalPlayerAwareWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.R
-import com.convx.music.ui.utils.appTopBarWindowInsets
+import com.convx.music.api.DeepLService
+import com.convx.music.api.MistralService
+import com.convx.music.api.OpenRouterService
 import com.convx.music.constants.AiProviderKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.DeeplApiKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.DeeplFormalityKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LanguageCodeToName
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.OpenRouterApiKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.OpenRouterBaseUrlKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.OpenRouterModelKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.TranslateLanguageKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.TranslateModeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.EnumDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsGroup
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsItem
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.TextFieldDialog
 import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberPreference
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -122,13 +78,6 @@ fun AiSettings(
 
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val (contentLanguage) = rememberPreference(ContentLanguageKey, "system")
-
-    LaunchedEffect(Unit) {
-        if (translateLanguage == "en" && contentLanguage != "system" && contentLanguage.isNotBlank()) {
-            translateLanguage = contentLanguage
-        }
-    }
 
     var isTestingKey by remember { mutableStateOf(false) }
     var testResultDialogText by remember { mutableStateOf<String?>(null) }
@@ -229,7 +178,7 @@ fun AiSettings(
                     Text(stringResource(android.R.string.ok))
                 }
             },
-            title = { Text("Test API Key") },
+            title = { Text(stringResource(R.string.test_api_key)) },
             text = { Text(testResultDialogText ?: "") }
         )
     }
@@ -553,16 +502,20 @@ fun AiSettings(
                             onClick = { showApiKeyDialog = true }
                         )
                     )
-                    if (aiProvider != "Custom") {
-                        add(
-                            Material3SettingsItem(
-                                icon = painterResource(R.drawable.discover_tune),
-                                title = { Text(stringResource(R.string.ai_model)) },
-                                description = { Text(openRouterModel.ifBlank { stringResource(R.string.not_set) }) },
-                                onClick = { showModelDialog = true }
-                            )
+                    add(
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.discover_tune),
+                            title = { Text(stringResource(R.string.ai_model)) },
+                            description = { Text(openRouterModel.ifBlank { stringResource(R.string.not_set) }) },
+                            onClick = {
+                                if (aiProvider == "Custom" || commonModels.isEmpty()) {
+                                    showCustomModelInput = true
+                                } else {
+                                    showModelDialog = true
+                                }
+                            }
                         )
-                    }
+                    )
                 }
 
                 add(
@@ -588,25 +541,38 @@ fun AiSettings(
                             } else {
                                 isTestingKey = true
                                 coroutineScope.launch {
-                                    val result = if (aiProvider == "DeepL") {
-                                        DeepLService.translate(
+                                    val result = when (aiProvider) {
+                                        "DeepL" -> DeepLService.translate(
                                             text = "Hello",
                                             targetLanguage = translateLanguage,
                                             apiKey = deeplApiKey,
                                             formality = deeplFormality,
                                             maxRetries = 1
                                         )
-                                    } else {
-                                        val fullLanguageName = LanguageCodeToName[translateLanguage] ?: translateLanguage
-                                        OpenRouterService.translate(
-                                            text = "Hello",
-                                            targetLanguage = fullLanguageName,
-                                            apiKey = openRouterApiKey,
-                                            baseUrl = openRouterBaseUrl,
-                                            model = openRouterModel,
-                                            mode = translateMode,
-                                            maxRetries = 1
-                                        )
+                                        "Mistral" -> {
+                                            val fullLanguageName = LanguageCodeToName[translateLanguage] ?: translateLanguage
+                                            MistralService.translate(
+                                                text = "Hello",
+                                                targetLanguage = fullLanguageName,
+                                                apiKey = openRouterApiKey,
+                                                model = openRouterModel,
+                                                mode = translateMode,
+                                                maxRetries = 1
+                                            )
+                                        }
+                                        else -> {
+                                            val fullLanguageName = LanguageCodeToName[translateLanguage] ?: translateLanguage
+                                            OpenRouterService.translate(
+                                                text = "Hello",
+                                                targetLanguage = fullLanguageName,
+                                                apiKey = openRouterApiKey,
+                                                baseUrl = openRouterBaseUrl,
+                                                model = openRouterModel,
+                                                mode = translateMode,
+                                                maxRetries = 1,
+                                                provider = aiProvider,
+                                            )
+                                        }
                                     }
                                     isTestingKey = false
                                     testResultDialogText = result.fold(

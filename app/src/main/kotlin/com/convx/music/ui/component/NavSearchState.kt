@@ -6,7 +6,7 @@
 package com.convx.music.ui.component
 
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.input.TextFieldValue
 import com.convx.music.constants.SearchSource
@@ -52,4 +52,4 @@ data class NavSearchState(
     val focusRequester: FocusRequester = FocusRequester(),
 )
 
-val LocalNavSearchState = staticCompositionLocalOf { NavSearchState() }
+val LocalNavSearchState = compositionLocalOf { NavSearchState() }

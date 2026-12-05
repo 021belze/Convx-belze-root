@@ -139,7 +139,12 @@ fun RecognitionScreen(
     }
 
     fun startRecognition() {
-        if (hasPermission) {
+        val currentlyGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        hasPermission = currentlyGranted
+        if (currentlyGranted) {
             recognitionJob?.cancel()
             recognitionJob = coroutineScope.launch {
                 com.convx.music.recognition.MusicRecognitionService.recognize(context)
@@ -234,7 +239,7 @@ fun RecognitionScreen(
                             onPlayOnApp = { result ->
                                 // Search for the track on YouTube Music
                                 val searchQuery = "${result.title} ${result.artist}"
-                                navController.navigate("search/${java.net.URLEncoder.encode(searchQuery, "UTF-8")}")
+                                navController.navigate("search/${android.net.Uri.encode(searchQuery)}")
                             },
                             onTryAgain = {
                                 startRecognition()
@@ -408,6 +413,7 @@ private fun ProcessingState() {
             Box(
                 modifier = Modifier
                     .size(160.dp)
+                    .graphicsLayer { rotationZ = rotation }
                     .clip(CircleShape)
                     .border(
                         width = 4.dp,

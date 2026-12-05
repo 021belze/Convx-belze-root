@@ -102,4 +102,5 @@ data class SpotifyPaging<T>(
     val total: Int = 0,
     val limit: Int = 20,
     val offset: Int = 0,
+    val rawCount: Int = items.size,
 )

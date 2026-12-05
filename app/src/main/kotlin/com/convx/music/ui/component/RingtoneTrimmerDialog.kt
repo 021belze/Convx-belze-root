@@ -37,11 +37,20 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.convx.music.LocalDatabase
+import com.convx.music.LocalPlayerConnection
 import com.convx.music.R
+import com.convx.music.utils.RingtoneHelper
 import com.convx.music.utils.makeTimeString
+import com.music.innertube.models.YouTubeClient
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,11 +67,30 @@ fun RingtoneTrimmerDialog(
     if (!isVisible || songId == null) return
 
     val context = LocalContext.current
+    val database = LocalDatabase.current
+    val playerConnection = LocalPlayerConnection.current
+
+    val httpDataSourceFactory = remember {
+        DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent(YouTubeClient.USER_AGENT_WEB)
+    }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_OFF
-        }
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+            .apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .build(),
+                    true,
+                )
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
     }
 
     var isPlaying by remember { mutableStateOf(false) }
@@ -79,8 +107,23 @@ fun RingtoneTrimmerDialog(
     LaunchedEffect(songId, isVisible) {
         if (isVisible) {
             isLoading = true
-            val resolvedUrl = onResolveStreamUrl(songId)
-            val uri = resolvedUrl?.let { android.net.Uri.parse(it) }
+            val resolvedSource = RingtoneHelper.resolveStreamSource(context, songId, database)
+            val resolvedUriStr = resolvedSource?.uri ?: onResolveStreamUrl(songId)
+            val ua = resolvedSource?.userAgent
+            if (!ua.isNullOrBlank()) {
+                httpDataSourceFactory.setUserAgent(ua)
+                if (ua.contains("Mozilla", ignoreCase = true)) {
+                    httpDataSourceFactory.setDefaultRequestProperties(
+                        mapOf(
+                            "Origin" to YouTubeClient.ORIGIN_YOUTUBE_MUSIC,
+                            "Referer" to YouTubeClient.REFERER_YOUTUBE_MUSIC,
+                        )
+                    )
+                } else {
+                    httpDataSourceFactory.setDefaultRequestProperties(emptyMap())
+                }
+            }
+            val uri = resolvedUriStr?.let { android.net.Uri.parse(it) }
 
             if (uri != null) {
                 val mediaItem = MediaItem.Builder()
@@ -147,6 +190,9 @@ fun RingtoneTrimmerDialog(
                                     exoPlayer.pause()
                                     isPlaying = false
                                 } else {
+                                    if (playerConnection?.player?.isPlaying == true) {
+                                        playerConnection.player.pause()
+                                    }
                                     exoPlayer.seekTo((rangeSec.start * 1000).toLong())
                                     exoPlayer.play()
                                     isPlaying = true
@@ -207,6 +253,7 @@ fun RingtoneTrimmerDialog(
         },
         confirmButton = {
             Button(
+                enabled = (rangeSec.endInclusive - rangeSec.start) >= 1f,
                 onClick = {
                     exoPlayer.stop()
                     onConfirm((rangeSec.start * 1000).toLong(), (rangeSec.endInclusive * 1000).toLong())

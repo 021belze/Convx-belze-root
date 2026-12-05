@@ -14,6 +14,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -28,7 +29,7 @@ import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.toBitmap
 import androidx.palette.graphics.Palette
-import coil3.ImageLoader
+import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
@@ -85,13 +86,12 @@ object ComposeToImage {
         var coverArtBitmap: Bitmap? = null
         if (coverArtUrl != null) {
             try {
-                val imageLoader = ImageLoader(context)
                 val request = ImageRequest.Builder(context)
                     .data(coverArtUrl)
                     .size(1024) 
                     .allowHardware(false)
                     .build()
-                val result = imageLoader.execute(request)
+                val result = context.imageLoader.execute(request)
                 coverArtBitmap = result.image?.toBitmap()
             } catch (_: Exception) {}
         }
@@ -112,7 +112,22 @@ object ComposeToImage {
             isAntiAlias = true
         }
 
-        when (backgroundStyle) {
+                val squareCover = coverArtBitmap?.let { src ->
+                    val side = minOf(src.width, src.height)
+                    if (side <= 0 || src.width == src.height) {
+                        src
+                    } else {
+                        Bitmap.createBitmap(
+                            src,
+                            (src.width - side) / 2,
+                            (src.height - side) / 2,
+                            side,
+                            side
+                        )
+                    }
+                }
+
+                when (backgroundStyle) {
             LyricsBackgroundStyle.SOLID -> {
                 backgroundPaint.color = bgColor
                 canvas.drawRect(backgroundRect, backgroundPaint)
@@ -122,19 +137,31 @@ object ComposeToImage {
                 backgroundPaint.color = 0xFF000000.toInt()
                 canvas.drawRect(backgroundRect, backgroundPaint)
 
-                if (coverArtBitmap != null) {
+                if (squareCover != null) {
                     try {
                         // Create a scaled down version for blurring (performance)
-                        val scaledBitmap = Bitmap.createScaledBitmap(coverArtBitmap, imageWidth / 10, imageHeight / 10, true)
+                        val scaledBitmap = Bitmap.createScaledBitmap(squareCover, imageWidth / 10, imageHeight / 10, true)
                         val blurredBitmap = fastBlur(scaledBitmap, 1f, 20) // Radius 20 on small image is large blur
-                        
+                        if (blurredBitmap !== scaledBitmap && scaledBitmap !== squareCover) {
+                            scaledBitmap.recycle()
+                        }
+
                         if (blurredBitmap != null) {
                             val blurRect = RectF(0f, 0f, imageWidth.toFloat(), imageHeight.toFloat())
                             canvas.drawBitmap(blurredBitmap, null, blurRect, null)
-                            
-                            // Dark overlay for readability
+                            blurredBitmap.recycle()
+
+                            // Radial overlay matching LyricsImageCard preview contrast
                             val overlayPaint = Paint().apply {
-                                color = 0x4D000000.toInt() // 30% black overlay
+                                shader = RadialGradient(
+                                    imageWidth / 2f,
+                                    imageHeight / 2f,
+                                    imageWidth * 0.72f,
+                                    intArrayOf(0x00000000, 0x8C000000.toInt()),
+                                    null,
+                                    Shader.TileMode.CLAMP
+                                )
+                                isAntiAlias = true
                             }
                             canvas.drawRect(blurRect, overlayPaint)
                         }
@@ -169,17 +196,18 @@ object ComposeToImage {
             }
         }
 
-        // Draw bottom gradient scrim on canvas for contrast
+        // Draw bottom gradient scrim on canvas for contrast (matching 80.dp in preview)
+        val scrimTop = imageHeight - (80f * scale)
         val scrimPaint = Paint().apply {
             shader = LinearGradient(
-                0f, imageHeight - (200f * scale), 0f, imageHeight.toFloat(),
+                0f, scrimTop, 0f, imageHeight.toFloat(),
                 intArrayOf(0x00000000, 0x66000000),
                 null,
                 Shader.TileMode.CLAMP
             )
             isAntiAlias = true
         }
-        canvas.drawRect(RectF(0f, imageHeight - (200f * scale), imageWidth.toFloat(), imageHeight.toFloat()), scrimPaint)
+        canvas.drawRect(RectF(0f, scrimTop, imageWidth.toFloat(), imageHeight.toFloat()), scrimPaint)
 
         // Calculate line count and adaptive dimensions
         val lineCount = lyrics.lines().filter { it.isNotBlank() }.size.coerceAtLeast(1)
@@ -197,7 +225,7 @@ object ComposeToImage {
         val headerBottomPadding = 10f * scale
         val coverCornerRadius = dims.coverCornerRadiusDp * scale
         
-        coverArtBitmap?.let {
+        squareCover?.let {
             val rect = RectF(padding, padding, padding + coverArtSize, padding + coverArtSize)
             val path = Path().apply {
                 addRoundRect(rect, coverCornerRadius, coverCornerRadius, Path.Direction.CW)
@@ -217,6 +245,9 @@ object ComposeToImage {
             canvas.drawBitmap(it, null, rect, null)
             canvas.restore()
             canvas.drawRoundRect(rect, coverCornerRadius, coverCornerRadius, coverBorderPaint)
+            if (it !== coverArtBitmap) {
+                it.recycle()
+            }
         }
 
         val textStartX = padding + coverArtSize + (14f * scale)
@@ -306,6 +337,7 @@ object ComposeToImage {
         rawLogo?.let {
             val logoPaint = Paint().apply {
                 isAntiAlias = true
+                colorFilter = PorterDuffColorFilter(mainTextColor, PorterDuff.Mode.SRC_IN)
             }
             val logoRect = RectF(
                 padding + pillPaddingH,
@@ -342,7 +374,7 @@ object ComposeToImage {
             letterSpacing = 0.005f
         }
 
-        var lyricsTextSize = dims.initialFontDp * scale * 1.5f
+        var lyricsTextSize = dims.initialFontDp * scale
         val minLyricsSize = dims.minFontDp * scale
         var lyricsLayout: StaticLayout
 
@@ -376,6 +408,7 @@ object ComposeToImage {
         }
 
         canvas.save()
+        canvas.clipRect(padding, lyricsTop, imageWidth - padding, lyricsBottom)
         canvas.translate(padding, lyricsY)
         lyricsLayout.draw(canvas)
         canvas.restore()
@@ -399,7 +432,11 @@ object ComposeToImage {
         
         if (width <= 0 || height <= 0) return null
         
-        val bitmap = Bitmap.createScaledBitmap(sentBitmap, width, height, false)
+        val bitmap = if (width == sentBitmap.width && height == sentBitmap.height) {
+            sentBitmap.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+        } else {
+            Bitmap.createScaledBitmap(sentBitmap, width, height, false)
+        }
         val w = bitmap.width
         val h = bitmap.height
         val pix = IntArray(w * h)
@@ -598,23 +635,8 @@ object ComposeToImage {
         return bitmap
     }
 
-    fun saveBitmapAsFile(context: Context, bitmap: Bitmap, fileName: String): Uri {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val contentValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "$fileName.png")
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Convx")
-            }
-            val uri = context.contentResolver.insert(
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                contentValues
-            ) ?: throw IllegalStateException("Failed to create new MediaStore record")
-
-            context.contentResolver.openOutputStream(uri)?.use { outputStream ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, outputStream)
-            }
-            uri
-        } else {
+    suspend fun saveBitmapAsFile(context: Context, bitmap: Bitmap, fileName: String): Uri =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val cachePath = File(context.cacheDir, "images")
             cachePath.mkdirs()
             val imageFile = File(cachePath, "$fileName.png")
@@ -627,5 +649,4 @@ object ComposeToImage {
                 imageFile
             )
         }
-    }
 }

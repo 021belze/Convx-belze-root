@@ -5,6 +5,7 @@
 
 package com.convx.music.utils
 
+import androidx.media3.common.C
 import com.music.lastfm.LastFM
 import com.convx.music.models.MediaMetadata
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +24,7 @@ class ScrobbleManager(
     private var scrobbleRemainingMillis: Long = 0L
     private var scrobbleTimerStartedAt: Long = 0L
     private var songStartedAt: Long = 0L
+    private var currentDurationSec: Int? = null
     private var songStarted = false
     var useNowPlaying = true
 
@@ -31,12 +33,22 @@ class ScrobbleManager(
         scrobbleRemainingMillis = 0L
         scrobbleTimerStartedAt = 0L
         songStartedAt = 0L
+        currentDurationSec = null
         songStarted = false
+    }
+
+    private fun resolveDurationSec(metadata: MediaMetadata, durationMs: Long?): Int {
+        val fromPlayer = durationMs
+            ?.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?.div(1000L)
+            ?.toInt()
+        return fromPlayer ?: metadata.duration
     }
 
     fun onSongStart(metadata: MediaMetadata?, duration: Long? = null) {
         if (metadata == null) return
         songStartedAt = System.currentTimeMillis() / 1000
+        currentDurationSec = resolveDurationSec(metadata, duration).takeIf { it > 0 }
         songStarted = true
         startScrobbleTimer(metadata, duration)
         if (useNowPlaying) {
@@ -54,16 +66,18 @@ class ScrobbleManager(
 
     fun onSongStop() {
         stopScrobbleTimer()
+        currentDurationSec = null
         songStarted = false
     }
 
     private fun startScrobbleTimer(metadata: MediaMetadata, duration: Long? = null) {
         scrobbleJob?.cancel()
-        val duration = duration?.toInt()?.div(1000) ?: metadata.duration
+        val durationSec = resolveDurationSec(metadata, duration)
+        currentDurationSec = durationSec.takeIf { it > 0 }
 
-        if (duration <= minSongDuration) return
+        if (durationSec <= 0 || durationSec <= minSongDuration) return
 
-        val threshold = duration * 1000L * scrobbleDelayPercent
+        val threshold = durationSec * 1000L * scrobbleDelayPercent
         scrobbleRemainingMillis = min(threshold.toLong(), scrobbleDelaySeconds * 1000L)
 
         if (scrobbleRemainingMillis <= 0) {
@@ -107,11 +121,12 @@ class ScrobbleManager(
     }
 
     private fun scrobbleSong(metadata: MediaMetadata) {
+        val durationSec = currentDurationSec ?: metadata.duration.takeIf { it > 0 }
         scope.launch {
             LastFM.scrobble(
                 artist = metadata.artists.joinToString { it.name },
                 track = metadata.title,
-                duration = metadata.duration,
+                duration = durationSec,
                 timestamp = songStartedAt,
                 album = metadata.album?.title,
             )
@@ -119,12 +134,13 @@ class ScrobbleManager(
     }
 
     private fun updateNowPlaying(metadata: MediaMetadata) {
+        val durationSec = currentDurationSec ?: metadata.duration.takeIf { it > 0 }
         scope.launch {
             LastFM.updateNowPlaying(
                 artist = metadata.artists.joinToString { it.name },
                 track = metadata.title,
                 album = metadata.album?.title,
-                duration = metadata.duration
+                duration = durationSec
             )
         }
     }

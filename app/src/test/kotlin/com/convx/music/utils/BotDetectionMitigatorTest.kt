@@ -1,5 +1,7 @@
 package com.convx.music.utils
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -53,5 +55,33 @@ class BotDetectionMitigatorTest {
     @Test
     fun `notifyPlaybackFailure returns true for a non-geo guest failure`() {
         assertTrue(BotDetectionMitigator.notifyPlaybackFailure(isLoggedIn = false, errorMessage = "Missing stream expire time"))
+    }
+
+    @Test
+    fun `TimeoutCancellationException is classified as network or timeout error`() {
+        val timeoutErr = runBlocking {
+            try {
+                withTimeout(1L) {
+                    kotlinx.coroutines.delay(5_000L)
+                }
+                null
+            } catch (t: Throwable) {
+                t
+            }
+        }
+        assertTrue(BotDetectionMitigator.isNetworkOrTimeoutError(timeoutErr))
+        assertTrue(BotDetectionMitigator.isNetworkOrTimeoutError(RuntimeException("wrapped", timeoutErr)))
+    }
+
+    @Test
+    fun `permanent playability errors are detected accurately`() {
+        assertTrue(BotDetectionMitigator.isPermanentPlayabilityError("Video unavailable"))
+        assertTrue(BotDetectionMitigator.isPermanentPlayabilityError("This video is private"))
+        assertTrue(BotDetectionMitigator.isPermanentPlayabilityError("Private video"))
+        assertTrue(BotDetectionMitigator.isPermanentPlayabilityError("Join this channel to get access to members-only content"))
+
+        assertFalse(BotDetectionMitigator.isPermanentPlayabilityError(null))
+        assertFalse(BotDetectionMitigator.isPermanentPlayabilityError("Sign in to confirm you're not a bot"))
+        assertFalse(BotDetectionMitigator.isPermanentPlayabilityError("HTTP 403 Forbidden"))
     }
 }

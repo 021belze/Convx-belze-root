@@ -1,0 +1,5 @@
+# App-code baseline profile for ART AOT compilation on install (sideload-safe).
+HSPLcom/convx/music/**->**(**)**
+Lcom/convx/music/**;
+HSPLcom/music/innertube/**->**(**)**
+Lcom/music/innertube/**;

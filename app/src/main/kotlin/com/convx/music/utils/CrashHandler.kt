@@ -8,6 +8,7 @@ package com.convx.music.utils
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Looper
 import com.convx.music.BuildConfig
 import com.convx.music.ui.screens.CrashActivity
 import timber.log.Timber
@@ -34,9 +35,10 @@ class CrashHandler private constructor(
         // process over it — the notification just stays unpromoted until
         // playback next starts in the foreground normally.
         if (Build.VERSION.SDK_INT >= 31 &&
-            throwable is android.app.ForegroundServiceStartNotAllowedException
+            throwable is android.app.ForegroundServiceStartNotAllowedException &&
+            thread !== Looper.getMainLooper().thread
         ) {
-            Timber.tag("CrashHandler").w(throwable, "Foreground service start refused by platform — ignoring, not crashing")
+            Timber.tag("CrashHandler").w(throwable, "Foreground service start refused by platform on background thread — ignoring, not crashing")
             return
         }
         try {

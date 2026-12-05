@@ -12,11 +12,14 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.convx.music.BuildConfig
 import timber.log.Timber
+import java.io.BufferedWriter
 import java.io.File
+import java.io.FileWriter
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * Timber tree that mirrors every log line into a file under cacheDir, so a
@@ -25,32 +28,63 @@ import java.util.Locale
  */
 class FileLoggingTree(private val logFile: File) : Timber.Tree() {
 
+    private val logExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "ConvxLogWriter").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
+    }
+
+    // Owned exclusively by logExecutor
+    private var writer: BufferedWriter? = null
+    private var currentBytes: Long = -1L
+    private var unflushedLines: Int = 0
+
     override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
-        try {
-            synchronized(this) {
-                val line = buildString {
-                    append(timestampFormatter.format(Date()))
+        val nowMs = System.currentTimeMillis()
+        val stackTrace = t?.let { Log.getStackTraceString(it) }
+        logExecutor.execute {
+            try {
+                if (currentBytes < 0L) {
+                    logFile.parentFile?.mkdirs()
+                    currentBytes = if (logFile.exists()) logFile.length() else 0L
+                }
+                val line = buildString(message.length + 48) {
+                    append(timestampFormatter.format(Date(nowMs)))
                     append(' ')
                     append(levelName(priority))
                     append('/')
                     append(tag ?: "Timber")
                     append(": ")
                     append(message)
-                    if (t != null) {
+                    if (stackTrace != null) {
                         append('\n')
-                        append(Log.getStackTraceString(t))
+                        append(stackTrace)
                     }
                     append('\n')
                 }
-                val old = File(logFile.parentFile, "${logFile.name}.old")
-                if (logFile.exists() && logFile.length() + line.length > MAX_FILE_BYTES) {
+                if (currentBytes + line.length > MAX_FILE_BYTES) {
+                    runCatching { writer?.close() }
+                    writer = null
+                    val old = File(logFile.parentFile, "${logFile.name}.old")
                     old.delete()
                     logFile.renameTo(old)
+                    currentBytes = 0L
                 }
-                logFile.appendText(line)
+                val activeWriter = writer ?: BufferedWriter(FileWriter(logFile, true), 8192).also {
+                    writer = it
+                }
+                activeWriter.write(line)
+                currentBytes += line.length
+                unflushedLines++
+                if (priority >= Log.WARN || unflushedLines >= FLUSH_EVERY_LINES) {
+                    activeWriter.flush()
+                    unflushedLines = 0
+                }
+            } catch (_: IOException) {
+                runCatching { writer?.close() }
+                writer = null
             }
-        } catch (e: IOException) {
-            // Logging must never break the app
         }
     }
 
@@ -66,8 +100,9 @@ class FileLoggingTree(private val logFile: File) : Timber.Tree() {
 
     companion object {
         private const val MAX_FILE_BYTES = 5 * 1024 * 1024
+        private const val FLUSH_EVERY_LINES = 16
 
-        // Only touched inside the synchronized(log) block in log()
+        // Only touched on the single-threaded logExecutor
         private val timestampFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     }
 }
@@ -125,13 +160,13 @@ object DebugLogs {
         val body = buildBody(context, playbackLogs)
         try {
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val shareFile = File(context.cacheDir, "vivi_log_$ts.txt")
+            val shareFile = File(context.cacheDir, "convx_log_$ts.txt")
             shareFile.writeText(body)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", shareFile)
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "vivi-music debug log")
+                putExtra(Intent.EXTRA_SUBJECT, "Convx debug log")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(Intent.createChooser(intent, "Share debug log"))
@@ -139,7 +174,7 @@ object DebugLogs {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, body)
-                putExtra(Intent.EXTRA_SUBJECT, "vivi-music debug log")
+                putExtra(Intent.EXTRA_SUBJECT, "Convx debug log")
             }
             context.startActivity(Intent.createChooser(intent, "Share debug log"))
         }

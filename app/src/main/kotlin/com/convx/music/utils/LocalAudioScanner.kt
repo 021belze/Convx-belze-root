@@ -5,11 +5,14 @@
 
 package com.convx.music.utils
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import com.convx.music.constants.LocalExcludedFoldersKey
 import com.convx.music.db.MusicDatabase
 import com.convx.music.db.entities.AlbumEntity
@@ -44,9 +47,21 @@ object LocalAudioScanner {
         database: MusicDatabase,
     ): ScanResult =
         withContext(Dispatchers.IO) {
+            val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+            if (ContextCompat.checkSelfPermission(context, permission) != PackageManager.PERMISSION_GRANTED) {
+                Timber.tag("LocalAudioScanner").w("Skipping local audio scan: missing $permission")
+                return@withContext ScanResult(totalFound = 0, newSongs = 0, skippedExisting = 0)
+            }
+
             var totalFound = 0
             var newSongs = 0
             var skippedExisting = 0
+            var queriedAnyCollection = false
+            val foundSongIds = HashSet<String>()
 
             val excludedFolders = decodeExcludedFolders(
                 context.dataStore.data.first()[LocalExcludedFoldersKey] ?: "",
@@ -85,6 +100,53 @@ object LocalAudioScanner {
                 listOf(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
             }
 
+            data class PendingLocalTrack(
+                val songEntity: SongEntity,
+                val artistEntity: ArtistEntity,
+                val songArtistMap: SongArtistMap,
+                val albumEntity: AlbumEntity?,
+                val songAlbumMap: SongAlbumMap?,
+            )
+            val pendingBatch = ArrayList<PendingLocalTrack>(50)
+
+            suspend fun flushPendingBatch() {
+                if (pendingBatch.isEmpty()) return
+                val snapshot = pendingBatch.toList()
+                pendingBatch.clear()
+                try {
+                    database.withTransaction {
+                        snapshot.forEach { item ->
+                            upsert(item.songEntity)
+                            insert(item.artistEntity)
+                            insert(item.songArtistMap)
+                            item.albumEntity?.let { insert(it) }
+                            item.songAlbumMap?.let { insert(it) }
+                        }
+                    }
+                    snapshot.forEach { item ->
+                        foundSongIds.add(item.songEntity.id)
+                        newSongs++
+                    }
+                } catch (e: Exception) {
+                    Timber.tag("LocalAudioScanner").w(e, "Batch insert failed (${snapshot.size} tracks); falling back per-row")
+                    snapshot.forEach { item ->
+                        try {
+                            database.withTransaction {
+                                upsert(item.songEntity)
+                                insert(item.artistEntity)
+                                insert(item.songArtistMap)
+                                item.albumEntity?.let { insert(it) }
+                                item.songAlbumMap?.let { insert(it) }
+                            }
+                            foundSongIds.add(item.songEntity.id)
+                            newSongs++
+                        } catch (rowErr: Exception) {
+                            Timber.tag("LocalAudioScanner").w(rowErr, "Failed to insert ${item.songEntity.title}")
+                        }
+                    }
+                }
+            }
+
             collections.forEach { collection ->
             context.contentResolver.query(
                 collection,
@@ -93,6 +155,7 @@ object LocalAudioScanner {
                 selectionArgs,
                 sortOrder,
             )?.use { cursor ->
+                queriedAnyCollection = true
                 val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                 val titleColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
                 val artistColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
@@ -110,6 +173,8 @@ object LocalAudioScanner {
                     val title = cursor.getString(titleColumn) ?: "Unknown"
                     val artistName = cursor.getString(artistColumn) ?: "Unknown Artist"
                     val albumName = cursor.getString(albumColumn)
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
                     val albumId = cursor.getLong(albumIdColumn)
                     val durationMs = cursor.getLong(durationColumn)
                     val dateAdded = cursor.getLong(dateAddedColumn)
@@ -142,7 +207,7 @@ object LocalAudioScanner {
                     // its subfolders with it, and a folder picked by hand in settings is
                     // usually a parent of the ones MediaStore actually reports.
                     if (folderPath != null && excludedFolders.any {
-                            folderPath == it || folderPath.startsWith("$it/")
+                            it.isNotBlank() && (folderPath == it || folderPath.startsWith("$it/"))
                         }
                     ) {
                         // Already imported from a folder that's since been excluded —
@@ -153,6 +218,7 @@ object LocalAudioScanner {
                     }
 
                     if (existingSong != null) {
+                        foundSongIds.add(songId)
                         // Rows written before the scanner recorded DATE_ADDED have a null
                         // inLibrary, and this branch used to skip them forever — so
                         // "Recently added" stayed a no-op for anyone whose library was
@@ -181,7 +247,7 @@ object LocalAudioScanner {
                     }
 
                     val artistId = "local_artist_${artistName.hashCode()}"
-                    val albumIdStr = "local_album_${albumName.hashCode()}"
+                    val albumIdStr = albumName?.let { "local_album_${it.hashCode()}" }
 
                     // Insert song entity
                     val songEntity = SongEntity(
@@ -189,7 +255,7 @@ object LocalAudioScanner {
                         title = title,
                         duration = (durationMs / 1000).toInt(),
                         thumbnailUrl = albumArtUri,
-                        albumId = if (albumName.isNotBlank()) albumIdStr else null,
+                        albumId = albumIdStr,
                         albumName = albumName,
                         year = if (year > 0) year else null,
                         dateModified = java.time.Instant.ofEpochSecond(dateModified)
@@ -205,61 +271,84 @@ object LocalAudioScanner {
                             .toLocalDateTime(),
                     )
 
-                    // Song + artist + mapping in ONE transaction: the previous
-                    // separate database.query {} blocks were posted to Room's
-                    // multi-threaded query executor with no ordering guarantee,
-                    // so the SongArtistMap insert could run before the song
-                    // upsert committed and die on the foreign-key constraint —
-                    // uncaught on the executor thread, crashing the whole app.
-                    // withTransaction is serial, atomic, and throws HERE where
-                    // we can catch it, so one bad row skips instead of killing
-                    // the scan.
-                    try {
-                        database.withTransaction {
-                            upsert(songEntity)
-                            insert(
-                                ArtistEntity(
-                                    id = artistId,
-                                    name = artistName,
+                    pendingBatch.add(
+                        PendingLocalTrack(
+                            songEntity = songEntity,
+                            artistEntity = ArtistEntity(
+                                id = artistId,
+                                name = artistName,
+                                isLocal = true,
+                            ),
+                            songArtistMap = SongArtistMap(
+                                songId = songId,
+                                artistId = artistId,
+                                position = 0,
+                            ),
+                            albumEntity = if (albumIdStr != null && albumName != null) {
+                                AlbumEntity(
+                                    id = albumIdStr,
+                                    title = albumName,
+                                    thumbnailUrl = albumArtUri,
+                                    songCount = 1,
+                                    duration = (durationMs / 1000).toInt(),
+                                    year = if (year > 0) year else null,
                                     isLocal = true,
+                                    inLibrary = java.time.LocalDateTime.now(),
                                 )
-                            )
-                            insert(
-                                SongArtistMap(
+                            } else null,
+                            songAlbumMap = if (albumIdStr != null && albumName != null) {
+                                SongAlbumMap(
                                     songId = songId,
-                                    artistId = artistId,
-                                    position = 0,
+                                    albumId = albumIdStr,
+                                    index = 0,
                                 )
-                            )
-                            // Create album entity + mapping so local albums appear in library
-                            if (albumName.isNotBlank()) {
-                                insert(
-                                    AlbumEntity(
-                                        id = albumIdStr,
-                                        title = albumName,
-                                        thumbnailUrl = albumArtUri,
-                                        songCount = 1,
-                                        duration = (durationMs / 1000).toInt(),
-                                        year = if (year > 0) year else null,
-                                        isLocal = true,
-                                        inLibrary = java.time.LocalDateTime.now(),
-                                    )
-                                )
-                                insert(
-                                    SongAlbumMap(
-                                        songId = songId,
-                                        albumId = albumIdStr,
-                                        index = 0,
+                            } else null,
+                        )
+                    )
+                    if (pendingBatch.size >= 50) {
+                        flushPendingBatch()
+                    }
+                }
+            }
+            }
+            flushPendingBatch()
+
+            val existingLocalSongs = if (queriedAnyCollection) database.localSongsByRowIdAsc().first() else emptyList()
+            if (queriedAnyCollection) {
+                val staleSongs = existingLocalSongs.filter { it.id !in foundSongIds }
+                if (staleSongs.isNotEmpty()) {
+                    staleSongs.chunked(50).forEach { chunk ->
+                        runCatching {
+                            database.withTransaction {
+                                chunk.forEach { song -> delete(song.song) }
+                            }
+                        }
+                    }
+                }
+                database.albumsLocalByRowIdAsc().first().forEach { album ->
+                    val songs = database.albumSongs(album.id).first()
+                    if (songs.isEmpty()) {
+                        runCatching { database.delete(album.album) }
+                    } else {
+                        val totalDuration = songs.sumOf { it.song.duration.coerceAtLeast(0) }
+                        if (album.album.songCount != songs.size || album.album.duration != totalDuration) {
+                            runCatching {
+                                database.update(
+                                    album.album.copy(
+                                        songCount = songs.size,
+                                        duration = totalDuration,
                                     )
                                 )
                             }
                         }
-                        newSongs++
-                    } catch (e: Exception) {
-                        Timber.tag("LocalAudioScanner").w(e, "Failed to insert $title")
                     }
                 }
-            }
+                database.artistsLocalByRowIdAsc().first().forEach { artist ->
+                    val songs = database.artistSongsByCreateDateAsc(artist.id).first()
+                    if (songs.isEmpty()) {
+                        runCatching { database.delete(artist.artist) }
+                    }
+                }
             }
 
             Timber.tag("LocalAudioScanner")

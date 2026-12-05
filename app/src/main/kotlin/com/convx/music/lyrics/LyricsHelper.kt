@@ -17,7 +17,9 @@ import com.convx.music.utils.NetworkConnectivityObserver
 import com.convx.music.utils.dataStore
 import com.convx.music.utils.reportException
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,8 +31,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import javax.inject.Singleton
 import timber.log.Timber
 
+@Singleton
 class LyricsHelper
 @Inject
 constructor(
@@ -63,18 +67,23 @@ constructor(
 
     private val cache = LruCache<String, List<LyricsResult>>(MAX_CACHE_SIZE)
     private val inFlightRequests = ConcurrentHashMap<String, Deferred<LyricsWithProvider>>()
+    private val helperScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var currentLyricsJob: Job? = null
 
     suspend fun getLyrics(mediaMetadata: MediaMetadata): LyricsWithProvider {
         val artistsString = mediaMetadata.artists.joinToString { it.name }
-        val artistTitleKey = "$artistsString ${mediaMetadata.title}".lowercase().replace(Regex("[^a-z0-9]"), "")
-        val cached = cache.get(mediaMetadata.id)?.firstOrNull() ?: cache.get(artistTitleKey)?.firstOrNull()
+        val providers = resolveLyricsProviders()
+        val providerOrderSig = providers.joinToString(",") { it.name }
+        val autoIdKey = buildAutoIdCacheKey(mediaMetadata.id, mediaMetadata.duration, providerOrderSig)
+        val artistTitleKey = buildCacheKey(artistsString, mediaMetadata.title, mediaMetadata.duration, providerOrderSig)
+        val cached = cache.get(autoIdKey)?.firstOrNull()
+            ?: artistTitleKey.takeIf { it.isNotEmpty() && mediaMetadata.duration > 0 }?.let { cache.get(it)?.firstOrNull() }
         if (cached != null && cached.lyrics != LYRICS_NOT_FOUND && cached.lyrics.isNotBlank()) {
             return LyricsWithProvider(cached.lyrics, cached.providerName)
         }
 
         // Single-flight deduplication: if this song is already being fetched, await the existing request
-        val existingDeferred = inFlightRequests[mediaMetadata.id]
+        val existingDeferred = inFlightRequests[autoIdKey]
         if (existingDeferred != null && existingDeferred.isActive) {
             return existingDeferred.await()
         }
@@ -87,19 +96,18 @@ constructor(
         }
         
         if (!isNetworkAvailable) {
-            return LyricsWithProvider(LYRICS_NOT_FOUND, "Unknown")
+            return LyricsWithProvider(LYRICS_NOT_FOUND, "Unknown", shouldPersistNotFound = false)
         }
 
-        val providers = resolveLyricsProviders()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val deferred = scope.async {
+        val isLocal = isLocalMediaId(mediaMetadata.id)
+        lateinit var deferred: Deferred<LyricsWithProvider>
+        deferred = helperScope.async(start = CoroutineStart.LAZY) {
             try {
-                var candidateFallback: LyricsWithProvider? = null
-
                 for (provider in providers) {
                     if (!provider.isEnabled(context)) continue
+                    if (isLocal && (provider === YouTubeLyricsProvider || provider === YouTubeSubtitleLyricsProvider)) continue
                     try {
-                        val result = withTimeoutOrNull(5000L) {
+                        val primaryResult = withTimeoutOrNull(8000L) {
                             provider.getLyrics(
                                 mediaMetadata.id,
                                 mediaMetadata.title,
@@ -107,62 +115,53 @@ constructor(
                                 mediaMetadata.duration,
                                 mediaMetadata.album?.title,
                             )
-                        } ?: withTimeoutOrNull(3000L) {
-                            // Fallback: title-only query if artist name had mismatch
-                            provider.getLyrics(
-                                mediaMetadata.id,
-                                mediaMetadata.title,
-                                "",
-                                mediaMetadata.duration,
-                                null,
-                            )
                         } ?: continue
 
-                        result.onSuccess { lyrics ->
+                        primaryResult.onSuccess { lyrics ->
                             if (lyrics.isNotBlank() && lyrics != LYRICS_NOT_FOUND) {
                                 val isSynced = lyrics.startsWith("[")
                                 if (isSynced && mediaMetadata.duration > 0 && !LyricsUtils.isValidLrcForDuration(lyrics, mediaMetadata.duration)) {
-                                    Timber.w("Lyrics from ${provider.name} failed strict duration validation for ${mediaMetadata.title} (dur: ${mediaMetadata.duration}s), holding as fallback and checking other providers...")
-                                    if (candidateFallback == null) {
-                                        candidateFallback = LyricsWithProvider(lyrics, provider.name)
-                                    }
+                                    Timber.w("Lyrics from ${provider.name} failed strict duration validation for ${mediaMetadata.title} (dur: ${mediaMetadata.duration}s), skipping...")
                                 } else {
                                     val found = LyricsWithProvider(lyrics, provider.name)
                                     val resultList = listOf(LyricsResult(provider.name, lyrics))
-                                    cache.put(mediaMetadata.id, resultList)
-                                    cache.put(artistTitleKey, resultList)
+                                    cache.put(autoIdKey, resultList)
+                                    if (artistTitleKey.isNotEmpty() && mediaMetadata.duration > 0) {
+                                        cache.put(artistTitleKey, resultList)
+                                    }
                                     return@async found
                                 }
                             }
                         }.onFailure {
+                            if (it is CancellationException) throw it
                             reportException(it)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         reportException(e)
                     }
                 }
 
-                if (candidateFallback != null) {
-                    Timber.d("No strictly matching provider lyrics found, using candidate fallback from ${candidateFallback.provider}")
-                    val resultList = listOf(LyricsResult(candidateFallback.provider, candidateFallback.lyrics))
-                    cache.put(mediaMetadata.id, resultList)
-                    cache.put(artistTitleKey, resultList)
-                    return@async candidateFallback
-                }
-
-                LyricsWithProvider(LYRICS_NOT_FOUND, "Unknown")
+                LyricsWithProvider(
+                    lyrics = LYRICS_NOT_FOUND,
+                    provider = "Unknown",
+                    shouldPersistNotFound = mediaMetadata.duration > 0,
+                )
             } finally {
-                inFlightRequests.remove(mediaMetadata.id)
+                inFlightRequests.remove(autoIdKey, deferred)
             }
         }
 
-        inFlightRequests[mediaMetadata.id] = deferred
-        val result = try {
-            deferred.await()
-        } finally {
-            scope.cancel()
+        val winner = inFlightRequests.compute(autoIdKey) { _, existing ->
+            if (existing != null && existing.isActive) existing else deferred
+        }!!
+        if (winner !== deferred) {
+            deferred.cancel()
+            return winner.await()
         }
-        return result
+        deferred.start()
+        return deferred.await()
     }
 
     suspend fun getAllLyrics(
@@ -175,8 +174,10 @@ constructor(
     ) {
         currentLyricsJob?.cancel()
 
-        val cacheKey = "$songArtists $songTitle".lowercase().replace(Regex("[^a-z0-9]"), "")
-        val cached = cache.get(mediaId) ?: cache.get(cacheKey)
+        val providers = resolveLyricsProviders()
+        val providerOrderSig = providers.joinToString(",") { it.name }
+        val manualCacheKey = "manual:${buildCacheKey(songArtists, songTitle, duration, providerOrderSig)}"
+        val cached = cache.get(manualCacheKey)
         if (cached != null && cached.size > 1) {
             cached.forEach { callback(it) }
             return
@@ -193,25 +194,28 @@ constructor(
             return
         }
 
+        val isLocal = isLocalMediaId(mediaId)
         val allResult = mutableListOf<LyricsResult>()
-        val providers = resolveLyricsProviders()
-        currentLyricsJob = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        currentLyricsJob = helperScope.launch {
             providers.forEach { provider ->
                 if (provider.isEnabled(context)) {
+                    if (isLocal && (provider === YouTubeLyricsProvider || provider === YouTubeSubtitleLyricsProvider)) {
+                        return@forEach
+                    }
                     try {
-                        provider.getAllLyrics(mediaId, songTitle, songArtists, duration, album) { lyrics ->
-                            val result = LyricsResult(provider.name, lyrics)
+                        provider.getAllLyricsResults(mediaId, songTitle, songArtists, duration, album) { result ->
                             allResult += result
                             callback(result)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         reportException(e)
                     }
                 }
             }
             if (allResult.isNotEmpty()) {
-                cache.put(cacheKey, allResult)
-                cache.put(mediaId, allResult)
+                cache.put(manualCacheKey, allResult)
             }
         }
 
@@ -223,23 +227,68 @@ constructor(
         currentLyricsJob = null
     }
 
+    fun cancelSearch() {
+        cancelCurrentLyricsJob()
+        inFlightRequests.values.forEach { it.cancel() }
+        inFlightRequests.clear()
+    }
+
     fun evictCache(mediaId: String? = null, artistTitleKey: String? = null) {
-        if (mediaId != null) cache.remove(mediaId)
-        if (artistTitleKey != null) cache.remove(artistTitleKey)
-        if (mediaId == null && artistTitleKey == null) cache.evictAll()
+        if (mediaId == null && artistTitleKey == null) {
+            cache.evictAll()
+            return
+        }
+        val normalized = artistTitleKey?.lowercase()?.filter { it.isLetterOrDigit() }?.takeIf { it.isNotEmpty() }
+        val keysToRemove = cache.snapshot().keys.filter { key ->
+            (mediaId != null && (key == mediaId || key.startsWith("auto:$mediaId:"))) ||
+                (artistTitleKey != null && key.contains(artistTitleKey)) ||
+                (normalized != null && key.contains(normalized))
+        }
+        keysToRemove.forEach { cache.remove(it) }
     }
 
     companion object {
-        private const val MAX_CACHE_SIZE = 10
+        private const val MAX_CACHE_SIZE = 20
+
+        internal fun isLocalMediaId(mediaId: String): Boolean =
+            mediaId.startsWith("local_") || mediaId.startsWith("content://") || mediaId.startsWith("file://")
+
+        internal fun buildAutoIdCacheKey(mediaId: String, duration: Int, providerOrder: String = ""): String =
+            "auto:$mediaId:$duration:$providerOrder"
+
+        fun buildCacheKey(
+            artists: String,
+            title: String,
+            duration: Int = -1,
+            providerOrder: String = "",
+        ): String {
+            val base = "$artists $title".lowercase().filter { it.isLetterOrDigit() }
+            if (base.isEmpty()) return ""
+            return if (duration > 0 || providerOrder.isNotEmpty()) {
+                "$base:$duration:$providerOrder"
+            } else {
+                base
+            }
+        }
     }
 }
 
 data class LyricsResult(
     val providerName: String,
     val lyrics: String,
+    val trackName: String? = null,
+    val artistName: String? = null,
+    val albumName: String? = null,
+    val durationSeconds: Int? = null,
+    val isWordSynced: Boolean = false,
+    val isSynced: Boolean = lyrics.startsWith("["),
+    val firstVocalSeconds: Double? = null,
+    val variantTag: String? = null,
+    val isAutoTempo: Boolean = false,
 )
 
 data class LyricsWithProvider(
     val lyrics: String,
     val provider: String,
+    val shouldPersistNotFound: Boolean = true,
 )

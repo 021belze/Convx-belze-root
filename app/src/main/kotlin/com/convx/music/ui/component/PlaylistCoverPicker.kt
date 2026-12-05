@@ -123,7 +123,10 @@ fun rememberPlaylistCoverPicker(
                         }
                         .onFailure {
                             if (it is ClientRequestException) {
-                                onError("${it.response.status.value} ${it.response.status.description}")
+                                val errorMsg = "${it.response.status.value} ${it.response.status.description}"
+                                withContext(Dispatchers.Main) {
+                                    onError(errorMsg)
+                                }
                             }
                             reportException(it)
                         }

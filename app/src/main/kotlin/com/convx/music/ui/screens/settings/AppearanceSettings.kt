@@ -6,123 +6,63 @@
 package com.convx.music.ui.screens.settings
 
 import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.app.Activity
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.content.Context
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.content.Intent
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.os.Build
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.core.content.edit
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.bounceClick
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Arrangement
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Column
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Row
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.Spacer
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.height
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.padding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.size
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.layout.windowInsetsPadding
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.rememberScrollState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.foundation.verticalScroll
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.ExperimentalMaterial3Api
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Icon
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.MaterialTheme
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.SnackbarHostState
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.GlassSwitchCompat as Switch
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.SwitchDefaults
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.Text
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TextButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBar
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.material3.TopAppBarScrollBehavior
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.Composable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.getValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableFloatStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.mutableStateOf
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.remember
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.runtime.setValue
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Alignment
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.Modifier
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.painterResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.res.stringResource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import androidx.navigation.NavController
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.LocalPlayerAwareWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.R
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.CanvasSource
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.CanvasSourceKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.CanvasThumbnailAnimationKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ChipSortTypeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.CropAlbumArtKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.DefaultOpenTabKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.DensityScale
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.DensityScaleKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.DynamicThemeKey
 import com.convx.music.constants.ForceTabletLayoutKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.EnableSettingsPopupKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.EnableHighRefreshRateKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.EnableLyricsThumbnailPlayPauseKey
 import com.convx.music.constants.OneTapFullscreenLyricsKey
 import com.convx.music.constants.FullscreenLyricsCollapseTopKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.IosOverscrollKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.GridItemSize
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.GridItemsSizeKey
 import com.convx.music.constants.GridCardHeightOverrideKey
 import com.convx.music.constants.GridColumnsOverrideKey
@@ -130,9 +70,7 @@ import com.convx.music.constants.GridSpacingKey
 import com.convx.music.ui.utils.GridCardHeightChoices
 import com.convx.music.ui.utils.HomeHeroCardHeightChoices
 import com.convx.music.ui.utils.HomeCardCornerRadiusChoices
-import com.convx.music.constants.SpeedDialColumnsOverrideKey
 import com.convx.music.constants.HomeHeroCardHeightOverrideKey
-import com.convx.music.constants.SpeedDialCardHeightOverrideKey
 import com.convx.music.constants.HomeCardCornerRadiusOverrideKey
 import com.convx.music.constants.HomeGridColumnsOverrideKey
 import com.convx.music.constants.HomeHeroCardEnabledKey
@@ -142,93 +80,39 @@ import com.convx.music.constants.ShowHomeFabKey
 import com.convx.music.ui.utils.GridColumnChoices
 import com.convx.music.ui.utils.GridSpacingChoices
 import androidx.compose.material3.Slider
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.HidePlayerThumbnailKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LibraryFilter
 import com.convx.music.constants.LibraryIconsOnlyKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.ListenTogetherInTopBarKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LyricsAnimationStyle
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LyricsAnimationStyleKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LyricsStandardBlurKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LyricsTextPositionKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.LyricsTextSizeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowCachedPlaylistKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowDownloadedPlaylistKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowLikedPlaylistKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowTopPlaylistKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowUploadedPlaylistKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.SlimNavBarKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.SwipeSensitivityKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.SwipeThumbnailKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SwipeLyricsKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SwipeToRemoveSongKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.SwipeToSongKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ThumbnailCornerRadiusKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.UseNewMiniPlayerDesignKey
 import com.convx.music.constants.MiniBarTabStyleKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.UseAppleMusicPlayerKey
-import com.convx.music.constants.UseNewPlayerDesignKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.ThumbnailCornerRadiusModal
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.DefaultDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.EnumDialog
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.IconButton
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsGroup
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.component.Material3SettingsItem
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberEnumPreference
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberPreference
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import kotlin.math.roundToInt
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.LyricsClickKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.AppleMusicLyricsBlurKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LyricsGlowEffectKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.LyricsLineSpacingKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.LyricsScrollKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.ShowAudioQualityBadgeKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.constants.MiniPlayerWaveformKey
-import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.constants.ShowCommentButtonKey
 import com.convx.music.constants.AppFont
 import com.convx.music.constants.SelectedFontKey
 
@@ -240,10 +124,7 @@ fun AppearanceSettings(
     activity: Activity,
     snackbarHostState: SnackbarHostState,
 ) {
-    val (_, _) = rememberPreference(UseNewMiniPlayerDesignKey, defaultValue = true)
     val (miniBarTabStyle, onMiniBarTabStyleChange) = rememberPreference(MiniBarTabStyleKey, defaultValue = false)
-    val (_, _) = rememberPreference(DynamicThemeKey, defaultValue = true)
-    val (useNewPlayerDesign, _) = rememberPreference(UseNewPlayerDesignKey, defaultValue = false)
     // DIY stickers have no equivalent slot in the ported Apple Music Player V17
     // layout, so its entry point is hidden rather than left dangling to a
     // customization that would silently never render.
@@ -260,6 +141,11 @@ fun AppearanceSettings(
         SelectedFontKey,
         defaultValue = AppFont.SYSTEM.value
     )
+    val (customFontName) = rememberPreference(
+        com.convx.music.constants.CustomFontNameKey,
+        defaultValue = ""
+    )
+    val isCustomFontActive = com.convx.music.ui.theme.rememberCustomFontFamily() != null
 
     val (libraryIconsOnly, onLibraryIconsOnlyChange) = rememberPreference(
         LibraryIconsOnlyKey,
@@ -299,34 +185,22 @@ fun AppearanceSettings(
         LyricsTextPositionKey,
         defaultValue = LyricsPosition.LEFT
     )
-    val (lyricsClick, onLyricsClickChange) = rememberPreference(LyricsClickKey, defaultValue = true)
     val (lyricsScroll, onLyricsScrollChange) = rememberPreference(
         LyricsScrollKey,
         defaultValue = true
     )
     val (lyricsAnimationStyle, onLyricsAnimationStyleChange) = rememberEnumPreference(
         LyricsAnimationStyleKey,
-        defaultValue = LyricsAnimationStyle.VIVIMUSIC_1
+        defaultValue = LyricsAnimationStyle.APPLE
     )
-    val (lyricsTextSize, onLyricsTextSizeChange) = rememberPreference(LyricsTextSizeKey, defaultValue = 30f)
-    val (lyricsLineSpacing, onLyricsLineSpacingChange) = rememberPreference(LyricsLineSpacingKey, defaultValue = 1.3f)
     val (lyricsGlowEffect, onLyricsGlowEffectChange) = rememberPreference(LyricsGlowEffectKey, defaultValue = true)
     val (appleMusicLyricsBlur, onAppleMusicLyricsBlurChange) = rememberPreference(AppleMusicLyricsBlurKey, defaultValue = true)
     val (lyricsStandardBlur, onLyricsStandardBlurChange) = rememberPreference(LyricsStandardBlurKey, defaultValue = false)
     val (swipeLyrics, onSwipeLyricsChange) = rememberPreference(SwipeLyricsKey, defaultValue = false)
-    val (enableLyricsThumbnailPlayPause, onEnableLyricsThumbnailPlayPauseChange) = rememberPreference(EnableLyricsThumbnailPlayPauseKey, defaultValue = false)
     val (oneTapFullscreenLyrics, onOneTapFullscreenLyricsChange) = rememberPreference(OneTapFullscreenLyricsKey, defaultValue = false)
     val (fullscreenLyricsCollapseTop, onFullscreenLyricsCollapseTopChange) = rememberPreference(FullscreenLyricsCollapseTopKey, defaultValue = true)
 
-    val (swipeThumbnail, onSwipeThumbnailChange) = rememberPreference(
-        SwipeThumbnailKey,
-        defaultValue = true
-    )
-    val (swipeSensitivity, onSwipeSensitivityChange) = rememberPreference(
-        SwipeSensitivityKey,
-        defaultValue = 0.73f
-    )
-    val (canvasThumbnailAnimation, onCanvasThumbnailAnimationChange) = rememberPreference(
+    val (canvasThumbnailAnimation, _) = rememberPreference(
         CanvasThumbnailAnimationKey,
         defaultValue = true
     )
@@ -336,12 +210,11 @@ fun AppearanceSettings(
     )
     val (gridItemSize, onGridItemSizeChange) = rememberEnumPreference(
         GridItemsSizeKey,
-        defaultValue = GridItemSize.SMALL
+        defaultValue = GridItemSize.BIG
     )
     val (gridColumnsOverride, onGridColumnsOverrideChange) = rememberPreference(GridColumnsOverrideKey, 0)
     val (gridCardHeightOverride, onGridCardHeightOverrideChange) = rememberPreference(GridCardHeightOverrideKey, 0)
     val (gridSpacing, onGridSpacingChange) = rememberPreference(GridSpacingKey, 16)
-    val (speedDialColumnsOverride, onSpeedDialColumnsOverrideChange) = rememberPreference(SpeedDialColumnsOverrideKey, 0)
     val (pureBlackHeroBackground, onPureBlackHeroBackgroundChange) = rememberPreference(PureBlackHeroBackgroundKey, false)
     val (showHomeFab, onShowHomeFabChange) = rememberPreference(ShowHomeFabKey, defaultValue = true)
     val (hideHomeFavoriteIcon, onHideHomeFavoriteIconChange) = rememberPreference(
@@ -349,7 +222,6 @@ fun AppearanceSettings(
         defaultValue = false
     )
     val (homeHeroCardHeightOverride, onHomeHeroCardHeightOverrideChange) = rememberPreference(HomeHeroCardHeightOverrideKey, 0)
-    val (speedDialCardHeightOverride, onSpeedDialCardHeightOverrideChange) = rememberPreference(SpeedDialCardHeightOverrideKey, 0)
     val (homeCardCornerRadiusOverride, onHomeCardCornerRadiusOverrideChange) = rememberPreference(HomeCardCornerRadiusOverrideKey, 0)
     val (homeHeroCardEnabled, onHomeHeroCardEnabledChange) = rememberPreference(HomeHeroCardEnabledKey, true)
     val (homeGridColumnsOverride, onHomeGridColumnsOverrideChange) = rememberPreference(HomeGridColumnsOverrideKey, 0)
@@ -365,17 +237,10 @@ fun AppearanceSettings(
     var showDensityScaleDialog by rememberSaveable { mutableStateOf(false) }
 
     val onDensityScaleChange: (Float) -> Unit = { newScale ->
-        setDensityScale(newScale)
-        sharedPreferences.edit {
-            putFloat("density_scale_factor", newScale)
-        }
+        val clamped = com.dpi.DensityScaler.syncScaleFactor(context, newScale)
+        setDensityScale(clamped)
         showRestartDialog = true
     }
-
-    val (listenTogetherInTopBar, onListenTogetherInTopBarChange) = rememberPreference(
-        ListenTogetherInTopBarKey,
-        defaultValue = true
-    )
 
     val (swipeToSong, onSwipeToSongChange) = rememberPreference(
         SwipeToSongKey,
@@ -407,10 +272,6 @@ fun AppearanceSettings(
         ShowUploadedPlaylistKey,
         defaultValue = true
     )
-    val (showCommentButton, onShowCommentButtonChange) = rememberPreference(
-        ShowCommentButtonKey,
-        defaultValue = true
-    )
 
     val (defaultChip, onDefaultChipChange) = rememberEnumPreference(
         key = ChipSortTypeKey,
@@ -422,14 +283,6 @@ fun AppearanceSettings(
     }
 
     var showLyricsAnimationStyleDialog by rememberSaveable {
-        mutableStateOf(false)
-    }
-
-    var showLyricsTextSizeDialog by rememberSaveable {
-        mutableStateOf(false)
-    }
-
-    var showLyricsLineSpacingDialog by rememberSaveable {
         mutableStateOf(false)
     }
 
@@ -533,10 +386,8 @@ fun AppearanceSettings(
                 TextButton(onClick = { showRestartDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = {
                     showRestartDialog = false
-                    val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                    intent?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                    context.startActivity(intent)
-                    Runtime.getRuntime().exit(0)
+                    com.dpi.DensityScaler.syncScaleFactor(context, densityScale)
+                    activity.recreate()
                 }) { Text(stringResource(R.string.restart)) }
             }
         ) {
@@ -587,8 +438,7 @@ fun AppearanceSettings(
             .windowInsetsPadding(LocalPlayerAwareWindowInsets.current)
             .padding(horizontal = 16.dp),
     ) {
-        item(key = "all_appearance_settings") {
-            Column {
+        item(key = "group_theme_colors") {
         Material3SettingsGroup(
             title = stringResource(R.string.theme_colors),
             items = listOfNotNull(
@@ -601,12 +451,16 @@ fun AppearanceSettings(
                     icon = painterResource(R.drawable.alphabet_cyrillic),
                     title = { Text(stringResource(R.string.app_font)) },
                     description = {
-                        val fontLabel = when (AppFont.fromValue(selectedFontValue)) {
-                            AppFont.SYSTEM -> stringResource(R.string.font_system)
-                            AppFont.GOOGLE_SANS -> stringResource(R.string.font_google_sans)
-                            AppFont.SANS_FLEX -> stringResource(R.string.font_sans_flex)
-                            AppFont.OUTFIT -> stringResource(R.string.font_outfit)
-                            AppFont.PLUS_JAKARTA_SANS -> stringResource(R.string.font_plus_jakarta_sans)
+                        val fontLabel = if (isCustomFontActive) {
+                            customFontName.ifEmpty { stringResource(R.string.custom_font) }
+                        } else {
+                            when (AppFont.fromValue(selectedFontValue)) {
+                                AppFont.SYSTEM -> stringResource(R.string.font_system)
+                                AppFont.GOOGLE_SANS,
+                                AppFont.SANS_FLEX -> stringResource(R.string.font_google_sans)
+                                AppFont.OUTFIT -> stringResource(R.string.font_outfit)
+                                AppFont.PLUS_JAKARTA_SANS -> stringResource(R.string.font_plus_jakarta_sans)
+                            }
                         }
                         Text(fontLabel)
                     },
@@ -639,6 +493,9 @@ fun AppearanceSettings(
             )
         )
 
+        }
+
+        item(key = "group_liquid_glass") {
         Spacer(modifier = Modifier.height(27.dp))
 
         Material3SettingsGroup(
@@ -651,7 +508,9 @@ fun AppearanceSettings(
                 )
             )
         )
+        }
 
+        item(key = "group_appearance") {
         Spacer(modifier = Modifier.height(27.dp))
 
         Material3SettingsGroup(
@@ -775,6 +634,9 @@ fun AppearanceSettings(
             }
         )
 
+        }
+
+        item(key = "group_player") {
         Spacer(modifier = Modifier.height(27.dp))
 
         val (thumbnailCornerRadius, onThumbnailCornerRadiusChange) = rememberPreference(
@@ -918,36 +780,13 @@ fun AppearanceSettings(
                         } else {
                             when (canvasSource) {
                                 CanvasSource.AUTO -> stringResource(R.string.canvas_source_auto)
-                                CanvasSource.ECHO_MUSIC -> stringResource(R.string.canvas_source_echo_music)
                                 CanvasSource.APPLE_MUSIC -> stringResource(R.string.canvas_source_apple_music)
-                                CanvasSource.VIVIMUSIC -> stringResource(R.string.canvas_source_vivimusic)
                                 CanvasSource.TIDAL -> stringResource(R.string.canvas_source_tidal)
                             }
                         }
                         Text(summary)
                     },
                     onClick = { navController.navigate("settings/appearance/canvas") }
-                ),
-                Material3SettingsItem(
-                    icon = painterResource(R.drawable.chat_msg),
-                    title = { Text(stringResource(R.string.show_comment_button)) },
-                    description = { Text(stringResource(R.string.show_comment_button_description)) },
-                    trailingContent = {
-                        Switch(
-                            checked = showCommentButton,
-                            onCheckedChange = onShowCommentButtonChange,
-                            thumbContent = {
-                                Icon(
-                                    painter = painterResource(
-                                        id = if (showCommentButton) R.drawable.check else R.drawable.close
-                                    ),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = { onShowCommentButtonChange(!showCommentButton) }
                 )
             )
         )
@@ -962,7 +801,9 @@ fun AppearanceSettings(
                 }
             )
         }
+        }
 
+        item(key = "group_lyrics") {
         Spacer(modifier = Modifier.height(27.dp))
 
         Material3SettingsGroup(
@@ -1024,7 +865,10 @@ fun AppearanceSettings(
                     },
                     onClick = { onLyricsGlowEffectChange(!lyricsGlowEffect) }
                 ),
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lyricsAnimationStyle == LyricsAnimationStyle.VIVIMUSIC_1) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    (lyricsAnimationStyle == LyricsAnimationStyle.VIVIMUSIC_1 ||
+                        lyricsAnimationStyle == LyricsAnimationStyle.METRO_LYRICS)
+                ) {
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.lyrics),
                         title = { Text(stringResource(R.string.apple_music_lyrics_blur)) },
@@ -1047,11 +891,13 @@ fun AppearanceSettings(
                         onClick = { onAppleMusicLyricsBlurChange(!appleMusicLyricsBlur) }
                     )
                 } else null,
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    lyricsAnimationStyle != LyricsAnimationStyle.METRO_LYRICS
+                ) {
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.lyrics),
                         title = { Text(stringResource(R.string.standard_lyrics_blur)) },
-                        description = { Text(stringResource(R.string.apple_music_lyrics_blur_desc)) },
+                        description = { Text(stringResource(R.string.standard_lyrics_blur_desc)) },
                         trailingContent = {
                             Switch(
                                 checked = lyricsStandardBlur,
@@ -1090,7 +936,7 @@ fun AppearanceSettings(
                     },
                     onClick = { onLyricsScrollChange(!lyricsScroll) }
                 ),
-                Material3SettingsItem(
+                if (!useAppleMusicPlayer) Material3SettingsItem(
                     icon = painterResource(R.drawable.swipe),
                     title = { Text(stringResource(R.string.lyrics_swipe_to_change_song)) },
                     description = { Text(stringResource(R.string.lyrics_swipe_to_change_song_desc)) },
@@ -1110,29 +956,8 @@ fun AppearanceSettings(
                         )
                     },
                     onClick = { onSwipeLyricsChange(!swipeLyrics) }
-                ),
-                Material3SettingsItem(
-                    icon = painterResource(R.drawable.play),
-                    title = { Text(stringResource(R.string.lyrics_thumbnail_play_pause)) },
-                    description = { Text(stringResource(R.string.lyrics_thumbnail_play_pause_desc)) },
-                    trailingContent = {
-                        Switch(
-                            checked = enableLyricsThumbnailPlayPause,
-                            onCheckedChange = onEnableLyricsThumbnailPlayPauseChange,
-                            thumbContent = {
-                                Icon(
-                                    painter = painterResource(
-                                        id = if (enableLyricsThumbnailPlayPause) R.drawable.check else R.drawable.close
-                                    ),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                )
-                            }
-                        )
-                    },
-                    onClick = { onEnableLyricsThumbnailPlayPauseChange(!enableLyricsThumbnailPlayPause) }
-                ),
-                Material3SettingsItem(
+                ) else null,
+                if (!useAppleMusicPlayer) Material3SettingsItem(
                     icon = painterResource(R.drawable.fullscreen),
                     title = { Text(stringResource(R.string.one_tap_fullscreen_lyrics)) },
                     description = { Text(stringResource(R.string.one_tap_fullscreen_lyrics_desc)) },
@@ -1152,8 +977,8 @@ fun AppearanceSettings(
                         )
                     },
                     onClick = { onOneTapFullscreenLyricsChange(!oneTapFullscreenLyrics) }
-                ),
-                Material3SettingsItem(
+                ) else null,
+                if (!useAppleMusicPlayer) Material3SettingsItem(
                     icon = painterResource(R.drawable.expand_more),
                     title = { Text(stringResource(R.string.fullscreen_lyrics_collapse_top)) },
                     description = { Text(stringResource(R.string.fullscreen_lyrics_collapse_top_desc)) },
@@ -1173,10 +998,12 @@ fun AppearanceSettings(
                         )
                     },
                     onClick = { onFullscreenLyricsCollapseTopChange(!fullscreenLyricsCollapseTop) }
-                )
+                ) else null
             )
         )
+        }
 
+        item(key = "group_misc") {
         Spacer(modifier = Modifier.height(27.dp))
 
         Material3SettingsGroup(
@@ -1276,6 +1103,9 @@ fun AppearanceSettings(
             )
         )
 
+        }
+
+        item(key = "group_grid_and_cards") {
         Spacer(modifier = Modifier.height(27.dp))
 
         Material3SettingsGroup(
@@ -1348,87 +1178,40 @@ fun AppearanceSettings(
                     icon = painterResource(R.drawable.grid_view),
                     title = { Text(stringResource(R.string.grid_columns)) },
                     description = {
-                        Column {
-                            Text(
-                                text = if (gridColumnsOverride == 0) {
-                                    stringResource(R.string.auto)
-                                } else {
-                                    gridColumnsOverride.toString()
-                                }
-                            )
-                            Slider(
-                                value = GridColumnChoices.indexOf(gridColumnsOverride).coerceAtLeast(0).toFloat(),
-                                onValueChange = {
-                                    onGridColumnsOverrideChange(GridColumnChoices[it.roundToInt()])
-                                },
-                                steps = GridColumnChoices.size - 2,
-                                valueRange = 0f..(GridColumnChoices.size - 1).toFloat(),
-                            )
-                        }
+                        DiscreteChoiceSlider(
+                            choices = GridColumnChoices,
+                            selectedValue = gridColumnsOverride,
+                            onCommit = onGridColumnsOverrideChange,
+                            valueLabel = { value ->
+                                if (value == 0) stringResource(R.string.auto) else value.toString()
+                            },
+                        )
                     },
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.grid_view),
                     title = { Text(stringResource(R.string.grid_card_height)) },
                     description = {
-                        Column {
-                            Text(
-                                text = if (gridCardHeightOverride == 0) {
-                                    stringResource(R.string.auto)
-                                } else {
-                                    "${gridCardHeightOverride}dp"
-                                }
-                            )
-                            Slider(
-                                value = GridCardHeightChoices.indexOf(gridCardHeightOverride).coerceAtLeast(0).toFloat(),
-                                onValueChange = {
-                                    onGridCardHeightOverrideChange(GridCardHeightChoices[it.roundToInt()])
-                                },
-                                steps = GridCardHeightChoices.size - 2,
-                                valueRange = 0f..(GridCardHeightChoices.size - 1).toFloat(),
-                            )
-                        }
+                        DiscreteChoiceSlider(
+                            choices = GridCardHeightChoices,
+                            selectedValue = gridCardHeightOverride,
+                            onCommit = onGridCardHeightOverrideChange,
+                            valueLabel = { value ->
+                                if (value == 0) stringResource(R.string.auto) else "${value}dp"
+                            },
+                        )
                     },
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.grid_view),
                     title = { Text(stringResource(R.string.grid_spacing)) },
                     description = {
-                        Column {
-                            Text(text = "${gridSpacing}dp")
-                            Slider(
-                                value = GridSpacingChoices.indexOf(gridSpacing).coerceAtLeast(0).toFloat(),
-                                onValueChange = {
-                                    onGridSpacingChange(GridSpacingChoices[it.roundToInt()])
-                                },
-                                steps = GridSpacingChoices.size - 2,
-                                valueRange = 0f..(GridSpacingChoices.size - 1).toFloat(),
-                            )
-                        }
-                    },
-                ),
-                Material3SettingsItem(
-                    icon = painterResource(R.drawable.grid_view),
-                    title = { Text(stringResource(R.string.speed_dial_columns)) },
-                    description = {
-                        val speedDialChoices = remember { listOf(0, 3, 4, 5, 6) }
-                        Column {
-                            Text(
-                                text = if (speedDialColumnsOverride == 0) {
-                                    stringResource(R.string.auto)
-                                } else {
-                                    speedDialColumnsOverride.toString()
-                                }
-                            )
-                            Slider(
-                                value = speedDialChoices.indexOf(speedDialColumnsOverride).coerceAtLeast(0).toFloat(),
-                                onValueChange = {
-                                    onSpeedDialColumnsOverrideChange(speedDialChoices[it.roundToInt()])
-                                },
-                                steps = speedDialChoices.size - 2,
-                                valueRange = 0f..(speedDialChoices.size - 1).toFloat(),
-                            )
-                        }
+                        DiscreteChoiceSlider(
+                            choices = GridSpacingChoices,
+                            selectedValue = gridSpacing,
+                            onCommit = onGridSpacingChange,
+                            valueLabel = { value -> "${value}dp" },
+                        )
                     },
                 ),
                 Material3SettingsItem(
@@ -1448,97 +1231,49 @@ fun AppearanceSettings(
                     title = { Text(stringResource(R.string.home_grid_columns)) },
                     description = {
                         val homeGridChoices = remember { listOf(0, 2, 3, 4) }
-                        Column {
-                            Text(
-                                text = if (homeGridColumnsOverride == 0) {
-                                    stringResource(R.string.auto)
-                                } else {
-                                    homeGridColumnsOverride.toString()
-                                }
-                            )
-                            Slider(
-                                value = homeGridChoices.indexOf(homeGridColumnsOverride).coerceAtLeast(0).toFloat(),
-                                onValueChange = {
-                                    onHomeGridColumnsOverrideChange(homeGridChoices[it.roundToInt()])
-                                },
-                                steps = homeGridChoices.size - 2,
-                                valueRange = 0f..(homeGridChoices.size - 1).toFloat(),
-                            )
-                        }
+                        DiscreteChoiceSlider(
+                            choices = homeGridChoices,
+                            selectedValue = homeGridColumnsOverride,
+                            onCommit = onHomeGridColumnsOverrideChange,
+                            valueLabel = { value ->
+                                if (value == 0) stringResource(R.string.auto) else value.toString()
+                            },
+                        )
                     },
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.grid_view),
                     title = { Text(stringResource(R.string.home_hero_card_height)) },
                     description = {
-                        Column {
-                            Text(
-                                text = if (homeHeroCardHeightOverride == 0) {
-                                    stringResource(R.string.auto)
-                                } else {
-                                    "${homeHeroCardHeightOverride}dp"
-                                }
-                            )
-                            Slider(
-                                value = HomeHeroCardHeightChoices.indexOf(homeHeroCardHeightOverride).coerceAtLeast(0).toFloat(),
-                                onValueChange = {
-                                    onHomeHeroCardHeightOverrideChange(HomeHeroCardHeightChoices[it.roundToInt()])
-                                },
-                                steps = HomeHeroCardHeightChoices.size - 2,
-                                valueRange = 0f..(HomeHeroCardHeightChoices.size - 1).toFloat(),
-                            )
-                        }
-                    },
-                ),
-                Material3SettingsItem(
-                    icon = painterResource(R.drawable.grid_view),
-                    title = { Text(stringResource(R.string.speed_dial_card_height)) },
-                    description = {
-                        Column {
-                            Text(
-                                text = if (speedDialCardHeightOverride == 0) {
-                                    stringResource(R.string.auto)
-                                } else {
-                                    "${speedDialCardHeightOverride}dp"
-                                }
-                            )
-                            Slider(
-                                value = GridCardHeightChoices.indexOf(speedDialCardHeightOverride).coerceAtLeast(0).toFloat(),
-                                onValueChange = {
-                                    onSpeedDialCardHeightOverrideChange(GridCardHeightChoices[it.roundToInt()])
-                                },
-                                steps = GridCardHeightChoices.size - 2,
-                                valueRange = 0f..(GridCardHeightChoices.size - 1).toFloat(),
-                            )
-                        }
+                        DiscreteChoiceSlider(
+                            choices = HomeHeroCardHeightChoices,
+                            selectedValue = homeHeroCardHeightOverride,
+                            onCommit = onHomeHeroCardHeightOverrideChange,
+                            valueLabel = { value ->
+                                if (value == 0) stringResource(R.string.auto) else "${value}dp"
+                            },
+                        )
                     },
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.grid_view),
                     title = { Text(stringResource(R.string.home_card_corner_radius)) },
                     description = {
-                        Column {
-                            Text(
-                                text = if (homeCardCornerRadiusOverride == 0) {
-                                    stringResource(R.string.auto)
-                                } else {
-                                    "${homeCardCornerRadiusOverride}dp"
-                                }
-                            )
-                            Slider(
-                                value = HomeCardCornerRadiusChoices.indexOf(homeCardCornerRadiusOverride).coerceAtLeast(0).toFloat(),
-                                onValueChange = {
-                                    onHomeCardCornerRadiusOverrideChange(HomeCardCornerRadiusChoices[it.roundToInt()])
-                                },
-                                steps = HomeCardCornerRadiusChoices.size - 2,
-                                valueRange = 0f..(HomeCardCornerRadiusChoices.size - 1).toFloat(),
-                            )
-                        }
+                        DiscreteChoiceSlider(
+                            choices = HomeCardCornerRadiusChoices,
+                            selectedValue = homeCardCornerRadiusOverride,
+                            onCommit = onHomeCardCornerRadiusOverrideChange,
+                            valueLabel = { value ->
+                                if (value == 0) stringResource(R.string.auto) else "${value}dp"
+                            },
+                        )
                     },
                 ),
             )
         )
+        }
 
+        item(key = "group_auto_playlists") {
         Spacer(modifier = Modifier.height(27.dp))
 
         Material3SettingsGroup(
@@ -1647,7 +1382,6 @@ fun AppearanceSettings(
             )
         )
         Spacer(modifier = Modifier.height(88.dp))
-            }
         }
     }
 
@@ -1689,4 +1423,31 @@ enum class LyricsPosition {
 enum class PlayerTextAlignment {
     SIDED,
     CENTER,
+}
+
+@Composable
+private fun DiscreteChoiceSlider(
+    choices: List<Int>,
+    selectedValue: Int,
+    onCommit: (Int) -> Unit,
+    valueLabel: @Composable (Int) -> String,
+) {
+    val persistedIndex = choices.indexOf(selectedValue).coerceAtLeast(0)
+    var draftIndex by remember(selectedValue) { mutableStateOf(persistedIndex) }
+    val displayValue = choices.getOrElse(draftIndex) { selectedValue }
+    Column {
+        Text(text = valueLabel(displayValue))
+        Slider(
+            value = draftIndex.toFloat(),
+            onValueChange = { draftIndex = it.roundToInt().coerceIn(0, choices.lastIndex) },
+            onValueChangeFinished = {
+                val committed = choices.getOrElse(draftIndex) { selectedValue }
+                if (committed != selectedValue) {
+                    onCommit(committed)
+                }
+            },
+            steps = (choices.size - 2).coerceAtLeast(0),
+            valueRange = 0f..(choices.size - 1).coerceAtLeast(1).toFloat(),
+        )
+    }
 }

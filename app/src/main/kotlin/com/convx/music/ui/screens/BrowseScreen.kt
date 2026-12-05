@@ -9,6 +9,7 @@ package com.convx.music.ui.screens
  
  import androidx.compose.foundation.layout.asPaddingValues
  import androidx.compose.foundation.lazy.grid.GridCells
+ import androidx.compose.foundation.lazy.grid.GridItemSpan
  import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
  import androidx.compose.foundation.lazy.grid.items
  import androidx.compose.material3.ExperimentalMaterial3Api
@@ -21,20 +22,26 @@ package com.convx.music.ui.screens
  import androidx.compose.runtime.getValue
  import androidx.compose.runtime.rememberCoroutineScope
  import androidx.compose.ui.Modifier
+ import androidx.compose.ui.input.nestedscroll.nestedScroll
  import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.res.stringResource
  import androidx.compose.ui.unit.dp
  import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
  import androidx.navigation.NavController
  import com.music.innertube.models.AlbumItem
  import com.music.innertube.models.ArtistItem
  import com.music.innertube.models.PlaylistItem
+ import com.music.innertube.models.SongItem
  import com.convx.music.LocalPlayerAwareWindowInsets
  import com.convx.music.LocalPlayerConnection
  import com.convx.music.R
+ import com.convx.music.models.toMediaMetadata
+ import com.convx.music.playback.queues.YouTubeQueue
 import com.convx.music.ui.utils.rememberGridColumns
  import com.convx.music.constants.GridItemSize
  import com.convx.music.constants.GridItemsSizeKey
  import com.convx.music.constants.GridThumbnailHeight
+ import com.convx.music.ui.component.EmptyPlaceholder
  import com.convx.music.ui.component.IconButton
  import com.convx.music.ui.component.LocalMenuState
  import com.convx.music.ui.component.YouTubeGridItem
@@ -43,12 +50,11 @@ import com.convx.music.ui.utils.rememberGridColumns
  import com.convx.music.ui.menu.YouTubeAlbumMenu
  import com.convx.music.ui.menu.YouTubeArtistMenu
  import com.convx.music.ui.menu.YouTubePlaylistMenu
+ import com.convx.music.ui.menu.YouTubeSongMenu
  import com.convx.music.ui.utils.backToMain
  import com.convx.music.ui.utils.bounceClick
 import com.convx.music.ui.utils.appTopBarWindowInsets
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.combinedBounceClick
-import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.utils.rememberEnumPreference
  import com.convx.music.viewmodels.BrowseViewModel
 
@@ -73,15 +79,35 @@ import com.convx.music.utils.rememberEnumPreference
  
      LazyVerticalGrid(
          columns = rememberGridColumns(),
-         contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()
+         contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
+         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
      ) {
-         items?.let { items ->
+         val currentItems = items
+         if (currentItems == null) {
+             items(8) {
+                 ShimmerHost {
+                     GridItemPlaceHolder(fillMaxWidth = true)
+                 }
+             }
+         } else if (currentItems.isEmpty()) {
+             item(span = { GridItemSpan(maxLineSpan) }) {
+                 EmptyPlaceholder(
+                     icon = R.drawable.music_note,
+                     text = stringResource(R.string.no_results_found),
+                 )
+             }
+         } else {
              items(
-                 items = items.distinctBy { it.id },
+                 items = currentItems.distinctBy { it.id },
                  key = { it.id }
              ) { item ->
                  YouTubeGridItem(
                      item = item,
+                     isActive = when (item) {
+                         is SongItem -> mediaMetadata?.id == item.id
+                         is AlbumItem -> mediaMetadata?.album?.id == item.id
+                         else -> false
+                     },
                      isPlaying = isPlaying,
                      fillMaxWidth = true,
                      coroutineScope = coroutineScope,
@@ -92,8 +118,14 @@ import com.convx.music.utils.rememberEnumPreference
                                      is AlbumItem -> navController.navigate("album/${item.id}")
                                      is PlaylistItem -> navController.navigate("online_playlist/${item.id}")
                                      is ArtistItem -> navController.navigate("artist/${item.id}")
-                                     else -> {
-                                         // Do nothing
+                                     is SongItem -> {
+                                         if (item.id == mediaMetadata?.id) {
+                                             playerConnection.togglePlayPause()
+                                         } else {
+                                             playerConnection.playQueue(
+                                                 YouTubeQueue.radio(item.toMediaMetadata())
+                                             )
+                                         }
                                      }
                                  }
                              },
@@ -121,9 +153,13 @@ import com.convx.music.utils.rememberEnumPreference
                                                  onDismiss = menuState::dismiss
                                              )
                                          }
- 
-                                         else -> {
-                                             // Do nothing
+
+                                         is SongItem -> {
+                                             YouTubeSongMenu(
+                                                 song = item,
+                                                 navController = navController,
+                                                 onDismiss = menuState::dismiss
+                                             )
                                          }
                                      }
                                  }
@@ -131,19 +167,11 @@ import com.convx.music.utils.rememberEnumPreference
                          )
                  )
              }
- 
-             if (items.isEmpty()) {
-                 items(8) {
-                     ShimmerHost {
-                         GridItemPlaceHolder(fillMaxWidth = true)
-                     }
-                 }
-             }
          }
      }
  
      TopAppBar(
-            windowInsets = appTopBarWindowInsets(),
+         windowInsets = appTopBarWindowInsets(),
          title = { Text(title ?: "") },
          navigationIcon = {
              IconButton(
@@ -155,6 +183,7 @@ import com.convx.music.utils.rememberEnumPreference
                      contentDescription = null
                  )
              }
-         }
+         },
+         scrollBehavior = scrollBehavior,
      )
  }

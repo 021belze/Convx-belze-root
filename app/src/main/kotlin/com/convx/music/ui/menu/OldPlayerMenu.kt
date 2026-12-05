@@ -70,7 +70,6 @@ import com.convx.music.ui.component.NewActionGrid
 import com.convx.music.ui.component.SleepTimerDialog
 import com.convx.music.ui.component.VolumeSlider
 import com.convx.music.ui.theme.rememberGlobalAccentColors
-import com.convx.music.constants.EnableSaavnStreamingKey
 import com.convx.music.utils.makeTimeString
 import com.convx.music.utils.rememberPreference
 import kotlinx.coroutines.Dispatchers
@@ -115,10 +114,11 @@ fun OldPlayerMenu(
     val isListenTogetherGuest = canControlTogether?.value == false
 
     val currentSong by playerConnection.currentSong.collectAsState(initial = null)
-    val librarySong by database.song(mediaMetadata.id).collectAsState(initial = null)
+    val librarySong by remember(database, mediaMetadata.id) {
+        database.song(mediaMetadata.id)
+    }.collectAsState(initial = null)
     val repeatMode by playerConnection.repeatMode.collectAsState()
     val shuffleModeEnabled by playerConnection.shuffleModeEnabled.collectAsState()
-    val (saavnEnabled) = rememberPreference(EnableSaavnStreamingKey, defaultValue = false)
 
     val artists = remember(mediaMetadata.artists) {
         mediaMetadata.artists.filter { it.id != null }
@@ -161,14 +161,14 @@ fun OldPlayerMenu(
         }
     }
 
+    val isLocalTrack = librarySong?.song?.isLocal == true ||
+        mediaMetadata.id.startsWith("content://") ||
+        mediaMetadata.id.startsWith("file://")
+
     AddToPlaylistDialog(
         isVisible = showChoosePlaylistDialog,
-        onGetSong = { playlist ->
-            database.transaction { insert(mediaMetadata) }
-            coroutineScope.launch(Dispatchers.IO) {
-                playlist.playlist.browseId?.let { YouTube.addToPlaylist(it, mediaMetadata.id) }
-            }
-            onDismiss()
+        onGetSong = {
+            database.withTransaction { insert(mediaMetadata) }
             listOf(mediaMetadata.id)
         },
         onDismiss = { showChoosePlaylistDialog = false }
@@ -275,38 +275,38 @@ fun OldPlayerMenu(
         // Share & Playlist Add
         item {
             val startingRadioText = stringResource(R.string.starting_radio)
-            NewActionGrid(
-                actions = listOfNotNull(
-                    if (!isListenTogetherGuest) {
-                        NewAction(
-                            icon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.radio),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(32.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            text = stringResource(R.string.start_an_radio),
-                            onClick = {
-                                Toast.makeText(context, startingRadioText, Toast.LENGTH_SHORT).show()
-                                playerConnection.startRadioSeamlessly()
-                                onDismiss()
-                            }
-                        )
-                    } else null,
+            val quickActions = listOfNotNull(
+                if (!isListenTogetherGuest && !isLocalTrack) {
                     NewAction(
                         icon = {
                             Icon(
-                                painter = painterResource(R.drawable.playlist_add),
+                                painter = painterResource(R.drawable.radio),
                                 contentDescription = null,
                                 modifier = Modifier.size(32.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         },
-                        text = stringResource(R.string.add_to_an_playlist),
-                        onClick = { showChoosePlaylistDialog = true }
-                    ),
+                        text = stringResource(R.string.start_an_radio),
+                        onClick = {
+                            Toast.makeText(context, startingRadioText, Toast.LENGTH_SHORT).show()
+                            playerConnection.startRadioSeamlessly()
+                            onDismiss()
+                        }
+                    )
+                } else null,
+                NewAction(
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.playlist_add),
+                            contentDescription = null,
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    text = stringResource(R.string.add_to_an_playlist),
+                    onClick = { showChoosePlaylistDialog = true }
+                ),
+                if (!isLocalTrack) {
                     NewAction(
                         icon = {
                             Icon(
@@ -330,8 +330,11 @@ fun OldPlayerMenu(
                             onDismiss()
                         }
                     )
-                ),
-                columns = if (isListenTogetherGuest) 2 else 3,
+                } else null
+            )
+            NewActionGrid(
+                actions = quickActions,
+                columns = quickActions.size.coerceAtLeast(1),
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
             )
         }
@@ -364,61 +367,87 @@ fun OldPlayerMenu(
                     }
 
                     // Download
-                    when (download?.state) {
-                        Download.STATE_COMPLETED -> {
-                            add(
-                                Material3MenuItemData(
-                                    title = { Text(stringResource(R.string.remove_download)) },
-                                    icon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.offline),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    },
-                                    onClick = {
-                                        DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, mediaMetadata.id, false)
-                                        onDismiss()
-                                    }
+                    if (!isLocalTrack) {
+                        when (download?.state) {
+                            Download.STATE_COMPLETED -> {
+                                add(
+                                    Material3MenuItemData(
+                                        title = { Text(stringResource(R.string.remove_download)) },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.offline),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, mediaMetadata.id, false)
+                                            onDismiss()
+                                        }
+                                    )
                                 )
-                            )
-                        }
-                        Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
-                            add(
-                                Material3MenuItemData(
-                                    title = { Text(stringResource(R.string.downloading)) },
-                                    icon = {
-                                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                                    },
-                                    onClick = {
-                                        DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, mediaMetadata.id, false)
-                                        onDismiss()
-                                    }
+                            }
+                            Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
+                                add(
+                                    Material3MenuItemData(
+                                        title = { Text(stringResource(R.string.downloading)) },
+                                        icon = {
+                                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                        },
+                                        onClick = {
+                                            DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, mediaMetadata.id, false)
+                                            onDismiss()
+                                        }
+                                    )
                                 )
-                            )
-                        }
-                        else -> {
-                            add(
-                                Material3MenuItemData(
-                                    title = { Text(stringResource(R.string.action_download)) },
-                                    icon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.download),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    },
-                                    onClick = {
-                                        database.transaction { insert(mediaMetadata) }
-                                        val downloadRequest = DownloadRequest.Builder(mediaMetadata.id, mediaMetadata.id.toUri())
-                                            .setCustomCacheKey(mediaMetadata.id)
-                                            .setData(mediaMetadata.title.toByteArray())
-                                            .build()
-                                        DownloadService.sendAddDownload(context, ExoDownloadService::class.java, downloadRequest, false)
-                                        onDismiss()
-                                    }
+                            }
+                            Download.STATE_FAILED -> {
+                                add(
+                                    Material3MenuItemData(
+                                        title = { Text(stringResource(R.string.download_failed)) },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.error),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            database.transaction { insert(mediaMetadata) }
+                                            val downloadRequest = DownloadRequest.Builder(mediaMetadata.id, mediaMetadata.id.toUri())
+                                                .setCustomCacheKey(mediaMetadata.id)
+                                                .setData(mediaMetadata.title.toByteArray())
+                                                .build()
+                                            DownloadService.sendAddDownload(context, ExoDownloadService::class.java, downloadRequest, false)
+                                            onDismiss()
+                                        }
+                                    )
                                 )
-                            )
+                            }
+                            else -> {
+                                add(
+                                    Material3MenuItemData(
+                                        title = { Text(stringResource(R.string.action_download)) },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.download),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            database.transaction { insert(mediaMetadata) }
+                                            val downloadRequest = DownloadRequest.Builder(mediaMetadata.id, mediaMetadata.id.toUri())
+                                                .setCustomCacheKey(mediaMetadata.id)
+                                                .setData(mediaMetadata.title.toByteArray())
+                                                .build()
+                                            DownloadService.sendAddDownload(context, ExoDownloadService::class.java, downloadRequest, false)
+                                            onDismiss()
+                                        }
+                                    )
+                                )
+                            }
                         }
                     }
 
@@ -483,12 +512,7 @@ fun OldPlayerMenu(
                         Material3MenuItemData(
                             title = { Text(text = stringResource(R.string.retry_stream)) },
                             description = {
-                                Text(
-                                    text = if (saavnEnabled)
-                                        stringResource(R.string.retry_stream_desc_saavn)
-                                    else
-                                        stringResource(R.string.retry_stream_desc_yt)
-                                )
+                                Text(text = stringResource(R.string.retry_stream_desc_yt))
                             },
                             icon = {
                                 Icon(
@@ -674,14 +698,9 @@ fun OldPlayerMenu(
                                 )
                             },
                             onClick = {
-                                // Epik A: dismiss menu and collapse player first so the
-                                // equalizer dialog isn't hidden behind the expanded sheet.
+                                navController.navigate("equalizer")
+                                playerBottomSheetState.collapseSoft()
                                 onDismiss()
-                                coroutineScope.launch {
-                                    playerBottomSheetState.collapseSoft()
-                                    delay(160L)
-                                    navController.navigate("equalizer")
-                                }
                             }
                         )
                     )

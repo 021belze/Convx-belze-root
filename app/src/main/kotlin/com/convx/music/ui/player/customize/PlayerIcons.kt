@@ -100,7 +100,9 @@ value class PlayerIconSet(val overrides: Map<PlayerIconSlot, PlayerIconOverride>
             val map = buildMap {
                 PlayerIconSlot.entries.forEach { slot ->
                     val entry = obj.optJSONObject(slot.name) ?: return@forEach
-                    val file = entry.optString("file").takeIf { it.isNotEmpty() } ?: return@forEach
+                    val file = entry.optString("file")
+                        .takeIf { com.convx.music.utils.preset.PresetStore.isSafeSingleFileName(it) }
+                        ?: return@forEach
                     put(slot, PlayerIconOverride(file, entry.optBoolean("tint", false)))
                 }
             }
@@ -118,8 +120,13 @@ object PlayerIconStore {
     fun v2Dir(context: Context): File =
         File(context.filesDir, "v2_player_icons").apply { mkdirs() }
 
-    fun fileFor(context: Context, override: PlayerIconOverride, isV2: Boolean = false): File =
-        File(if (isV2) v2Dir(context) else dir(context), override.fileName)
+    fun fileFor(context: Context, override: PlayerIconOverride, isV2: Boolean = false): File {
+        val baseDir = if (isV2) v2Dir(context) else dir(context)
+        val safeName = override.fileName.takeIf {
+            com.convx.music.utils.preset.PresetStore.isSafeSingleFileName(it)
+        } ?: "__invalid__"
+        return File(baseDir, safeName)
+    }
 
     /** [key] selects which control set to read — the classic player's or the V2 player's. */
     fun load(
@@ -158,7 +165,15 @@ fun rememberPlayerIcon(slot: PlayerIconSlot): PlayerIconPainter {
     val override = set.overrides[slot]
 
     val file = remember(override) {
-        override?.let { PlayerIconStore.fileFor(context, it, slot.isV2) }?.takeIf { it.isFile }
+        val safeOverride = override?.takeIf {
+            com.convx.music.utils.preset.PresetStore.isSafeSingleFileName(it.fileName)
+        }
+        val baseDir = if (slot.isV2) PlayerIconStore.v2Dir(context) else PlayerIconStore.dir(context)
+        val basePrefix = runCatching { baseDir.canonicalPath + File.separator }.getOrNull()
+        safeOverride?.let { PlayerIconStore.fileFor(context, it, slot.isV2) }?.takeIf { resolvedFile ->
+            resolvedFile.isFile &&
+                (basePrefix == null || runCatching { resolvedFile.canonicalPath.startsWith(basePrefix) }.getOrDefault(false))
+        }
     }
 
     if (file == null) {

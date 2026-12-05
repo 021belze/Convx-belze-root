@@ -139,8 +139,8 @@ fun LibraryArtistsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (ytmSync) {
+    LaunchedEffect(ytmSync, localOnly) {
+        if (ytmSync && !localOnly) {
             withContext(Dispatchers.IO) {
                 viewModel.sync()
             }
@@ -169,6 +169,8 @@ fun LibraryArtistsScreen(
         }
     }
 
+    val visibleArtists = remember(artists) { artists.distinctBy { it.id } }
+
     val headerContent = @Composable {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -194,8 +196,8 @@ fun LibraryArtistsScreen(
             Text(
                 text = pluralStringResource(
                     R.plurals.n_artist,
-                    artists.size,
-                    artists.size
+                    visibleArtists.size,
+                    visibleArtists.size
                 ),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.secondary,
@@ -230,10 +232,6 @@ fun LibraryArtistsScreen(
             }
         }
     }
-
-    // Hoisted: both view types de-duped the same list separately, and the scroll rail
-    // needs the resulting count too.
-    val visibleArtists = remember(artists) { artists.distinctBy { it.id } }
 
     Box(
         modifier = Modifier.fillMaxSize(),

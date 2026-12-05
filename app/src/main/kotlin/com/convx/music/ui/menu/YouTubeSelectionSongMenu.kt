@@ -118,47 +118,15 @@ fun YouTubeSelectionSongMenu(
         }
     }
 
-    AddToPlaylistDialogOnline(
+    AddToPlaylistDialog(
         isVisible = showChoosePlaylistDialog,
-        songs = remember { 
-            songSelection.map { song ->
-                // Convert SongItem to Song entity
-                val metadata = song.toMediaMetadata()
-                com.convx.music.db.entities.Song(
-                    song = com.convx.music.db.entities.SongEntity(
-                        id = metadata.id,
-                        title = metadata.title,
-                        duration = metadata.duration,
-                        thumbnailUrl = metadata.thumbnailUrl,
-                        albumId = metadata.album?.id,
-                        albumName = metadata.album?.title,
-                        liked = metadata.liked,
-                        totalPlayTime = 0,
-                        inLibrary = metadata.inLibrary,
-                        isLocal = false,
-                        libraryAddToken = metadata.libraryAddToken,
-                        libraryRemoveToken = metadata.libraryRemoveToken
-                    ),
-                    artists = metadata.artists.map { artist ->
-                        com.convx.music.db.entities.ArtistEntity(
-                            id = artist.id ?: "",
-                            name = artist.name
-                        )
-                    },
-                    album = metadata.album?.let { album ->
-                        com.convx.music.db.entities.AlbumEntity(
-                            id = album.id,
-                            title = album.title,
-                            thumbnailUrl = metadata.thumbnailUrl, // Use song's thumbnail as album thumbnail
-                            songCount = 0,
-                            duration = 0
-                        )
-                    }
-                )
-            }.toMutableStateList()
+        onGetSong = {
+            val metadataList = songSelection.map { it.toMediaMetadata() }
+            database.withTransaction {
+                metadataList.forEach(::insert)
+            }
+            metadataList.map { it.id }
         },
-        onProgressStart = { },
-        onPercentageChange = { },
         onDismiss = {
             showChoosePlaylistDialog = false
         },

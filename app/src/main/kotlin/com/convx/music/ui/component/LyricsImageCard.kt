@@ -39,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
@@ -423,6 +424,7 @@ fun LyricsImageCard(
                         Image(
                             painter = painterResource(id = R.drawable.convx_logo),
                             contentDescription = null,
+                            colorFilter = ColorFilter.tint(mainTextColor),
                             modifier = Modifier
                                 .size(15.dp)
                                 .clip(CircleShape)

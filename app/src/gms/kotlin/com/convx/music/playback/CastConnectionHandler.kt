@@ -78,6 +78,7 @@ class CastConnectionHandler(
     val castVolume: StateFlow<Float> = _castVolume.asStateFlow()
     
     private var positionUpdateJob: Job? = null
+    private var loadMediaJob: Job? = null
     private var currentMediaId: String? = null
     private var lastCastItemId: Int = -1
     private var isReloadingQueue: Boolean = false
@@ -97,7 +98,7 @@ class CastConnectionHandler(
                                        playerState == MediaStatus.PLAYER_STATE_LOADING
                 _castIsBuffering.value = playerState == MediaStatus.PLAYER_STATE_BUFFERING || 
                                          playerState == MediaStatus.PLAYER_STATE_LOADING
-                _castDuration.value = client.streamDuration
+                _castDuration.value = client.streamDuration.coerceAtLeast(0L)
                 
                 // Check if the current Cast item changed (user skipped on Cast widget)
                 val currentItemId = mediaStatus?.currentItemId ?: -1
@@ -218,32 +219,41 @@ class CastConnectionHandler(
                 val lastMediaId = lastCastItem?.media?.customData?.optString("mediaId")
                 
                 // Find the index of the last Cast item in local player
-                var lastLocalIndex = -1
-                for (i in 0 until playerItemCount) {
-                    if (musicService.player.getMediaItemAt(i).mediaId == lastMediaId) {
-                        lastLocalIndex = i
-                        break
+                val nextMetadatas = withContext(Dispatchers.Main) {
+                    var lastLocalIndex = -1
+                    val player = musicService.player
+                    val count = minOf(playerItemCount, player.mediaItemCount)
+                    for (i in 0 until count) {
+                        if (player.getMediaItemAt(i).mediaId == lastMediaId) {
+                            lastLocalIndex = i
+                            break
+                        }
+                    }
+                    if (lastLocalIndex >= 0 && lastLocalIndex < count - 1) {
+                        val addCount = minOf(2, count - lastLocalIndex - 1)
+                        (1..addCount).mapNotNull { i -> player.getMediaItemAt(lastLocalIndex + i).metadata }
+                    } else {
+                        emptyList()
                     }
                 }
                 
                 // Add next items from local player
-                if (lastLocalIndex >= 0 && lastLocalIndex < playerItemCount - 1) {
+                if (nextMetadatas.isNotEmpty()) {
                     val itemsToAdd = mutableListOf<MediaQueueItem>()
-                    val addCount = minOf(2, playerItemCount - lastLocalIndex - 1)
-                    
-                    for (i in 1..addCount) {
-                        val nextItem = musicService.player.getMediaItemAt(lastLocalIndex + i)
-                        nextItem.metadata?.let { metadata ->
-                            buildMediaInfo(metadata)?.let { mediaInfo ->
-                                itemsToAdd.add(MediaQueueItem.Builder(mediaInfo).build())
-                            }
+                    for (metadata in nextMetadatas) {
+                        buildMediaInfo(metadata)?.let { mediaInfo ->
+                            itemsToAdd.add(MediaQueueItem.Builder(mediaInfo).build())
                         }
                     }
                     
                     if (itemsToAdd.isNotEmpty()) {
                         Timber.d("Appending ${itemsToAdd.size} items to Cast queue")
                         withContext(Dispatchers.Main) {
-                            client.queueAppendItem(itemsToAdd.first(), null)
+                            client.queueInsertItems(
+                                itemsToAdd.toTypedArray(),
+                                MediaQueueItem.INVALID_ITEM_ID,
+                                null,
+                            )
                         }
                     }
                 }
@@ -251,8 +261,11 @@ class CastConnectionHandler(
         } catch (e: Exception) {
             Timber.e(e, "Failed to extend Cast queue")
         } finally {
-            delay(500)
-            isReloadingQueue = false
+            try {
+                delay(500)
+            } finally {
+                isReloadingQueue = false
+            }
         }
     }
     
@@ -267,31 +280,41 @@ class CastConnectionHandler(
         isReloadingQueue = true
         scope.launch {
             try {
-                val player = musicService.player
-                val currentIndex = player.currentMediaItemIndex
-                val shuffleEnabled = player.shuffleModeEnabled
-                val timeline = player.currentTimeline
-                
+                val (prevMetadatas, nextMetadatas, shuffleEnabled, castRepeatMode) = withContext(Dispatchers.Main) {
+                    val player = musicService.player
+                    val currentIndex = player.currentMediaItemIndex
+                    val shuffle = player.shuffleModeEnabled
+                    val repeat = when (player.repeatMode) {
+                        Player.REPEAT_MODE_ONE -> MediaStatus.REPEAT_MODE_REPEAT_SINGLE
+                        Player.REPEAT_MODE_ALL -> MediaStatus.REPEAT_MODE_REPEAT_ALL
+                        else -> MediaStatus.REPEAT_MODE_REPEAT_OFF
+                    }
+                    val timeline = player.currentTimeline
+
+                    val prevs = mutableListOf<AppMediaMetadata>()
+                    val nexts = mutableListOf<AppMediaMetadata>()
+                    if (!timeline.isEmpty && currentIndex >= 0) {
+                        var prevIdx = currentIndex
+                        for (i in 0 until 2) {
+                            prevIdx = timeline.getPreviousWindowIndex(prevIdx, Player.REPEAT_MODE_OFF, shuffle)
+                            if (prevIdx == androidx.media3.common.C.INDEX_UNSET) break
+                            player.getMediaItemAt(prevIdx).metadata?.let { prevs.add(0, it) }
+                        }
+                        var nextIdx = currentIndex
+                        for (i in 0 until 2) {
+                            nextIdx = timeline.getNextWindowIndex(nextIdx, Player.REPEAT_MODE_OFF, shuffle)
+                            if (nextIdx == androidx.media3.common.C.INDEX_UNSET) break
+                            player.getMediaItemAt(nextIdx).metadata?.let { nexts.add(it) }
+                        }
+                    }
+                    Quadruple(prevs, nexts, shuffle, repeat)
+                }
+
                 // Build new queue items: up to 2 previous, current, and up to 2 next
                 val queueItems = mutableListOf<MediaQueueItem>()
-                
-                // Get previous items respecting shuffle order
-                val prevItems = mutableListOf<androidx.media3.common.MediaItem>()
-                if (!timeline.isEmpty) {
-                    var prevIdx = currentIndex
-                    for (i in 0 until 2) {
-                        prevIdx = timeline.getPreviousWindowIndex(prevIdx, Player.REPEAT_MODE_OFF, shuffleEnabled)
-                        if (prevIdx == androidx.media3.common.C.INDEX_UNSET) break
-                        prevItems.add(0, player.getMediaItemAt(prevIdx))
-                    }
-                }
-                
-                // Add previous items
-                for (prevItem in prevItems) {
-                    prevItem.metadata?.let { prevMetadata ->
-                        buildMediaInfo(prevMetadata)?.let { mediaInfo ->
-                            queueItems.add(MediaQueueItem.Builder(mediaInfo).build())
-                        }
+                for (prevMetadata in prevMetadatas) {
+                    buildMediaInfo(prevMetadata)?.let { mediaInfo ->
+                        queueItems.add(MediaQueueItem.Builder(mediaInfo).build())
                     }
                 }
                 val startIndex = queueItems.size // Current item index after previous items
@@ -302,18 +325,9 @@ class CastConnectionHandler(
                     queueItems.add(MediaQueueItem.Builder(currentMediaInfo).build())
                 }
                 
-                // Get next items respecting shuffle order
-                if (!timeline.isEmpty) {
-                    var nextIdx = currentIndex
-                    for (i in 0 until 2) {
-                        nextIdx = timeline.getNextWindowIndex(nextIdx, Player.REPEAT_MODE_OFF, shuffleEnabled)
-                        if (nextIdx == androidx.media3.common.C.INDEX_UNSET) break
-                        val nextItem = player.getMediaItemAt(nextIdx)
-                        nextItem.metadata?.let { nextMetadata ->
-                            buildMediaInfo(nextMetadata)?.let { mediaInfo ->
-                                queueItems.add(MediaQueueItem.Builder(mediaInfo).build())
-                            }
-                        }
+                for (nextMetadata in nextMetadatas) {
+                    buildMediaInfo(nextMetadata)?.let { mediaInfo ->
+                        queueItems.add(MediaQueueItem.Builder(mediaInfo).build())
                     }
                 }
                 
@@ -324,7 +338,7 @@ class CastConnectionHandler(
                         remoteMediaClient?.queueLoad(
                             queueItems.toTypedArray(),
                             startIndex,
-                            MediaStatus.REPEAT_MODE_REPEAT_OFF,
+                            castRepeatMode,
                             0L, // Start from beginning since Cast already has position
                             org.json.JSONObject()
                         )
@@ -334,8 +348,11 @@ class CastConnectionHandler(
                 Timber.e(e, "Failed to reload Cast queue")
             } finally {
                 // Delay before allowing another reload to prevent rapid reloads
-                delay(1000)
-                isReloadingQueue = false
+                try {
+                    delay(1000)
+                } finally {
+                    isReloadingQueue = false
+                }
             }
         }
     }
@@ -403,9 +420,11 @@ class CastConnectionHandler(
         }
         
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
+            castSession = session
             _isCasting.value = true
             _isConnecting.value = false
             _castDeviceName.value = session.castDevice?.friendlyName
+            _castVolume.value = session.volume.toFloat()
             
             remoteMediaClient = session.remoteMediaClient
             remoteMediaClient?.registerCallback(remoteMediaClientCallback)
@@ -433,8 +452,10 @@ class CastConnectionHandler(
             
             // Check if already connected
             sessionManager?.currentCastSession?.let { session ->
+                castSession = session
                 _isCasting.value = true
                 _castDeviceName.value = session.castDevice?.friendlyName
+                _castVolume.value = session.volume.toFloat()
                 remoteMediaClient = session.remoteMediaClient
                 remoteMediaClient?.registerCallback(remoteMediaClientCallback)
                 startPositionUpdates()
@@ -482,7 +503,7 @@ class CastConnectionHandler(
      * Build MediaInfo for a single track
      */
     private suspend fun buildMediaInfo(metadata: AppMediaMetadata): MediaInfo? {
-        val streamUrl = musicService.getStreamUrl(metadata.id) ?: return null
+        val (streamUrl, mimeType) = musicService.getStreamInfo(metadata.id) ?: return null
         
         val castMetadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MUSIC_TRACK).apply {
             putString(MediaMetadata.KEY_TITLE, metadata.title)
@@ -495,9 +516,10 @@ class CastConnectionHandler(
             }
         }
         
+        val cleanContentType = mimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: "audio/mp4"
         return MediaInfo.Builder(streamUrl)
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
-            .setContentType("audio/mp4")
+            .setContentType(cleanContentType)
             .setMetadata(castMetadata)
             .setCustomData(org.json.JSONObject().put("mediaId", metadata.id))
             .build()
@@ -511,39 +533,55 @@ class CastConnectionHandler(
     private fun loadMediaWithQueue(metadata: AppMediaMetadata) {
         if (!_isCasting.value) return
         
+        loadMediaJob?.cancel()
         isReloadingQueue = true // Prevent sync logic from triggering during load
-        scope.launch {
+        loadMediaJob = scope.launch {
             try {
                 currentMediaId = metadata.id
                 _castIsBuffering.value = true
                 lastCastItemId = -1 // Reset to prevent false change detection
                 
-                val player = musicService.player
-                val currentIndex = player.currentMediaItemIndex
-                val mediaItemCount = player.mediaItemCount
-                val shuffleEnabled = player.shuffleModeEnabled
-                val timeline = player.currentTimeline
-                
+                val (prevMetadatas, nextMetadatas, shuffleEnabled, castRepeatMode, startPosition) = withContext(Dispatchers.Main) {
+                    val player = musicService.player
+                    val currentIndex = player.currentMediaItemIndex
+                    val shuffle = player.shuffleModeEnabled
+                    val repeat = when (player.repeatMode) {
+                        Player.REPEAT_MODE_ONE -> MediaStatus.REPEAT_MODE_REPEAT_SINGLE
+                        Player.REPEAT_MODE_ALL -> MediaStatus.REPEAT_MODE_REPEAT_ALL
+                        else -> MediaStatus.REPEAT_MODE_REPEAT_OFF
+                    }
+                    val timeline = player.currentTimeline
+
+                    val prevs = mutableListOf<AppMediaMetadata>()
+                    val nexts = mutableListOf<AppMediaMetadata>()
+                    if (!timeline.isEmpty && currentIndex >= 0) {
+                        var prevIdx = currentIndex
+                        for (i in 0 until 2) {
+                            prevIdx = timeline.getPreviousWindowIndex(prevIdx, Player.REPEAT_MODE_OFF, shuffle)
+                            if (prevIdx == androidx.media3.common.C.INDEX_UNSET) break
+                            player.getMediaItemAt(prevIdx).metadata?.let { prevs.add(0, it) }
+                        }
+                        var nextIdx = currentIndex
+                        for (i in 0 until 2) {
+                            nextIdx = timeline.getNextWindowIndex(nextIdx, Player.REPEAT_MODE_OFF, shuffle)
+                            if (nextIdx == androidx.media3.common.C.INDEX_UNSET) break
+                            player.getMediaItemAt(nextIdx).metadata?.let { nexts.add(it) }
+                        }
+                    }
+
+                    val pos = if (player.currentMediaItem?.mediaId == metadata.id) {
+                        player.currentPosition.coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
+                    Quintuple(prevs, nexts, shuffle, repeat, pos)
+                }
+
                 // Build queue items: up to 2 previous, current, and up to 2 next songs
                 val queueItems = mutableListOf<MediaQueueItem>()
-                
-                // Get previous items respecting shuffle order
-                val prevItems = mutableListOf<androidx.media3.common.MediaItem>()
-                if (!timeline.isEmpty) {
-                    var prevIdx = currentIndex
-                    for (i in 0 until 2) {
-                        prevIdx = timeline.getPreviousWindowIndex(prevIdx, Player.REPEAT_MODE_OFF, shuffleEnabled)
-                        if (prevIdx == androidx.media3.common.C.INDEX_UNSET) break
-                        prevItems.add(0, player.getMediaItemAt(prevIdx)) // Add at beginning to maintain order
-                    }
-                }
-                
-                // Add previous items
-                for (prevItem in prevItems) {
-                    prevItem.metadata?.let { prevMetadata ->
-                        buildMediaInfo(prevMetadata)?.let { mediaInfo ->
-                            queueItems.add(MediaQueueItem.Builder(mediaInfo).build())
-                        }
+                for (prevMetadata in prevMetadatas) {
+                    buildMediaInfo(prevMetadata)?.let { mediaInfo ->
+                        queueItems.add(MediaQueueItem.Builder(mediaInfo).build())
                     }
                 }
                 val startIndex = queueItems.size // Current item index after previous items
@@ -557,26 +595,10 @@ class CastConnectionHandler(
                 }
                 queueItems.add(MediaQueueItem.Builder(currentMediaInfo).build())
                 
-                // Get next items respecting shuffle order
-                if (!timeline.isEmpty) {
-                    var nextIdx = currentIndex
-                    for (i in 0 until 2) {
-                        nextIdx = timeline.getNextWindowIndex(nextIdx, Player.REPEAT_MODE_OFF, shuffleEnabled)
-                        if (nextIdx == androidx.media3.common.C.INDEX_UNSET) break
-                        val nextItem = player.getMediaItemAt(nextIdx)
-                        nextItem.metadata?.let { nextMetadata ->
-                            buildMediaInfo(nextMetadata)?.let { mediaInfo ->
-                                queueItems.add(MediaQueueItem.Builder(mediaInfo).build())
-                            }
-                        }
+                for (nextMetadata in nextMetadatas) {
+                    buildMediaInfo(nextMetadata)?.let { mediaInfo ->
+                        queueItems.add(MediaQueueItem.Builder(mediaInfo).build())
                     }
-                }
-                
-                // Get current position from local player if same song
-                val startPosition = if (player.currentMediaItem?.mediaId == metadata.id) {
-                    player.currentPosition
-                } else {
-                    0L
                 }
                 
                 Timber.d("Loading Cast queue: ${queueItems.size} items, startIndex=$startIndex, shuffle=$shuffleEnabled")
@@ -588,7 +610,7 @@ class CastConnectionHandler(
                     client.queueLoad(
                         queueItems.toTypedArray(),
                         startIndex,
-                        MediaStatus.REPEAT_MODE_REPEAT_OFF,
+                        castRepeatMode,
                         startPosition,
                         org.json.JSONObject()
                     )
@@ -602,9 +624,17 @@ class CastConnectionHandler(
                 Timber.e(e, "Failed to load media on Cast")
                 _castIsBuffering.value = false
             } finally {
-                // Allow sync logic after a delay
-                delay(1500)
-                isReloadingQueue = false
+                // Only clear reloading guard if this coroutine is still the active load request.
+                val currentJob = coroutineContext[Job]
+                if (loadMediaJob === currentJob) {
+                    try {
+                        delay(1500)
+                    } finally {
+                        if (loadMediaJob === currentJob) {
+                            isReloadingQueue = false
+                        }
+                    }
+                }
             }
         }
     }
@@ -690,7 +720,8 @@ class CastConnectionHandler(
         currentMediaId = mediaId
         
         // Reset sync flag after a short delay
-        scope.launch {
+        syncResetJob?.cancel()
+        syncResetJob = scope.launch {
             delay(300)
             isSyncingFromCast = false
         }
@@ -772,7 +803,17 @@ class CastConnectionHandler(
     
     fun release() {
         stopPositionUpdates()
+        loadMediaJob?.cancel()
+        loadMediaJob = null
+        syncResetJob?.cancel()
+        syncResetJob = null
+        isReloadingQueue = false
+        isSyncingFromCast = false
+        runCatching { sessionManager?.endCurrentSession(true) }
         remoteMediaClient?.unregisterCallback(remoteMediaClientCallback)
         sessionManager?.removeSessionManagerListener(sessionManagerListener, CastSession::class.java)
     }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class Quintuple<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
 }

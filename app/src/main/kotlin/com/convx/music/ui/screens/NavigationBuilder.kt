@@ -76,7 +76,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.convx.music.ui.screens.settings.ContentSettings
 import com.convx.music.ui.screens.settings.DiscordLoginScreen
 import com.convx.music.ui.screens.settings.PlayerSettings
-import com.convx.music.ui.screens.settings.JioSettings
 import com.convx.music.ui.screens.settings.LocalFoldersSettingsScreen
 import com.convx.music.ui.screens.settings.ScanMusicScreen
 import com.convx.music.ui.screens.settings.PrivacySettings
@@ -92,8 +91,6 @@ import com.convx.music.ui.screens.settings.integrations.ListenTogetherSettings
 import com.convx.music.ui.screens.ambient.AmbientModeScreen
 import com.convx.music.ui.screens.recognition.RecognitionScreen
 import com.convx.music.ui.screens.recognition.RecognitionHistoryScreen
-import com.convx.music.ui.screens.settings.ModuleSourceScreen
-import com.convx.music.ui.screens.settings.ModuleDetailScreen
 import com.convx.music.ui.screens.settings.UpdateSettings
 import com.convx.music.ui.screens.wrapped.WrappedScreen
 import com.convx.music.vivimusic.updater.UpdateScreen
@@ -259,7 +256,7 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     sharedComposable(
-        route = "artist/{artistId}/items?browseId={browseId}?params={params}",
+        route = "artist/{artistId}/items?browseId={browseId}&params={params}",
         arguments = listOf(
             navArgument("artistId") {
                 type = NavType.StringType
@@ -433,10 +430,6 @@ fun NavGraphBuilder.navigationBuilder(
         PlayerSettings(navController, scrollBehavior)
     }
 
-    sharedComposable("settings/player/jio") {
-        JioSettings(navController, scrollBehavior)
-    }
-
     sharedComposable("settings/scan_music") {
         ScanMusicScreen(navController, scrollBehavior)
     }
@@ -469,21 +462,6 @@ fun NavGraphBuilder.navigationBuilder(
 
     sharedComposable("settings/integrations") {
         IntegrationScreen(navController, scrollBehavior)
-    }
-
-    sharedComposable("settings/modules") {
-        ModuleSourceScreen(navController, scrollBehavior)
-    }
-
-    sharedComposable(
-        route = "settings/modules/{moduleId}",
-        arguments = listOf(
-            navArgument("moduleId") {
-                type = NavType.StringType
-            },
-        ),
-    ) {
-        ModuleDetailScreen(navController, scrollBehavior, it.arguments?.getString("moduleId") ?: "")
     }
 
     sharedComposable("settings/integrations/discord") {

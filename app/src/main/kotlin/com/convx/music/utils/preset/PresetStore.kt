@@ -16,10 +16,35 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.convx.music.constants.CustomDensityScaleKey
 import com.convx.music.constants.CustomFontPathKey
+import com.convx.music.constants.DensityScaleKey
 import com.convx.music.constants.DiyLayoutKey
+import com.convx.music.constants.GridCardHeightOverrideKey
+import com.convx.music.constants.GridColumnsOverrideKey
+import com.convx.music.constants.GridSpacingKey
+import com.convx.music.constants.HomeBackgroundBlurKey
+import com.convx.music.constants.HomeBackgroundDimKey
 import com.convx.music.constants.HomeBackgroundPathKey
+import com.convx.music.constants.HomeBackgroundQualityKey
+import com.convx.music.constants.HomeCardCornerRadiusOverrideKey
+import com.convx.music.constants.HomeGridColumnsOverrideKey
+import com.convx.music.constants.HomeHeroCardHeightOverrideKey
+import com.convx.music.constants.LiquidGlassBlurRadiusKey
+import com.convx.music.constants.LiquidGlassHighlightOpacityKey
+import com.convx.music.constants.LiquidGlassLensAmountKey
+import com.convx.music.constants.LiquidGlassLensHeightKey
+import com.convx.music.constants.LiquidGlassPuckOpacityKey
+import com.convx.music.constants.LiquidGlassSidePanelBlurRadiusKey
+import com.convx.music.constants.LiquidGlassSidePanelLensAmountKey
+import com.convx.music.constants.LiquidGlassSidePanelLensHeightKey
+import com.convx.music.constants.LiquidGlassSidePanelSurfaceOpacityKey
+import com.convx.music.constants.LiquidGlassSurfaceOpacityKey
+import com.convx.music.constants.LiquidGlassVibrancyKey
+import com.convx.music.constants.LiquidGlassSidePanelVibrancyKey
+import com.convx.music.constants.PlayerGradientAngleKey
 import com.convx.music.constants.PlayerIconsKey
+import com.convx.music.constants.ThumbnailCornerRadiusKey
 import com.convx.music.constants.V2PlayerIconsKey
 import com.convx.music.constants.PrefType
 import com.convx.music.constants.PresetCategory
@@ -139,7 +164,7 @@ object PresetStore {
             val stored: Any = if (key.name in PresetKeys.fileBackedKeys) {
                 val source = File(value as? String ?: return@forEach)
                 if (!source.isFile) return@forEach
-                val assetName = "${key.name}_${source.name}"
+                val assetName = buildUniqueAssetName(key.name, source.name)
                 source.copyTo(File(assetDir, assetName), overwrite = true)
                 "asset:$assetName"
             } else {
@@ -229,6 +254,24 @@ object PresetStore {
             .mapTo(mutableSetOf()) { it.name }
 
         val prefsArray = manifest.optJSONArray("prefs") ?: JSONArray()
+        // Copy file-backed assets to disk BEFORE opening the DataStore write transaction
+        // so slow file I/O never holds the DataStore mutex.
+        val installedFileAssets = mutableMapOf<String, String>()
+        for (i in 0 until prefsArray.length()) {
+            val entry = prefsArray.optJSONObject(i) ?: continue
+            val name = entry.optString("n").takeIf { it in wanted } ?: continue
+            val declared = presetKeyTypes[name] ?: continue
+            val type = runCatching { PrefType.valueOf(entry.optString("t")) }.getOrNull()
+            if (type != declared) continue
+            if (name in PresetKeys.fileBackedKeys) {
+                val installed = installAsset(context, assetDir, entry.optString("v"), name)
+                if (installed != null) {
+                    installedFileAssets[name] = installed
+                }
+            }
+        }
+
+        var appliedDensityScale: Float? = null
         context.dataStore.edit { store ->
             for (i in 0 until prefsArray.length()) {
                 val entry = prefsArray.optJSONObject(i) ?: continue
@@ -241,22 +284,27 @@ object PresetStore {
                 if (type != declared) continue
 
                 if (name in PresetKeys.fileBackedKeys) {
-                    val installed = installAsset(context, assetDir, entry.optString("v"), name)
-                        ?: continue
+                    val installed = installedFileAssets[name] ?: continue
                     store[stringPreferencesKey(name)] = installed
                 } else {
                     writeTyped(store, name, declared, entry)
+                    if (name == DensityScaleKey.name) {
+                        appliedDensityScale = clampPresetFloat(name, entry.optDouble("v"))
+                    }
                 }
             }
         }
+        appliedDensityScale?.let { com.dpi.DensityScaler.syncScaleFactor(context, it) }
 
         if (PresetCategory.PLAYER_ICONS in categories) {
             manifest.optJSONObject("playerIcons")?.let { icons ->
                 val set = PlayerIconSet.fromJson(icons.toString())
                 val dest = PlayerIconStore.dir(context)
                 set.overrides.values.forEach { override ->
-                    File(assetDir, override.fileName).takeIf { it.isFile }
-                        ?.copyTo(File(dest, override.fileName), overwrite = true)
+                    if (isSafeSingleFileName(override.fileName)) {
+                        File(assetDir, override.fileName).takeIf { it.isFile }
+                            ?.copyTo(File(dest, override.fileName), overwrite = true)
+                    }
                 }
                 context.dataStore.edit { it[PlayerIconsKey] = set.toJson() }
                 PlayerIconStore.pruneOrphans(context, set)
@@ -267,8 +315,10 @@ object PresetStore {
                 val v2Set = PlayerIconSet.fromJson(icons.toString())
                 val dest = PlayerIconStore.v2Dir(context)
                 v2Set.overrides.values.forEach { override ->
-                    File(assetDir, V2_ASSET_PREFIX + override.fileName).takeIf { it.isFile }
-                        ?.copyTo(File(dest, override.fileName), overwrite = true)
+                    if (isSafeSingleFileName(override.fileName)) {
+                        File(assetDir, V2_ASSET_PREFIX + override.fileName).takeIf { it.isFile }
+                            ?.copyTo(File(dest, override.fileName), overwrite = true)
+                    }
                 }
                 context.dataStore.edit { it[V2PlayerIconsKey] = v2Set.toJson() }
                 PlayerIconStore.pruneOrphans(context, v2Set, isV2 = true)
@@ -279,8 +329,10 @@ object PresetStore {
                 val layout = DiyLayout.fromJson(diy.toString())
                 val dest = DiyStore.stickerDir(context)
                 layout.stickers.filter { it.kind == DiyStickerKind.IMAGE }.forEach { sticker ->
-                    File(assetDir, sticker.source).takeIf { it.isFile }
-                        ?.copyTo(File(dest, sticker.source), overwrite = true)
+                    if (isSafeSingleFileName(sticker.source)) {
+                        File(assetDir, sticker.source).takeIf { it.isFile }
+                            ?.copyTo(File(dest, sticker.source), overwrite = true)
+                    }
                 }
                 context.dataStore.edit { it[DiyLayoutKey] = layout.toJson() }
                 DiyStore.pruneOrphans(context, layout)
@@ -316,8 +368,11 @@ object PresetStore {
     ) {
         when (type) {
             PrefType.BOOL -> store[booleanPreferencesKey(name)] = entry.optBoolean("v")
-            PrefType.INT -> store[intPreferencesKey(name)] = entry.optInt("v")
-            PrefType.FLOAT -> store[floatPreferencesKey(name)] = entry.optDouble("v").toFloat()
+            PrefType.INT -> store[intPreferencesKey(name)] = clampPresetInt(name, entry.optInt("v"))
+            PrefType.FLOAT -> {
+                val clamped = clampPresetFloat(name, entry.optDouble("v")) ?: return
+                store[floatPreferencesKey(name)] = clamped
+            }
             PrefType.LONG -> store[longPreferencesKey(name)] = entry.optLong("v")
             PrefType.STRING -> store[stringPreferencesKey(name)] = entry.optString("v")
             PrefType.STRING_SET -> {
@@ -327,6 +382,85 @@ object PresetStore {
                         .toSet()
             }
         }
+    }
+
+    internal fun clampPresetFloat(name: String, raw: Double): Float? {
+        if (!raw.isFinite()) return null
+        val f = raw.toFloat()
+        return when (name) {
+            HomeBackgroundDimKey.name -> f.coerceIn(0f, 1f)
+            HomeBackgroundBlurKey.name -> f.coerceIn(0f, 50f)
+            HomeBackgroundQualityKey.name -> f.coerceIn(0.25f, 1f)
+            LiquidGlassSurfaceOpacityKey.name,
+            LiquidGlassSidePanelSurfaceOpacityKey.name,
+            LiquidGlassPuckOpacityKey.name,
+            LiquidGlassHighlightOpacityKey.name -> f.coerceIn(0f, 1f)
+            LiquidGlassBlurRadiusKey.name,
+            LiquidGlassSidePanelBlurRadiusKey.name -> f.coerceIn(0f, 100f)
+            LiquidGlassVibrancyKey.name,
+            LiquidGlassSidePanelVibrancyKey.name -> f.coerceIn(0f, 2f)
+            LiquidGlassLensHeightKey.name,
+            LiquidGlassSidePanelLensHeightKey.name,
+            LiquidGlassLensAmountKey.name,
+            LiquidGlassSidePanelLensAmountKey.name -> f.coerceIn(0f, 2f)
+            ThumbnailCornerRadiusKey.name -> f.coerceIn(0f, 50f)
+            PlayerGradientAngleKey.name -> f.coerceIn(0f, 360f)
+            DensityScaleKey.name,
+            CustomDensityScaleKey.name -> f.coerceIn(0.55f, 1.25f)
+            else -> f
+        }
+    }
+
+    internal fun clampPresetInt(name: String, raw: Int): Int = when (name) {
+        GridSpacingKey.name -> raw.coerceIn(0, 48)
+        GridColumnsOverrideKey.name,
+        HomeGridColumnsOverrideKey.name -> raw.coerceIn(0, 6)
+        GridCardHeightOverrideKey.name,
+        HomeHeroCardHeightOverrideKey.name -> raw.coerceIn(0, 400)
+        HomeCardCornerRadiusOverrideKey.name -> raw.coerceIn(0, 48)
+        else -> raw
+    }
+
+    internal fun buildUniqueAssetName(keyName: String, sourceFileName: String): String {
+        val prefix = "${keyName}_"
+        var stripped = sourceFileName
+        while (stripped.startsWith(prefix)) {
+            stripped = stripped.removePrefix(prefix)
+        }
+        val safeBase = stripped.ifEmpty { "asset" }
+        val maxTail = (100 - prefix.length).coerceAtLeast(16)
+        val dot = safeBase.lastIndexOf('.')
+        val clipped = if (safeBase.length <= maxTail) {
+            safeBase
+        } else if (dot > 0 && safeBase.length - dot <= 8) {
+            val ext = safeBase.substring(dot)
+            safeBase.take((maxTail - ext.length).coerceAtLeast(1)) + ext
+        } else {
+            safeBase.take(maxTail)
+        }
+        return "$prefix$clipped"
+    }
+
+    internal fun isValidMediaMagicBytes(ext: String, header: ByteArray): Boolean = when (ext.lowercase()) {
+        "ttf", "otf" -> com.convx.music.ui.theme.isValidFontMagicBytes(header)
+        "gif" -> header.size >= 6 &&
+            header[0] == 'G'.code.toByte() &&
+            header[1] == 'I'.code.toByte() &&
+            header[2] == 'F'.code.toByte() &&
+            header[3] == '8'.code.toByte() &&
+            (header[4] == '7'.code.toByte() || header[4] == '9'.code.toByte()) &&
+            header[5] == 'a'.code.toByte()
+        "mp4" -> header.size >= 8 &&
+            header[4] == 'f'.code.toByte() &&
+            header[5] == 't'.code.toByte() &&
+            header[6] == 'y'.code.toByte() &&
+            header[7] == 'p'.code.toByte()
+        "webm" -> header.size >= 4 &&
+            header[0] == 0x1A.toByte() &&
+            header[1] == 0x45.toByte() &&
+            header[2] == 0xDF.toByte() &&
+            header[3] == 0xA3.toByte()
+        else -> false
     }
 
     private fun encode(name: String, type: PrefType, value: Any): JSONObject =
@@ -390,10 +524,18 @@ object PresetStore {
         val id = UUID.randomUUID().toString()
         val dir = dirFor(context, id).apply { mkdirs() }
 
-        val unpacked = runCatching { unpack(context, uri, dir) }.getOrElse { false }
-        if (!unpacked) {
+        val unpackError = try {
+            unpack(context, uri, dir)
+        } catch (_: java.util.zip.ZipException) {
+            ImportResult.Reason.MALFORMED
+        } catch (_: java.io.IOException) {
+            ImportResult.Reason.IO
+        } catch (_: Exception) {
+            ImportResult.Reason.MALFORMED
+        }
+        if (unpackError != null) {
             dir.deleteRecursively()
-            return ImportResult.Failed(ImportResult.Reason.TOO_LARGE)
+            return ImportResult.Failed(unpackError)
         }
 
         val manifestFile = File(dir, MANIFEST)
@@ -417,32 +559,47 @@ object PresetStore {
             categories = manifest.optJSONArray("categories").toCategorySet(),
         )
         manifest.put("name", meta.name)
-        manifestFile.writeText(manifest.toString())
-
-        sanitiseAssets(context, File(dir, ASSETS), manifest)
+        val assetDir = File(dir, ASSETS)
+        sanitiseAssets(context, assetDir, manifest)
         sanitiseThumbnail(context, dir)
+        manifest.optJSONArray("prefs")?.let { arr ->
+            val cleaned = JSONArray()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val v = obj.optString("v")
+                if (v.startsWith("asset:")) {
+                    val fileName = v.removePrefix("asset:")
+                    if (!File(assetDir, fileName).isFile) continue
+                }
+                cleaned.put(obj)
+            }
+            manifest.put("prefs", cleaned)
+        }
+        manifestFile.writeText(manifest.toString())
         return ImportResult.Ok(meta)
     }
 
-    /** @return false if the archive breached any limit; the caller discards the directory. */
-    private fun unpack(context: Context, uri: Uri, dir: File): Boolean {
+    /** @return null on success, or the specific failure [ImportResult.Reason]; the caller discards the directory. */
+    private fun unpack(context: Context, uri: Uri, dir: File): ImportResult.Reason? {
         val canonicalRoot = dir.canonicalPath
         var entries = 0
         var total = 0L
 
         context.contentResolver.openInputStream(uri).use { raw ->
-            raw ?: return false
+            raw ?: return ImportResult.Reason.IO
             ZipInputStream(raw.buffered()).use { zip ->
                 while (true) {
                     val entry: ZipEntry = zip.nextEntry ?: break
-                    if (++entries > MAX_ENTRIES) return false
+                    if (++entries > MAX_ENTRIES) return ImportResult.Reason.TOO_LARGE
                     if (entry.isDirectory) { zip.closeEntry(); continue }
-                    if (!isSafeEntryPath(entry.name)) return false
+                    if (!isSafeEntryPath(entry.name)) return ImportResult.Reason.MALFORMED
 
                     val dest = File(dir, entry.name)
                     // Belt and braces: even with the name check, resolve and compare. A symlinked
                     // or unicode-normalised path that slips the string check dies here.
-                    if (!dest.canonicalPath.startsWith(canonicalRoot + File.separator)) return false
+                    if (!dest.canonicalPath.startsWith(canonicalRoot + File.separator)) {
+                        return ImportResult.Reason.MALFORMED
+                    }
                     dest.parentFile?.mkdirs()
 
                     var written = 0L
@@ -454,7 +611,7 @@ object PresetStore {
                             written += read
                             total += read
                             if (written > MAX_ENTRY_BYTES || total > MAX_TOTAL_UNCOMPRESSED) {
-                                return false
+                                return ImportResult.Reason.TOO_LARGE
                             }
                             out.write(buffer, 0, read)
                         }
@@ -463,7 +620,7 @@ object PresetStore {
                 }
             }
         }
-        return File(dir, MANIFEST).isFile
+        return if (File(dir, MANIFEST).isFile) null else ImportResult.Reason.MALFORMED
     }
 
     /**
@@ -474,52 +631,97 @@ object PresetStore {
     private fun sanitiseAssets(context: Context, assetDir: File, manifest: JSONObject) {
         if (!assetDir.isDirectory) return
 
-        val referenced = buildSet {
+        val referencedKinds = buildMap<String, MediaImport.Kind> {
             manifest.optJSONArray("prefs")?.let { arr ->
                 for (i in 0 until arr.length()) {
-                    val v = arr.optJSONObject(i)?.optString("v").orEmpty()
-                    if (v.startsWith("asset:")) add(v.removePrefix("asset:"))
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val v = obj.optString("v")
+                    if (v.startsWith("asset:")) {
+                        val fileName = v.removePrefix("asset:")
+                        val kind = when (obj.optString("n")) {
+                            HomeBackgroundPathKey.name -> MediaImport.Kind.WALLPAPER
+                            else -> MediaImport.Kind.STICKER
+                        }
+                        put(fileName, kind)
+                    }
                 }
             }
             manifest.optJSONObject("playerIcons")?.let { icons ->
                 icons.keys().forEach { slot ->
                     icons.optJSONObject(slot)?.optString("file")
-                        ?.takeIf { it.isNotEmpty() }?.let(::add)
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { fileName ->
+                            val kind = if (slot.equals("SEEK_THUMB", ignoreCase = true)) {
+                                MediaImport.Kind.SEEK_THUMB
+                            } else {
+                                MediaImport.Kind.PLAYER_ICON
+                            }
+                            put(fileName, kind)
+                        }
                 }
             }
             manifest.optJSONObject("v2PlayerIcons")?.let { icons ->
                 icons.keys().forEach { slot ->
                     icons.optJSONObject(slot)?.optString("file")
                         ?.takeIf { it.isNotEmpty() }
-                        ?.let { add(V2_ASSET_PREFIX + it) }
+                        ?.let { fileName ->
+                            val kind = if (slot.equals("SEEK_THUMB", ignoreCase = true)) {
+                                MediaImport.Kind.SEEK_THUMB
+                            } else {
+                                MediaImport.Kind.PLAYER_ICON
+                            }
+                            put(V2_ASSET_PREFIX + fileName, kind)
+                        }
                 }
             }
             manifest.optJSONObject("diy")?.optJSONArray("stickers")?.let { arr ->
                 for (i in 0 until arr.length().coerceAtMost(DIY_MAX_STICKERS)) {
                     val sticker = arr.optJSONObject(i) ?: continue
                     if (sticker.optString("kind") == DiyStickerKind.IMAGE.name) {
-                        sticker.optString("source").takeIf { it.isNotEmpty() }?.let(::add)
+                        sticker.optString("source").takeIf { it.isNotEmpty() }?.let {
+                            put(it, MediaImport.Kind.STICKER)
+                        }
                     }
                 }
             }
         }
 
         assetDir.listFiles()?.forEach { file ->
-            if (file.name !in referenced) { file.delete(); return@forEach }
+            val kind = referencedKinds[file.name]
+            if (kind == null) { file.delete(); return@forEach }
             when (file.extension.lowercase()) {
-                "ttf", "otf" -> Unit // Fonts are handed to the platform loader, not decoded here.
+                "ttf", "otf", "mp4", "gif", "webm" -> {
+                    val ext = file.extension.lowercase()
+                    val header = runCatching {
+                        file.inputStream().use { input ->
+                            val buf = ByteArray(16)
+                            val read = input.read(buf)
+                            if (read > 0) buf.copyOf(read) else ByteArray(0)
+                        }
+                    }.getOrDefault(ByteArray(0))
+                    val validMagic = isValidMediaMagicBytes(ext, header)
+                    val validFont = if (ext == "ttf" || ext == "otf") {
+                        validMagic && runCatching { android.graphics.Typeface.createFromFile(file) }.isSuccess
+                    } else {
+                        validMagic
+                    }
+                    if (!validFont) file.delete()
+                }
                 "svg" -> if (!MediaImport.isSafeSvg(runCatching { file.readText() }
                         .getOrDefault(""))) file.delete()
-                else -> revalidateImage(context, file)
+                else -> revalidateImage(context, file, kind)
             }
         }
     }
 
-    private fun revalidateImage(context: Context, file: File) {
+    internal fun isSafeSingleFileName(name: String): Boolean =
+        name.isNotBlank() && !name.contains('/') && !name.contains('\\') && !name.contains("..")
+
+    private fun revalidateImage(context: Context, file: File, kind: MediaImport.Kind) {
         val result = MediaImport.import(
             context = context,
             uri = Uri.fromFile(file),
-            kind = MediaImport.Kind.STICKER,
+            kind = kind,
             destDir = file.parentFile ?: return,
             baseName = "revalidate_${file.nameWithoutExtension}",
             allowVector = false,

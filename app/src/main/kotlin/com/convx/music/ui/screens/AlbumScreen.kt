@@ -196,12 +196,19 @@ fun AlbumScreen(
     val hideVideoSongsPref by rememberPreference(key = HideVideoSongsKey, defaultValue = false)
     val hideVideoSongs = if (dataSaverEnabled) true else hideVideoSongsPref
     val albumCanvasEnabledPref by rememberPreference(key = AlbumCanvasEnabledKey, defaultValue = false)
-    val albumCanvasEnabled = if (dataSaverEnabled) false else albumCanvasEnabledPref
+    val enableCanvasPref by rememberPreference(key = com.convx.music.constants.CanvasThumbnailAnimationKey, defaultValue = true)
+    val canvasSource by com.convx.music.utils.rememberEnumPreference(
+        key = com.convx.music.constants.CanvasSourceKey,
+        defaultValue = com.convx.music.constants.CanvasSource.AUTO,
+    )
+    val albumCanvasEnabled = shouldFetchAlbumCanvas(dataSaverEnabled, enableCanvasPref, albumCanvasEnabledPref)
 
     val albumCanvas = rememberAlbumCanvas(
         albumTitle = albumWithSongs?.album?.title,
         artistName = albumWithSongs?.artists?.joinToString { it.name }?.takeIf { it.isNotEmpty() },
-        firstSongTitle = albumWithSongs?.songs?.firstOrNull()?.song?.title
+        firstSongTitle = albumWithSongs?.songs?.firstOrNull()?.song?.title,
+        enabled = albumCanvasEnabled,
+        canvasSource = canvasSource,
     )
     val canvasArtwork = albumCanvas.artwork
 
@@ -273,19 +280,6 @@ fun AlbumScreen(
     val transparentAppBar by remember {
         derivedStateOf {
             lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset < 100
-        }
-    }
-
-    // How far scrolled past the hero art, 0..1 — same progressive dark scrim
-    // treatment as the Artist screen's floating chrome.
-    val chromeScrimAlpha by remember {
-        derivedStateOf {
-            val scrolledPx = if (lazyListState.firstVisibleItemIndex == 0) {
-                lazyListState.firstVisibleItemScrollOffset.toFloat()
-            } else {
-                300f
-            }
-            (scrolledPx / 300f).coerceIn(0f, 1f)
         }
     }
 
@@ -447,16 +441,12 @@ fun AlbumScreen(
                                 }
                         ) {
                             // Same request the grid tile that opened this screen made:
-                            // same data URL, same decode size, same disk key, so the morph
-                            // lands on the bitmap Coil already has in memory instead of
-                            // decoding a second copy of it mid-animation. Nothing is lost
-                            // by matching -- the tile's diskCacheKey already pins these
-                            // bytes under the raw URL, so a larger request here was being
-                            // served the same pixels anyway.
+                            // same data URL, same decode size, so the morph lands on the
+                            // bitmap Coil already has in memory instead of decoding a second
+                            // copy mid-animation, without aliasing smaller 48dp list keys.
                             val heroRequest = remember(albumWithSongs.album.thumbnailUrl) {
                                 ImageRequest.Builder(context)
                                     .data(albumWithSongs.album.thumbnailUrl?.resize(544, 544))
-                                    .diskCacheKey(albumWithSongs.album.thumbnailUrl)
                                     .size(544, 544)
                                     // Only override for the morph's own hero art: this is
                                     // the one image in the app that has to fade in rather
@@ -912,7 +902,7 @@ fun AlbumScreen(
                                     } else {
                                         playerConnection.service.getAutomix(playlistId)
                                         playerConnection.playQueue(
-                                            LocalAlbumRadio(albumWithSongs, startIndex = index),
+                                            LocalAlbumRadio(albumWithSongs.copy(songs = filteredSongs), startIndex = index),
                                         )
                                     }
                                 },
@@ -1051,19 +1041,7 @@ fun AlbumScreen(
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(AppBarHeight * 2.5f)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Black.copy(alpha = 0.55f * chromeScrimAlpha),
-                            0.35f to Color.Black.copy(alpha = 0.4f * chromeScrimAlpha),
-                            0.7f to Color.Black.copy(alpha = 0.12f * chromeScrimAlpha),
-                            1f to Color.Transparent,
-                        )
-                    )
-            )
+            com.convx.music.ui.component.ChromeScrim(lazyListState = lazyListState)
 
             Row(
                 modifier = Modifier
@@ -1152,29 +1130,31 @@ fun AlbumScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        IconButton(
-                            onClick = {
-                                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(
-                                        android.content.Intent.EXTRA_TEXT,
-                                        "https://music.youtube.com/playlist?list=${albumWithSongs.album.playlistId}"
+                        if (!albumWithSongs.album.playlistId.isNullOrBlank()) {
+                            IconButton(
+                                onClick = {
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            android.content.Intent.EXTRA_TEXT,
+                                            "https://music.youtube.com/playlist?list=${albumWithSongs.album.playlistId}"
+                                        )
+                                    }
+                                    context.startActivity(
+                                        android.content.Intent.createChooser(
+                                            intent,
+                                            null
+                                        )
                                     )
-                                }
-                                context.startActivity(
-                                    android.content.Intent.createChooser(
-                                        intent,
-                                        null
-                                    )
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ios_share),
+                                    contentDescription = stringResource(R.string.share),
+                                    modifier = Modifier.size(20.dp)
                                 )
-                            },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ios_share),
-                                contentDescription = stringResource(R.string.share),
-                                modifier = Modifier.size(20.dp)
-                            )
+                            }
                         }
 
                         IconButton(

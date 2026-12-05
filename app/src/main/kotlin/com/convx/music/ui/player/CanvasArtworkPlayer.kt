@@ -44,6 +44,70 @@ import android.view.ViewGroup
 import android.view.TextureView
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 
+internal object SharedCanvasHttpClient {
+    @Volatile
+    private var cachedProxy: java.net.Proxy? = null
+    @Volatile
+    private var cachedClient: OkHttpClient? = null
+
+    fun get(): OkHttpClient {
+        val currentProxy = YouTube.proxy
+        cachedClient?.let { existing ->
+            if (cachedProxy == currentProxy) return existing
+        }
+        return synchronized(this) {
+            cachedClient?.takeIf { cachedProxy == currentProxy } ?: OkHttpClient
+                .Builder()
+                .proxy(currentProxy)
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val host = request.url.host
+                    val isYouTubeMediaHost =
+                        host.endsWith("googlevideo.com") ||
+                            host.endsWith("googleusercontent.com") ||
+                            host.endsWith("youtube.com") ||
+                            host.endsWith("youtube-nocookie.com") ||
+                            host.endsWith("ytimg.com")
+
+                    if (!isYouTubeMediaHost) return@addInterceptor chain.proceed(request)
+
+                    val clientParam = request.url.queryParameter("c")?.trim().orEmpty()
+                    val isWeb =
+                        clientParam.startsWith("WEB", ignoreCase = true) ||
+                            clientParam.startsWith("WEB_REMIX", ignoreCase = true) ||
+                            request.url.toString().contains("c=WEB", ignoreCase = true)
+
+                    val userAgent =
+                        when {
+                            clientParam.startsWith("WEB", ignoreCase = true) ||
+                                clientParam.startsWith("WEB_REMIX", ignoreCase = true) -> YouTubeClient.USER_AGENT_WEB
+
+                            clientParam.startsWith("IOS", ignoreCase = true) -> YouTubeClient.IOS.userAgent
+
+                            clientParam.startsWith("ANDROID_VR", ignoreCase = true) -> YouTubeClient.ANDROID_VR_NO_AUTH.userAgent
+
+                            clientParam.startsWith("ANDROID", ignoreCase = true) -> YouTubeClient.MOBILE.userAgent
+
+                            else -> YouTubeClient.USER_AGENT_WEB
+                        }
+
+                    val builder = request.newBuilder().header("User-Agent", userAgent)
+                    if (isWeb) {
+                        builder.header("Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
+                        builder.header("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
+                    }
+
+                    chain.proceed(builder.build())
+                }
+                .build()
+                .also {
+                    cachedProxy = currentProxy
+                    cachedClient = it
+                }
+        }
+    }
+}
+
 @Composable
 fun CanvasArtworkPlayer(
     primaryUrl: String?,
@@ -90,53 +154,7 @@ fun CanvasArtworkPlayer(
     val currentOnExhausted by rememberUpdatedState(onExhausted)
     val currentOnReady by rememberUpdatedState(onReady)
 
-    val okHttpClient =
-        remember {
-            OkHttpClient
-                .Builder()
-                .proxy(YouTube.proxy)
-                .addInterceptor { chain ->
-                    val request = chain.request()
-                    val host = request.url.host
-                    val isYouTubeMediaHost =
-                        host.endsWith("googlevideo.com") ||
-                            host.endsWith("googleusercontent.com") ||
-                            host.endsWith("youtube.com") ||
-                            host.endsWith("youtube-nocookie.com") ||
-                            host.endsWith("ytimg.com")
-
-                    if (!isYouTubeMediaHost) return@addInterceptor chain.proceed(request)
-
-                    val clientParam = request.url.queryParameter("c")?.trim().orEmpty()
-                    val isWeb =
-                        clientParam.startsWith("WEB", ignoreCase = true) ||
-                            clientParam.startsWith("WEB_REMIX", ignoreCase = true) ||
-                            request.url.toString().contains("c=WEB", ignoreCase = true)
-
-                    val userAgent =
-                        when {
-                            clientParam.startsWith("WEB", ignoreCase = true) ||
-                                clientParam.startsWith("WEB_REMIX", ignoreCase = true) -> YouTubeClient.USER_AGENT_WEB
-
-                            clientParam.startsWith("IOS", ignoreCase = true) -> YouTubeClient.IOS.userAgent
-
-                            clientParam.startsWith("ANDROID_VR", ignoreCase = true) -> YouTubeClient.ANDROID_VR_NO_AUTH.userAgent
-
-                            clientParam.startsWith("ANDROID", ignoreCase = true) -> YouTubeClient.MOBILE.userAgent
-
-                            else -> YouTubeClient.USER_AGENT_WEB
-                        }
-
-                    val builder = request.newBuilder().header("User-Agent", userAgent)
-                    if (isWeb) {
-                        builder.header("Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
-                        builder.header("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
-                    }
-
-                    chain.proceed(builder.build())
-                }
-                .build()
-        }
+    val okHttpClient = remember { SharedCanvasHttpClient.get() }
     val mediaSourceFactory =
         remember(okHttpClient, downloadUtil) {
             DefaultMediaSourceFactory(
@@ -162,6 +180,7 @@ fun CanvasArtworkPlayer(
                     .buildUpon()
                     .setMaxVideoFrameRate(30)
                     .setMaxVideoBitrate(2_500_000)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                     .build()
                 setAudioAttributes(
                     AudioAttributes
@@ -177,7 +196,7 @@ fun CanvasArtworkPlayer(
             }
         }
 
-    LaunchedEffect(shouldPlay) {
+    LaunchedEffect(shouldPlay, exoPlayer) {
         if (exoPlayer.playWhenReady != shouldPlay) {
             exoPlayer.playWhenReady = shouldPlay
         }
@@ -240,7 +259,10 @@ fun CanvasArtworkPlayer(
                     // Same key DownloadUtil.kt pre-caches this canvas video
                     // under — without it CacheDataSource has no way to find
                     // an already-downloaded copy and always hits the network.
-                    if (!mediaId.isNullOrBlank()) setCustomCacheKey("$mediaId#canvas")
+                    // Avoid colliding multi-segment HLS manifests under one key.
+                    if (!mediaId.isNullOrBlank() && mimeType != MimeTypes.APPLICATION_M3U8) {
+                        setCustomCacheKey("$mediaId#canvas")
+                    }
                 }
                 .build()
 
@@ -251,8 +273,20 @@ fun CanvasArtworkPlayer(
         exoPlayer.playWhenReady = shouldPlay
     }
 
+    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+
     DisposableEffect(exoPlayer) {
+        textureViewRef?.let { tv ->
+            exoPlayer.setVideoTextureView(tv)
+            tv.tag = exoPlayer
+        }
         onDispose {
+            textureViewRef?.let { tv ->
+                if (tv.tag === exoPlayer) {
+                    exoPlayer.clearVideoTextureView(tv)
+                    tv.tag = null
+                }
+            }
             exoPlayer.release()
         }
     }
@@ -273,12 +307,33 @@ fun CanvasArtworkPlayer(
                     layoutParams = ViewGroup.LayoutParams(MATCH_PARENT, MATCH_PARENT)
                 }
                 addView(textureView)
+                textureViewRef = textureView
                 exoPlayer.setVideoTextureView(textureView)
+                textureView.tag = exoPlayer
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
             }
         },
         update = { view ->
-            // AspectRatioFrameLayout handles itself, no specific update needed here
+            val tv = (view.getChildAt(0) as? TextureView) ?: return@AndroidView
+            if (textureViewRef !== tv) {
+                textureViewRef = tv
+            }
+            if (tv.tag !== exoPlayer) {
+                exoPlayer.setVideoTextureView(tv)
+                tv.tag = exoPlayer
+            }
+        },
+        onRelease = { view ->
+            val tv = view.getChildAt(0) as? TextureView
+            if (tv != null) {
+                if (tv.tag === exoPlayer) {
+                    runCatching { exoPlayer.clearVideoTextureView(tv) }
+                }
+                tv.tag = null
+                if (textureViewRef === tv) {
+                    textureViewRef = null
+                }
+            }
         },
         modifier = modifier.graphicsLayer { this.alpha = alpha },
     )

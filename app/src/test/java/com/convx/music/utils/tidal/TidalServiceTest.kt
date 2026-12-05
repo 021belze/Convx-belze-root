@@ -1,7 +1,9 @@
 package com.convx.music.utils.tidal
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
 
@@ -34,5 +36,19 @@ class TidalServiceTest {
         assertNull(TidalService.decodeManifestUrl(null, "application/vnd.tidal.bts"))
         assertNull(TidalService.decodeManifestUrl("", "application/vnd.tidal.bts"))
         assertNull(TidalService.decodeManifestUrl("!!!not-base64!!!", "application/vnd.tidal.bts"))
+    }
+
+    @Test
+    fun recordTimeoutFailure_opens_circuit_breaker_after_threshold() {
+        TidalService.resetCircuitBreaker()
+        try {
+            assertFalse(TidalService.isCircuitOpen())
+            TidalService.recordTimeoutFailure()
+            assertFalse(TidalService.isCircuitOpen())
+            TidalService.recordTimeoutFailure()
+            assertTrue(TidalService.isCircuitOpen())
+        } finally {
+            TidalService.resetCircuitBreaker()
+        }
     }
 }

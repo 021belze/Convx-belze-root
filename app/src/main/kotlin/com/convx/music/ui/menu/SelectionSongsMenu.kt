@@ -65,7 +65,9 @@ import java.time.LocalDateTime
 import com.convx.music.playback.DownloadTarget
 import com.convx.music.playback.cancelDownloads
 import com.convx.music.playback.downloadSongs
-import com.convx.music.playback.removeDownloads
+import com.convx.music.playback.isLocalSongId
+import com.convx.music.playback.removeDownloadsAndClearDb
+import com.convx.music.playback.summarizeCollectionDownloads
 
 @SuppressLint("MutableCollectionMutableState")
 @Composable
@@ -104,21 +106,10 @@ fun SelectionSongMenu(
     // download is also available at click time — the download and cancel actions filter
     // on it, see DownloadActions.
     val downloads by downloadUtil.downloads.collectAsState()
-    val downloadState = remember(songSelection, downloads) {
-        when {
-            songSelection.isEmpty() -> Download.STATE_STOPPED
-            songSelection.all { downloads[it.id]?.state == Download.STATE_COMPLETED } ->
-                Download.STATE_COMPLETED
-
-            songSelection.all {
-                downloads[it.id]?.state == Download.STATE_QUEUED ||
-                    downloads[it.id]?.state == Download.STATE_DOWNLOADING ||
-                    downloads[it.id]?.state == Download.STATE_COMPLETED
-            } -> Download.STATE_DOWNLOADING
-
-            else -> Download.STATE_STOPPED
-        }
+    val downloadSummary = remember(songSelection, downloads) {
+        summarizeCollectionDownloads(songSelection, downloads)
     }
+    val downloadState = downloadSummary.aggregateState
 
     var showChoosePlaylistDialog by rememberSaveable {
         mutableStateOf(false)
@@ -130,14 +121,7 @@ fun SelectionSongMenu(
 
     AddToPlaylistDialog(
         isVisible = showChoosePlaylistDialog,
-        onGetSong = { playlist ->
-            coroutineScope.launch(Dispatchers.IO) {
-                songSelection.forEach { song ->
-                    playlist.playlist.browseId?.let { browseId ->
-                        YouTube.addToPlaylist(browseId, song.id)
-                    }
-                }
-            }
+        onGetSong = {
             songSelection.map { it.id }
         },
         onDismiss = {
@@ -171,7 +155,8 @@ fun SelectionSongMenu(
                 TextButton(
                     onClick = {
                         showRemoveDownloadDialog = false
-                        removeDownloads(context, songSelection.map { it.song.id })
+                        val ids = songSelection.filterNot { it.song.isLocal }.map { it.song.id }
+                        removeDownloadsAndClearDb(context, ids, database)
                     },
                 ) {
                     Text(text = stringResource(android.R.string.ok))
@@ -387,67 +372,105 @@ fun SelectionSongMenu(
         item {
             Material3MenuGroup(
                 items = buildList {
-                    add(
-                        when (downloadState) {
-                            Download.STATE_COMPLETED -> {
+                    if (downloadSummary.hasDownloadable) {
+                        val downloadable = songSelection.filterNot { it.song.isLocal }
+                        add(
+                            when (downloadState) {
+                                Download.STATE_COMPLETED -> {
+                                    Material3MenuItemData(
+                                        title = {
+                                            Text(
+                                                text = stringResource(R.string.remove_download)
+                                            )
+                                        },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.offline),
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showRemoveDownloadDialog = true
+                                        }
+                                    )
+                                }
+                                Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
+                                    Material3MenuItemData(
+                                        title = { Text(text = stringResource(R.string.downloading)) },
+                                        icon = {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(24.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        },
+                                        onClick = {
+                                            // Cancel, not remove: this used to open the
+                                            // remove-download dialog, which deleted every
+                                            // selected song including the finished ones.
+                                            cancelDownloads(
+                                                context,
+                                                downloadable.map { it.id },
+                                                downloads,
+                                            )
+                                        }
+                                    )
+                                }
+                                Download.STATE_FAILED -> {
+                                    Material3MenuItemData(
+                                        title = { Text(text = stringResource(R.string.download_failed)) },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.error),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        },
+                                        onClick = {
+                                            downloadSongs(
+                                                context,
+                                                downloadable.map { DownloadTarget(it.id, it.song.title) },
+                                                downloads,
+                                            )
+                                        }
+                                    )
+                                }
+                                else -> {
+                                    Material3MenuItemData(
+                                        title = { Text(text = stringResource(R.string.action_download)) },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.download),
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            downloadSongs(
+                                                context,
+                                                downloadable.map { DownloadTarget(it.id, it.song.title) },
+                                                downloads,
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                        if (downloadState != Download.STATE_COMPLETED && downloadSummary.hasCompleted) {
+                            add(
                                 Material3MenuItemData(
-                                    title = {
-                                        Text(
-                                            text = stringResource(R.string.remove_download)
-                                        )
-                                    },
+                                    title = { Text(text = stringResource(R.string.remove_download)) },
                                     icon = {
                                         Icon(
                                             painter = painterResource(R.drawable.offline),
-                                            contentDescription = null
+                                            contentDescription = null,
                                         )
                                     },
                                     onClick = {
                                         showRemoveDownloadDialog = true
                                     }
                                 )
-                            }
-                            Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
-                                Material3MenuItemData(
-                                    title = { Text(text = stringResource(R.string.downloading)) },
-                                    icon = {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(24.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                    },
-                                    onClick = {
-                                        // Cancel, not remove: this used to open the
-                                        // remove-download dialog, which deleted every
-                                        // selected song including the finished ones.
-                                        cancelDownloads(
-                                            context,
-                                            songSelection.map { it.id },
-                                            downloads,
-                                        )
-                                    }
-                                )
-                            }
-                            else -> {
-                                Material3MenuItemData(
-                                    title = { Text(text = stringResource(R.string.action_download)) },
-                                    icon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.download),
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    onClick = {
-                                        downloadSongs(
-                                            context,
-                                            songSelection.map { DownloadTarget(it.id, it.song.title) },
-                                            downloads,
-                                        )
-                                    }
-                                )
-                            }
+                            )
                         }
-                    )
+                    }
                     add(
                         Material3MenuItemData(
                             title = {
@@ -542,14 +565,10 @@ fun SelectionMediaMetadataMenu(
     AddToPlaylistDialog(
         isVisible = showChoosePlaylistDialog,
         onGetSong = {
-            songSelection.map {
-                runBlocking {
-                    withContext(Dispatchers.IO) {
-                        database.insert(it)
-                    }
-                }
-                it.id
+            database.withTransaction {
+                songSelection.forEach(::insert)
             }
+            songSelection.map { it.id }
         },
         onDismiss = { showChoosePlaylistDialog = false }
     )
@@ -558,21 +577,10 @@ fun SelectionMediaMetadataMenu(
     // download is also available at click time — the download and cancel actions filter
     // on it, see DownloadActions.
     val downloads by downloadUtil.downloads.collectAsState()
-    val downloadState = remember(songSelection, downloads) {
-        when {
-            songSelection.isEmpty() -> Download.STATE_STOPPED
-            songSelection.all { downloads[it.id]?.state == Download.STATE_COMPLETED } ->
-                Download.STATE_COMPLETED
-
-            songSelection.all {
-                downloads[it.id]?.state == Download.STATE_QUEUED ||
-                    downloads[it.id]?.state == Download.STATE_DOWNLOADING ||
-                    downloads[it.id]?.state == Download.STATE_COMPLETED
-            } -> Download.STATE_DOWNLOADING
-
-            else -> Download.STATE_STOPPED
-        }
+    val downloadSummary = remember(songSelection, downloads) {
+        summarizeCollectionDownloads(songSelection, downloads)
     }
+    val downloadState = downloadSummary.aggregateState
 
     var showRemoveDownloadDialog by remember {
         mutableStateOf(false)
@@ -600,7 +608,8 @@ fun SelectionMediaMetadataMenu(
                 TextButton(
                     onClick = {
                         showRemoveDownloadDialog = false
-                        removeDownloads(context, songSelection.map { it.id })
+                        val ids = songSelection.map { it.id }.filterNot { isLocalSongId(it) }
+                        removeDownloadsAndClearDb(context, ids, database)
                     },
                 ) {
                     Text(text = stringResource(android.R.string.ok))
@@ -761,72 +770,110 @@ fun SelectionMediaMetadataMenu(
                             }
                         )
                     )
-                    add(
-                        when (downloadState) {
-                            Download.STATE_COMPLETED -> {
-                                Material3MenuItemData(
-                                    title = {
-                                        Text(
-                                            text = stringResource(R.string.remove_download),
-                                            color = MaterialTheme.colorScheme.surface
+                    if (downloadSummary.hasDownloadable) {
+                        val downloadable = songSelection.filterNot { isLocalSongId(it.id) }
+                        add(
+                            when (downloadState) {
+                                Download.STATE_COMPLETED -> {
+                                    Material3MenuItemData(
+                                        title = {
+                                            Text(
+                                                text = stringResource(R.string.remove_download),
+                                                color = MaterialTheme.colorScheme.surface
+                                            )
+                                        },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.offline),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.surface
+                                            )
+                                        },
+                                        onClick = {
+                                            showRemoveDownloadDialog = true
+                                        },
+                                        cardColors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.onSurface
                                         )
-                                    },
+                                    )
+                                }
+                                Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
+                                    Material3MenuItemData(
+                                        title = { Text(text = stringResource(R.string.downloading)) },
+                                        icon = {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(24.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        },
+                                        onClick = {
+                                            // Cancel, not remove: this used to open the
+                                            // remove-download dialog, which deleted every
+                                            // selected song including the finished ones.
+                                            cancelDownloads(
+                                                context,
+                                                downloadable.map { it.id },
+                                                downloads,
+                                            )
+                                        }
+                                    )
+                                }
+                                Download.STATE_FAILED -> {
+                                    Material3MenuItemData(
+                                        title = { Text(text = stringResource(R.string.download_failed)) },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.error),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        },
+                                        onClick = {
+                                            downloadSongs(
+                                                context,
+                                                downloadable.map { DownloadTarget(it.id, it.title) },
+                                                downloads,
+                                            )
+                                        }
+                                    )
+                                }
+                                else -> {
+                                    Material3MenuItemData(
+                                        title = { Text(text = stringResource(R.string.action_download)) },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.download),
+                                                contentDescription = null,
+                                            )
+                                        },
+                                        onClick = {
+                                            downloadSongs(
+                                                context,
+                                                downloadable.map { DownloadTarget(it.id, it.title) },
+                                                downloads,
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        )
+                        if (downloadState != Download.STATE_COMPLETED && downloadSummary.hasCompleted) {
+                            add(
+                                Material3MenuItemData(
+                                    title = { Text(text = stringResource(R.string.remove_download)) },
                                     icon = {
                                         Icon(
                                             painter = painterResource(R.drawable.offline),
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.surface
                                         )
                                     },
                                     onClick = {
                                         showRemoveDownloadDialog = true
-                                    },
-                                    cardColors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.onSurface
-                                    )
-                                )
-                            }
-                            Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
-                                Material3MenuItemData(
-                                    title = { Text(text = stringResource(R.string.downloading)) },
-                                    icon = {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(24.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                    },
-                                    onClick = {
-                                        // Cancel, not remove: this used to open the
-                                        // remove-download dialog, which deleted every
-                                        // selected song including the finished ones.
-                                        cancelDownloads(
-                                            context,
-                                            songSelection.map { it.id },
-                                            downloads,
-                                        )
                                     }
                                 )
-                            }
-                            else -> {
-                                Material3MenuItemData(
-                                    title = { Text(text = stringResource(R.string.action_download)) },
-                                    icon = {
-                                        Icon(
-                                            painter = painterResource(R.drawable.download),
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    onClick = {
-                                        downloadSongs(
-                                            context,
-                                            songSelection.map { DownloadTarget(it.id, it.title) },
-                                            downloads,
-                                        )
-                                    }
-                                )
-                            }
+                            )
                         }
-                    )
+                    }
                 }
             )
         }

@@ -12,9 +12,9 @@ import androidx.compose.ui.platform.LocalContext
 import com.convx.music.canvas.CanvasArtwork
 import com.convx.music.canvas.TidalCanvasProvider
 import com.convx.music.applecanvas.AppleMusicCanvasProvider
-import com.convx.music.vivimusiccanvas.ViviMusicCanvasProvider
 import com.convx.music.constants.CanvasSource
 import com.convx.music.constants.CanvasSourceKey
+import com.convx.music.constants.DataSaverEnabledKey
 import com.convx.music.models.MediaMetadata
 import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.utils.rememberPreference
@@ -32,7 +32,8 @@ fun PlayerV2Canvas(
     if (mediaMetadata == null) return
 
     val enableCanvas by rememberPreference(CanvasThumbnailAnimationKey, defaultValue = true)
-    if (!enableCanvas) return
+    val dataSaverEnabled by rememberPreference(DataSaverEnabledKey, defaultValue = false)
+    if (!enableCanvas || dataSaverEnabled) return
 
     val (canvasSource) = rememberEnumPreference(CanvasSourceKey, defaultValue = CanvasSource.AUTO)
     val albumTitle = mediaMetadata.album?.title
@@ -53,49 +54,46 @@ fun PlayerV2Canvas(
 
         if (canvasFetchInFlight) return@LaunchedEffect
         canvasFetchInFlight = true
+        try {
+            val fetched = withContext(Dispatchers.IO) {
+                val songTitle = mediaMetadata.title ?: ""
+                val artistName = mediaMetadata.artists.firstOrNull()?.name ?: ""
+                val albumName = albumTitle ?: ""
 
-        val fetched = withContext(Dispatchers.IO) {
-            val songTitle = mediaMetadata.title ?: ""
-            val artistName = mediaMetadata.artists.firstOrNull()?.name ?: ""
-            val albumName = albumTitle ?: ""
-
-            when (canvasSource) {
-                CanvasSource.AUTO -> {
-                    AppleMusicCanvasProvider.getBySongArtist(songTitle, artistName, albumName, storefront)
-                        ?.takeIf { !it.animated.isNullOrBlank() }
-                        ?: TidalCanvasProvider.getBySongArtist(songTitle, artistName, albumName)
-                            ?.takeIf { !it.animated.isNullOrBlank() }
-                        ?: ViviMusicCanvasProvider.getBySongArtist(songTitle, artistName)
-                            ?.takeIf { !it.animated.isNullOrBlank() }
+                when (canvasSource) {
+                    CanvasSource.AUTO -> {
+                        AppleMusicCanvasProvider.getBySongArtist(songTitle, artistName, albumName, storefront)
+                            ?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
+                            ?: TidalCanvasProvider.getBySongArtist(songTitle, artistName, albumName)
+                                ?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
+                    }
+                    CanvasSource.APPLE_MUSIC -> {
+                        AppleMusicCanvasProvider.getBySongArtist(songTitle, artistName, albumName, storefront)
+                            ?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
+                    }
+                    CanvasSource.TIDAL -> {
+                        TidalCanvasProvider.getBySongArtist(songTitle, artistName, albumName)
+                            ?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
+                    }
                 }
-                CanvasSource.APPLE_MUSIC -> {
-                    AppleMusicCanvasProvider.getBySongArtist(songTitle, artistName, albumName, storefront)
-                        ?.takeIf { !it.animated.isNullOrBlank() }
-                }
-                CanvasSource.VIVIMUSIC -> {
-                    ViviMusicCanvasProvider.getBySongArtist(songTitle, artistName)
-                        ?.takeIf { !it.animated.isNullOrBlank() }
-                }
-                CanvasSource.TIDAL -> {
-                    TidalCanvasProvider.getBySongArtist(songTitle, artistName, albumName)
-                        ?.takeIf { !it.animated.isNullOrBlank() }
-                }
-                else -> null
             }
-        }
 
-        if (fetched != null) {
-            canvasArtwork = fetched
-            CanvasArtworkPlaybackCache.put(cacheKey, fetched)
+            if (fetched != null) {
+                canvasArtwork = fetched
+                CanvasArtworkPlaybackCache.put(cacheKey, fetched)
+            }
+        } finally {
+            canvasFetchInFlight = false
         }
-        canvasFetchInFlight = false
     }
 
     canvasArtwork?.let { artwork ->
         CanvasArtworkPlayer(
             primaryUrl = artwork.preferredAnimationUrl,
-            fallbackUrl = artwork.animated,
+            fallbackUrl = artwork.videoUrl?.takeIf { it != artwork.preferredAnimationUrl }
+                ?: artwork.animated?.takeIf { it != artwork.preferredAnimationUrl },
             isPlaying = isPlaying,
+            mediaId = mediaMetadata.id,
             modifier = modifier
         )
     }

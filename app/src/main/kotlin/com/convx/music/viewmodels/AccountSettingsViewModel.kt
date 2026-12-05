@@ -40,14 +40,16 @@ class AccountSettingsViewModel @Inject constructor(
      */
     fun logoutAndClearSyncedContent(context: Context, onCookieChange: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            // Clear all YouTube Music synced content first
-            syncUtils.clearAllSyncedContent()
+            // Await clearing all YouTube Music synced content before forgetting the account
+            syncUtils.clearAllSyncedContentSuspend()
 
             // Then clear account preferences
             App.forgetAccount(context)
 
-            // Clear cookie in UI
-            onCookieChange("")
+            // Clear cookie in UI on the main thread
+            withContext(Dispatchers.Main) {
+                onCookieChange("")
+            }
         }
     }
 
@@ -168,7 +170,10 @@ class AccountSettingsViewModel @Inject constructor(
      */
     fun switchToSavedAccount(context: Context, account: SavedAccount) {
         viewModelScope.launch(Dispatchers.IO) {
-            YouTube.dataSyncId = account.dataSyncId
+            val cleanDataSyncId = account.dataSyncId
+                .takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
+                ?: return@launch
+            YouTube.dataSyncId = cleanDataSyncId
 
             // Same staleness risk SwitchChannelScreen's WebView flow already
             // guards against: Google can rotate the session cookie as part of
@@ -176,20 +181,32 @@ class AccountSettingsViewModel @Inject constructor(
             // to pick up a fresh one, but CookieManager's jar is persistent —
             // pull whatever it currently holds rather than leaving the cookie
             // captured at initial login in place indefinitely.
-            CookieManager.getInstance().getCookie("https://music.youtube.com")
-                ?.takeIf { it.isNotBlank() }
-                ?.let { freshCookie ->
-                    YouTube.cookie = freshCookie
-                    context.dataStore.edit { settings ->
-                        settings[InnerTubeCookieKey] = freshCookie
-                    }
-                }
+            val freshCookie = CookieManager.getInstance().getCookie("https://music.youtube.com")
+                ?.takeIf { isAuthenticatedYouTubeCookie(it) }
+            if (freshCookie != null) {
+                YouTube.cookie = freshCookie
+            }
 
             context.dataStore.edit { settings ->
-                settings[DataSyncIdKey] = account.dataSyncId
+                if (freshCookie != null) {
+                    settings[InnerTubeCookieKey] = freshCookie
+                }
+                settings[DataSyncIdKey] = cleanDataSyncId
                 settings[AccountNameKey] = account.name
                 settings[AccountChannelHandleKey] = account.channelHandle.orEmpty()
             }
         }
     }
+}
+
+/**
+ * Returns true only when [cookie] contains a YouTube authenticated session cookie rather
+ * than anonymous guest tracking cookies (such as VISITOR_INFO1_LIVE / YSC / SOCS).
+ */
+internal fun isAuthenticatedYouTubeCookie(cookie: String?): Boolean {
+    if (cookie.isNullOrBlank()) return false
+    val parsed = com.music.innertube.utils.parseCookieString(cookie)
+    return parsed.containsKey("SAPISID") ||
+        parsed.containsKey("__Secure-1PAPISID") ||
+        parsed.containsKey("__Secure-3PAPISID")
 }

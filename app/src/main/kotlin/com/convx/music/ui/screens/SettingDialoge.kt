@@ -16,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
@@ -32,6 +31,7 @@ import androidx.compose.ui.window.DialogProperties
 
 import coil3.compose.AsyncImage
 import com.music.innertube.utils.parseCookieString
+import com.convx.music.extensions.hasAuthCookie
 import com.convx.music.R
 import com.convx.music.constants.AccountEmailKey
 import com.convx.music.constants.InnerTubeCookieKey
@@ -48,10 +48,9 @@ fun SettingDialoge(
     onNavigate: (String) -> Unit,
     homeViewModel: HomeViewModel
 ) {
-    val uriHandler = LocalUriHandler.current
     val (innerTubeCookie, _) = rememberPreference(InnerTubeCookieKey, "")
     val isLoggedIn = remember(innerTubeCookie) {
-        innerTubeCookie.isNotEmpty() && "SAPISID" in parseCookieString(innerTubeCookie)
+        innerTubeCookie.hasAuthCookie()
     }
 
     val (accountEmail, _) = rememberPreference(AccountEmailKey, "")
@@ -185,7 +184,7 @@ fun SettingDialoge(
                             horizontalAlignment = Alignment.Start
                         ) {
                             Text(
-                                text = if (isLoggedIn) accountName else "Anonymous",
+                                text = if (isLoggedIn) accountName else stringResource(R.string.anonymous_user),
                                 fontWeight = FontWeight.Normal,
                                 color = onSecondaryColor,
                                 fontSize = 15.sp,
@@ -194,9 +193,9 @@ fun SettingDialoge(
                             )
                             Text(
                                 text = if (isLoggedIn) {
-                                    accountEmail.ifEmpty { "Logged In" }
+                                    accountEmail.ifEmpty { stringResource(R.string.logged_in_label) }
                                 } else {
-                                    "Not signed in"
+                                    stringResource(R.string.not_signed_in)
                                 },
                                 fontWeight = FontWeight.Light,
                                 color = onSecondaryColor,
@@ -223,7 +222,7 @@ fun SettingDialoge(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (isLoggedIn) "Manage Account" else "Login",
+                            text = if (isLoggedIn) stringResource(R.string.manage_account) else stringResource(R.string.login),
                             color = onSecondaryColor,
                             fontWeight = FontWeight.Normal,
                             maxLines = 1,
@@ -246,27 +245,30 @@ fun SettingDialoge(
                         .background(color = secondaryColor)
                 ) {
                     OptionItem(
-                        option = Option("Playlists", R.drawable.library_music_outlined),
+                        option = Option(stringResource(R.string.playlists), R.drawable.library_music_outlined),
                         tintColor = onPrimaryColor,
                         textColor = onSecondaryColor,
-                        trailingText = playlistCount.toString()
+                        trailingText = playlistCount.toString(),
+                        onClick = { onNavigate("library") }
                     )
                     OptionItem(
-                        option = Option("Albums", R.drawable.album),
+                        option = Option(stringResource(R.string.albums), R.drawable.album),
                         tintColor = onPrimaryColor,
                         textColor = onSecondaryColor,
-                        trailingText = albumCount.toString()
+                        trailingText = albumCount.toString(),
+                        onClick = { onNavigate("library") }
                     )
                     OptionItem(
-                        option = Option("Liked Songs", R.drawable.favorite_border),
+                        option = Option(stringResource(R.string.liked_songs), R.drawable.favorite_border),
                         tintColor = onPrimaryColor,
                         textColor = onSecondaryColor,
-                        trailingText = likedSongsCount.toString()
+                        trailingText = likedSongsCount.toString(),
+                        onClick = { onNavigate("auto_playlist/liked") }
                     )
 
                     if (isLoggedIn) {
                         SwitchOptionItem(
-                            title = "Use Account for Browsing",
+                            title = stringResource(R.string.use_login_for_browse),
                             icon = R.drawable.add_circle,
                             checked = useLoginForBrowse,
                             onCheckedChange = {
@@ -277,7 +279,7 @@ fun SettingDialoge(
                             textColor = onSecondaryColor
                         )
                         SwitchOptionItem(
-                            title = "YouTube Music Sync",
+                            title = stringResource(R.string.yt_sync),
                             icon = R.drawable.cached,
                             checked = ytmSync,
                             onCheckedChange = onYtmSyncChange,
@@ -288,54 +290,26 @@ fun SettingDialoge(
                 }
 
                 // Extra Options List
+                val settingsTitle = stringResource(R.string.settings)
+                val aboutTitle = stringResource(R.string.about)
                 val extraOptions = listOf(
-                    Option("Settings", R.drawable.settings),
-                    Option("About", R.drawable.info)
+                    Option(settingsTitle, R.drawable.settings),
+                    Option(aboutTitle, R.drawable.info)
                 )
                 extraOptions.forEach { option ->
                     OptionItem(
                         option = option,
                         tintColor = onPrimaryColor,
                         textColor = onPrimaryColor,
-                        trailingText = if (option.title == "About") BuildConfig.VERSION_NAME else null,
+                        trailingText = if (option.title == aboutTitle) BuildConfig.VERSION_NAME else null,
                         onClick = {
-                            if (option.title == "Settings") {
+                            if (option.title == settingsTitle) {
                                 onNavigate("settings")
-                            } else if (option.title == "About") {
+                            } else if (option.title == aboutTitle) {
                                 onNavigate("settings/about")
                             }
                         }
                     )
-                }
-
-                // Footer
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)
-                ) {
-                    TextButton(onClick = { uriHandler.openUri("https://cosmictaser.de5.net") }) {
-                        Text(
-                            text = "Privacy Policy",
-                            fontWeight = FontWeight.Light,
-                            color = onPrimaryColor,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                
-                    Text(text = "•", color = onPrimaryColor)
-                    TextButton(onClick = { uriHandler.openUri("https://cosmictaser.de5.net") }) {
-                        Text(
-                            text = "Terms of Service",
-                            fontWeight = FontWeight.Light,
-                            color = onPrimaryColor,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
             }
         }

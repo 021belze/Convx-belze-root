@@ -58,6 +58,8 @@ class YouTubePlaylistQueue(
                     continuation = continuationPage.continuation
                     retryCount = 0
                     return@withContext continuationPage.songs.map { it.toMediaItem() }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastException = e
                     retryCount++

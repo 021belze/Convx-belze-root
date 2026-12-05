@@ -35,6 +35,9 @@ jobs:
         with:
           cache-disabled: true
 
+      - name: Setup FFTW for Android
+        uses: ./.github/actions/setup-fftw
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -68,12 +71,18 @@ jobs:
 
             TITLE="Convx v${VERSION} Beta (r${{ github.run_number }})"
             NOTES="Automated high-speed Beta pre-release build from branch beta (run #${{ github.run_number }})."
-            
-            gh release create "$TAG" "$APK_DEST" changelog.json \
-              --repo "${{ github.repository }}" \
-              --title "$TITLE" \
-              --notes "$NOTES" \
-              --prerelease
+
+            if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+              gh release upload "$TAG" "$APK_DEST" changelog.json \
+                --repo "${{ github.repository }}" \
+                --clobber
+            else
+              gh release create "$TAG" "$APK_DEST" changelog.json \
+                --repo "${{ github.repository }}" \
+                --title "$TITLE" \
+                --notes "$NOTES" \
+                --prerelease
+            fi
           else
             echo "Error: APK not found in app/build/outputs/apk/universalGms/debug"
             exit 1

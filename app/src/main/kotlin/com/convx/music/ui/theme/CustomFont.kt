@@ -22,30 +22,84 @@ import java.io.File
 /** Where installed custom fonts live, one file per install (old one is deleted on replace). */
 internal fun customFontDir(context: Context) = File(context.filesDir, "custom_fonts").apply { mkdirs() }
 
+private const val MAX_CUSTOM_FONT_BYTES = 25L * 1024 * 1024
+
+internal fun isValidFontMagicBytes(header: ByteArray): Boolean {
+    if (header.size < 4) return false
+    val b0 = header[0].toInt() and 0xFF
+    val b1 = header[1].toInt() and 0xFF
+    val b2 = header[2].toInt() and 0xFF
+    val b3 = header[3].toInt() and 0xFF
+    val isTtf = b0 == 0x00 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00
+    val tag = String(byteArrayOf(b0.toByte(), b1.toByte(), b2.toByte(), b3.toByte()), Charsets.US_ASCII)
+    return isTtf || tag == "OTTO" || tag == "true" || tag == "ttcf"
+}
+
 /**
  * Copies a user-picked font file into app storage so it survives without a
- * persistable URI permission, and returns its absolute path, or null on
- * failure (wrong extension, unreadable, etc). Only .ttf/.otf are accepted —
- * font MIME types are unreliable enough across devices/pickers that
- * extension sniffing after the copy is the sturdier check.
+ * persistable URI permission, validates its magic bytes and [android.graphics.Typeface],
+ * and only deletes the previous font after the new file is verified and renamed.
  */
-fun copyCustomFont(context: Context, source: Uri): String? = runCatching {
-    val displayName = context.contentResolver.query(source, null, null, null, null)?.use { cursor ->
-        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (cursor.moveToFirst() && nameIndex >= 0) cursor.getString(nameIndex) else null
-    } ?: source.lastPathSegment.orEmpty()
+fun copyCustomFont(context: Context, source: Uri): String? {
+    val displayName = runCatching {
+        context.contentResolver.query(source, null, null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (cursor.moveToFirst() && nameIndex >= 0) cursor.getString(nameIndex) else null
+        }
+    }.getOrNull() ?: source.lastPathSegment.orEmpty()
 
     val extension = displayName.substringAfterLast('.', "").lowercase()
     if (extension != "ttf" && extension != "otf") return null
 
     val dir = customFontDir(context)
-    dir.listFiles()?.forEach { it.delete() }
-    val dest = File(dir, "custom_font.$extension")
-    context.contentResolver.openInputStream(source)?.use { input ->
-        dest.outputStream().use { output -> input.copyTo(output) }
-    } ?: return null
-    dest.absolutePath
-}.getOrNull()
+    val stamp = System.currentTimeMillis()
+    val tempFile = File(dir, "custom_font_$stamp.tmp")
+    return try {
+        val input = context.contentResolver.openInputStream(source) ?: return null
+        input.use { stream ->
+            tempFile.outputStream().use { out ->
+                val buffer = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_CUSTOM_FONT_BYTES) {
+                        tempFile.delete()
+                        return null
+                    }
+                    out.write(buffer, 0, read)
+                }
+            }
+        }
+        val header = tempFile.inputStream().use { stream ->
+            val buf = ByteArray(4)
+            val read = stream.read(buf)
+            if (read == 4) buf else ByteArray(0)
+        }
+        if (!isValidFontMagicBytes(header)) {
+            tempFile.delete()
+            return null
+        }
+        val typefaceOk = runCatching { android.graphics.Typeface.createFromFile(tempFile) }.isSuccess
+        if (!typefaceOk) {
+            tempFile.delete()
+            return null
+        }
+        val dest = File(dir, "custom_font_$stamp.$extension")
+        if (!tempFile.renameTo(dest)) {
+            tempFile.delete()
+            return null
+        }
+        dir.listFiles()?.forEach { file ->
+            if (file.name != dest.name) file.delete()
+        }
+        dest.absolutePath
+    } catch (_: Throwable) {
+        tempFile.delete()
+        null
+    }
+}
 
 /** Loads the installed custom font file, or null if unset/missing/unreadable. */
 @Composable

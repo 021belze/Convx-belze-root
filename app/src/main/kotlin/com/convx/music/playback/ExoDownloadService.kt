@@ -20,6 +20,7 @@ import androidx.media3.exoplayer.scheduler.PlatformScheduler
 import androidx.media3.exoplayer.scheduler.Scheduler
 import com.convx.music.R
 import dagger.hilt.android.AndroidEntryPoint
+import timber.log.Timber
 import javax.inject.Inject
 
 
@@ -41,6 +42,11 @@ class ExoDownloadService : DownloadService(
             }
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Timber.w("ExoDownloadService hit foreground timeout (startId=%d, fgsType=%d); stopping service", startId, fgsType)
+        stopSelf(startId)
     }
 
     override fun getDownloadManager() = downloadUtil.downloadManager
@@ -71,7 +77,7 @@ class ExoDownloadService : DownloadService(
                     Intent(this, ExoDownloadService::class.java).setAction(
                         REMOVE_ALL_PENDING_DOWNLOADS
                     ),
-                    PendingIntent.FLAG_IMMUTABLE
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             ).build()
         ).build()
@@ -83,8 +89,10 @@ class ExoDownloadService : DownloadService(
     class TerminalStateNotificationHelper(
         private val context: Context,
         private val notificationHelper: DownloadNotificationHelper,
-        private var nextNotificationId: Int,
+        private val firstNotificationId: Int,
     ) : DownloadManager.Listener {
+        private var nextOffset = 0
+
         override fun onDownloadChanged(
             downloadManager: DownloadManager,
             download: Download,
@@ -103,8 +111,14 @@ class ExoDownloadService : DownloadService(
                     null,
                     if (reason != null) "$title — $reason" else title
                 )
-                NotificationUtil.setNotification(context, nextNotificationId++, notification)
+                val notificationId = firstNotificationId + nextOffset
+                nextOffset = (nextOffset + 1) % MAX_FAILURE_NOTIFICATIONS
+                NotificationUtil.setNotification(context, notificationId, notification)
             }
+        }
+
+        private companion object {
+            const val MAX_FAILURE_NOTIFICATIONS = 3
         }
     }
 

@@ -18,6 +18,8 @@
  */
 
 package com.convx.music.utils.tidal
+import com.music.innertube.YouTube
+import com.music.innertube.models.IpVersion
 import timber.log.Timber
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
@@ -30,9 +32,22 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 // ─── Data models (lenient — instances vary) ──────────────────────────────────
 
@@ -144,11 +159,68 @@ object TidalService {
     )
 
     // Browser-ish identity so instances that block bots/datacenter UAs still answer.
-    private const val UA = "Mozilla/5.0 (compatible; ViviMusic/1.0)"
+    private const val UA = "Mozilla/5.0 (compatible; Convx/1.0)"
 
     @Volatile private var cachedLive: List<String> = emptyList()
     @Volatile private var cachedAt: Long = 0L
     private const val LIVE_TTL_MS = 10 * 60 * 1000L
+    private const val LIVE_RETRY_BACKOFF_MS = 2 * 60 * 1000L
+    private const val CIRCUIT_OPEN_MS = 5 * 60 * 1000L
+    private const val CIRCUIT_FAILURE_THRESHOLD = 2
+
+    private val consecutiveFailures = AtomicInteger(0)
+    private val circuitOpenUntilMs = AtomicLong(0L)
+
+    internal fun isCircuitOpen(): Boolean {
+        val until = circuitOpenUntilMs.get()
+        if (until == 0L) return false
+        if (System.currentTimeMillis() < until) return true
+        circuitOpenUntilMs.compareAndSet(until, 0L)
+        return false
+    }
+
+    internal fun resetCircuitBreaker() {
+        recordSuccess()
+    }
+
+    private fun recordFailure() {
+        val count = consecutiveFailures.incrementAndGet()
+        if (count >= CIRCUIT_FAILURE_THRESHOLD) {
+            circuitOpenUntilMs.set(System.currentTimeMillis() + CIRCUIT_OPEN_MS)
+            Timber.tag(TAG).w("Tidal circuit breaker opened for ${CIRCUIT_OPEN_MS / 1000}s after $count failures")
+        }
+    }
+
+    private fun recordSuccess() {
+        consecutiveFailures.set(0)
+        circuitOpenUntilMs.set(0L)
+    }
+
+    data class TidalStreamInfo(
+        val url: String,
+        val mimeType: String? = null,
+        val sampleRate: Int? = null,
+        val bitDepth: Int? = null,
+        val audioQuality: String? = null,
+    )
+
+    internal fun recordOutcome(hadHttpSuccessResponse: Boolean, hadTransportOrServerError: Boolean) {
+        when {
+            hadHttpSuccessResponse -> recordSuccess()
+            hadTransportOrServerError -> recordFailure()
+        }
+    }
+
+    fun recordTimeoutFailure() {
+        recordFailure()
+    }
+
+    internal fun isCircuitBreakerOpenForTest(): Boolean = isCircuitOpen()
+
+    internal fun resetCircuitBreakerForTest() {
+        consecutiveFailures.set(0)
+        circuitOpenUntilMs.set(0L)
+    }
 
     private val json = Json {
         isLenient         = true
@@ -156,14 +228,45 @@ object TidalService {
         explicitNulls     = false
     }
 
+    private val okHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val addresses = Dns.SYSTEM.lookup(hostname)
+                    return when (YouTube.ipVersion) {
+                        IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
+                        IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
+                        IpVersion.AUTO -> addresses
+                    }
+                }
+            })
+            .proxySelector(object : ProxySelector() {
+                override fun select(uri: URI?): List<Proxy> = listOf(YouTube.proxy ?: Proxy.NO_PROXY)
+                override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {}
+            })
+            .proxyAuthenticator { _, response ->
+                val auth = YouTube.proxyAuth ?: return@proxyAuthenticator null
+                if (response.request.header("Proxy-Authorization") != null) return@proxyAuthenticator null
+                response.request.newBuilder().header("Proxy-Authorization", auth).build()
+            }
+            .build()
+    }
+
+    fun evictConnectionPool() {
+        runCatching { okHttpClient.connectionPool.evictAll() }
+    }
+
     private val client by lazy {
         HttpClient(OkHttp) {
+            engine {
+                preconfigured = okHttpClient
+            }
             install(ContentNegotiation) { json(json) }
             install(HttpTimeout) {
                 // Short — a slow instance must fall back to YouTube without a stall.
-                requestTimeoutMillis = 5_000
-                connectTimeoutMillis = 3_000
-                socketTimeoutMillis  = 5_000
+                requestTimeoutMillis = 4_000
+                connectTimeoutMillis = 2_500
+                socketTimeoutMillis  = 4_000
             }
             expectSuccess = false
         }
@@ -173,16 +276,25 @@ object TidalService {
     private suspend fun liveInstances(): List<String> {
         val now = System.currentTimeMillis()
         if (now - cachedAt < LIVE_TTL_MS && cachedLive.isNotEmpty()) return cachedLive
+        if (now - cachedAt < LIVE_RETRY_BACKOFF_MS && cachedLive.isEmpty()) return emptyList()
         for (worker in UPTIME_WORKERS) {
-            val hosts = runCatching {
+            val hosts = try {
                 val resp = client.get(worker) {
                     headers.append(HttpHeaders.Accept, "application/json")
                     headers.append(HttpHeaders.UserAgent, UA)
                 }
-                if (resp.status != HttpStatusCode.OK) return@runCatching emptyList<String>()
-                val body = resp.body<UptimeResponse>()
-                (body.api + body.streaming).map { it.url.trimEnd('/') }.filter { it.startsWith("http") }
-            }.getOrElse { emptyList() }
+                if (resp.status != HttpStatusCode.OK) {
+                    emptyList()
+                } else {
+                    val body = resp.body<UptimeResponse>()
+                    (body.api + body.streaming).map { it.url.trimEnd('/') }.filter { it.startsWith("http") }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.tag(TAG).d("uptime worker $worker failed: ${e.message}")
+                emptyList()
+            }
             if (hosts.isNotEmpty()) {
                 Timber.tag(TAG).d("live instances (${hosts.size}) via $worker")
                 cachedLive = hosts
@@ -190,13 +302,15 @@ object TidalService {
                 return hosts
             }
         }
+        // Negative-cache miss briefly so dead uptime workers don't stall every song.
+        cachedAt = now
         return emptyList()
     }
 
     /** Ordered: user override first, then live-discovered, then bundled fallback. */
     private suspend fun orderedInstances(customBaseUrl: String?): List<String> {
         val custom = customBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http") }
-        return (listOfNotNull(custom) + liveInstances() + BUNDLED_INSTANCES).distinct()
+        return (listOfNotNull(custom) + liveInstances() + BUNDLED_INSTANCES).distinct().take(3)
     }
 
     /**
@@ -204,29 +318,47 @@ object TidalService {
      * total failure — never throws.
      */
     suspend fun search(query: String, customBaseUrl: String? = null): List<TidalTrack> {
-        if (query.isBlank()) return emptyList()
+        if (query.isBlank() || isCircuitOpen()) return emptyList()
+        var hadHttpSuccessResponse = false
+        var hadTransportOrServerError = false
         for (base in orderedInstances(customBaseUrl)) {
-            val hits = runCatching {
+            val hits = try {
                 val resp = client.get("$base/search/") {
                     parameter("s", query)
                     headers.append(HttpHeaders.Accept, "application/json")
                     headers.append(HttpHeaders.UserAgent, UA)
                     headers.append(HttpHeaders.AcceptEncoding, "identity")
                 }
-                if (resp.status != HttpStatusCode.OK) return@runCatching emptyList<TidalTrack>()
-                val body = resp.body<TidalSearchResponse>()
-                val data = body.data ?: return@runCatching emptyList<TidalTrack>()
-                data.items.ifEmpty { data.tracks?.items ?: emptyList() }
-                    .filter { it.id != 0L && it.title.isNotBlank() }
-            }.getOrElse {
-                Timber.tag(TAG).d("search failed on $base: ${it.message}")
+                if (resp.status != HttpStatusCode.OK) {
+                    if (resp.status.value >= 500 || resp.status.value == 429) {
+                        hadTransportOrServerError = true
+                    }
+                    emptyList()
+                } else {
+                    hadHttpSuccessResponse = true
+                    val body = resp.body<TidalSearchResponse>()
+                    val data = body.data
+                    if (data == null) {
+                        emptyList()
+                    } else {
+                        data.items.ifEmpty { data.tracks?.items ?: emptyList() }
+                            .filter { it.id != 0L && it.title.isNotBlank() }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                hadTransportOrServerError = true
+                Timber.tag(TAG).d("search failed on $base: ${e.message}")
                 emptyList()
             }
             if (hits.isNotEmpty()) {
                 Timber.tag(TAG).d("search \"$query\" -> ${hits.size} hits via $base")
+                recordSuccess()
                 return hits
             }
         }
+        recordOutcome(hadHttpSuccessResponse, hadTransportOrServerError)
         return emptyList()
     }
 
@@ -239,9 +371,18 @@ object TidalService {
         trackId: Long,
         quality: String,
         customBaseUrl: String? = null,
-    ): String? {
+    ): String? = streamInfo(trackId, quality, customBaseUrl)?.url
+
+    suspend fun streamInfo(
+        trackId: Long,
+        quality: String,
+        customBaseUrl: String? = null,
+    ): TidalStreamInfo? {
+        if (isCircuitOpen()) return null
+        var hadHttpSuccessResponse = false
+        var hadTransportOrServerError = false
         for (base in orderedInstances(customBaseUrl)) {
-            val url = runCatching {
+            val info = try {
                 val resp = client.get("$base/track/") {
                     parameter("id", trackId)
                     parameter("quality", quality)
@@ -250,27 +391,64 @@ object TidalService {
                     headers.append(HttpHeaders.AcceptEncoding, "identity")
                 }
                 if (resp.status != HttpStatusCode.OK) {
+                    if (resp.status.value >= 500 || resp.status.value == 429) {
+                        hadTransportOrServerError = true
+                    }
                     Timber.tag(TAG).d("track HTTP ${resp.status.value} on $base id=$trackId body=${resp.bodyAsText().take(200)}")
-                    return@runCatching null
+                    null
+                } else {
+                    hadHttpSuccessResponse = true
+                    val data = resp.body<TidalTrackResponse>().data
+                    if (data?.manifest == null) {
+                        Timber.tag(TAG).d("track no manifest on $base id=$trackId mime=${data?.manifestMimeType}")
+                        null
+                    } else {
+                        decodeManifestInfo(data.manifest, data.manifestMimeType)?.let { (url, manifestMime) ->
+                            TidalStreamInfo(
+                                url = url,
+                                mimeType = manifestMime,
+                                sampleRate = data.sampleRate,
+                                bitDepth = data.bitDepth,
+                                audioQuality = data.audioQuality ?: quality,
+                            )
+                        }.also {
+                            if (it == null) Timber.tag(TAG).d("track manifest not decodable on $base mime=${data.manifestMimeType} head=${data.manifest.take(24)}")
+                        }
+                    }
                 }
-                val data = resp.body<TidalTrackResponse>().data
-                if (data?.manifest == null) {
-                    Timber.tag(TAG).d("track no manifest on $base id=$trackId mime=${data?.manifestMimeType}")
-                    return@runCatching null
-                }
-                decodeManifestUrl(data.manifest, data.manifestMimeType).also {
-                    if (it == null) Timber.tag(TAG).d("track manifest not decodable on $base mime=${data.manifestMimeType} head=${data.manifest.take(24)}")
-                }
-            }.getOrElse {
-                Timber.tag(TAG).d("streamUrl failed on $base: ${it.message}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                hadTransportOrServerError = true
+                Timber.tag(TAG).d("streamUrl failed on $base: ${e.message}")
                 null
             }
-            if (!url.isNullOrBlank()) {
+            if (info != null && info.url.isNotBlank()) {
                 Timber.tag(TAG).d("streamUrl track=$trackId quality=$quality resolved via $base")
-                return url
+                recordSuccess()
+                return info
             }
         }
+        recordOutcome(hadHttpSuccessResponse, hadTransportOrServerError)
         return null
+    }
+
+    /**
+     * base64 manifest -> (first direct URL, mimeType) only for the "bts" (non-DASH) case.
+     * Returns null for hi-res DASH/MPD manifests (not decoded yet).
+     */
+    internal fun decodeManifestInfo(manifest: String?, mimeType: String?): Pair<String, String?>? {
+        if (manifest.isNullOrBlank()) return null
+        if (mimeType?.contains("dash", ignoreCase = true) == true) return null
+        val decoded = runCatching {
+            String(java.util.Base64.getDecoder().decode(manifest), Charsets.UTF_8)
+        }.getOrNull() ?: return null
+        if (decoded.trimStart().startsWith("<")) return null
+        return runCatching {
+            val parsed = json.decodeFromString<BtsManifest>(decoded)
+            val url = parsed.urls.firstOrNull()?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            url to parsed.mimeType?.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     /**
@@ -278,16 +456,6 @@ object TidalService {
      * Returns null for hi-res DASH/MPD manifests (not decoded yet). `internal` so
      * the unit self-check can exercise it without a live server.
      */
-    internal fun decodeManifestUrl(manifest: String?, mimeType: String?): String? {
-        if (manifest.isNullOrBlank()) return null
-        // Hi-res is DASH/MPD XML — not decoded here yet.
-        if (mimeType?.contains("dash", ignoreCase = true) == true) return null
-        val decoded = runCatching {
-            String(java.util.Base64.getDecoder().decode(manifest), Charsets.UTF_8)
-        }.getOrNull() ?: return null
-        if (decoded.trimStart().startsWith("<")) return null // MPD XML, not JSON
-        return runCatching {
-            json.decodeFromString<BtsManifest>(decoded).urls.firstOrNull()
-        }.getOrNull()?.takeIf { it.isNotBlank() }
-    }
+    internal fun decodeManifestUrl(manifest: String?, mimeType: String?): String? =
+        decodeManifestInfo(manifest, mimeType)?.first
 }

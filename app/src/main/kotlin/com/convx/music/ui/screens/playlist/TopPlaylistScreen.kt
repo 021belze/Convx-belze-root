@@ -88,6 +88,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.exoplayer.offline.Download
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
+import com.convx.music.LocalDatabase
 import com.convx.music.LocalDownloadUtil
 import com.convx.music.ui.utils.bounceClick
 import com.convx.music.ui.utils.combinedBounceClick
@@ -141,7 +142,8 @@ import java.time.LocalDateTime
 import com.convx.music.playback.DownloadTarget
 import com.convx.music.playback.cancelDownloads
 import com.convx.music.playback.downloadSongs
-import com.convx.music.playback.removeDownloads
+import com.convx.music.playback.removeDownloadsAndClearDb
+import com.convx.music.playback.summarizeCollectionDownloads
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -216,29 +218,16 @@ fun TopPlaylistScreen(
     val sortType by viewModel.topPeriod.collectAsState()
     val name = stringResource(R.string.my_top) + " $maxSize"
 
+    val database = LocalDatabase.current
     val downloadUtil = LocalDownloadUtil.current
     // Collected rather than folded into a LaunchedEffect so the current state of each
     // download is also available at click time — the download and cancel actions filter
     // on it, see DownloadActions.
     val downloads by downloadUtil.downloads.collectAsState()
-    val downloadState = remember(songs, downloads) {
-        // Bound to a local first: `songs` is a delegated val, which blocks the smart cast
-        // the null check below would otherwise give us.
-        val current = songs
-        when {
-            current.isNullOrEmpty() -> Download.STATE_STOPPED
-            current.all { downloads[it.song.id]?.state == Download.STATE_COMPLETED } ->
-                Download.STATE_COMPLETED
-
-            current.all {
-                downloads[it.song.id]?.state == Download.STATE_QUEUED ||
-                    downloads[it.song.id]?.state == Download.STATE_DOWNLOADING ||
-                    downloads[it.song.id]?.state == Download.STATE_COMPLETED
-            } -> Download.STATE_DOWNLOADING
-
-            else -> Download.STATE_STOPPED
-        }
+    val downloadSummary = remember(songs, downloads) {
+        summarizeCollectionDownloads(songs.orEmpty(), downloads)
     }
+    val downloadState = downloadSummary.aggregateState
 
     LaunchedEffect(songs) {
         mutableSongs.apply {
@@ -269,7 +258,8 @@ fun TopPlaylistScreen(
                 TextButton(
                     onClick = {
                         showRemoveDownloadDialog = false
-                        removeDownloads(context, songs?.map { it.song.id }.orEmpty())
+                        val ids = songs.orEmpty().filterNot { it.song.isLocal }.map { it.song.id }
+                        removeDownloadsAndClearDb(context, ids, database)
                     },
                 ) {
                     Text(text = stringResource(android.R.string.ok))
@@ -367,6 +357,32 @@ fun TopPlaylistScreen(
                     }
 
                     if (songs!!.isEmpty()) {
+                        item(key = "songs_header") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
+                            ) {
+                                SortHeader(
+                                    sortType = sortType,
+                                    sortDescending = false,
+                                    onSortTypeChange = {
+                                        viewModel.topPeriod.value = it
+                                    },
+                                    onSortDescendingChange = {},
+                                    sortTypeText = { sortType ->
+                                        when (sortType) {
+                                            MyTopFilter.ALL_TIME -> R.string.all_time
+                                            MyTopFilter.DAY -> R.string.past_24_hours
+                                            MyTopFilter.WEEK -> R.string.past_week
+                                            MyTopFilter.MONTH -> R.string.past_month
+                                            MyTopFilter.YEAR -> R.string.past_year
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    showDescending = false,
+                                )
+                            }
+                        }
                         item(key = "empty_placeholder") {
                             EmptyPlaceholder(
                                 icon = R.drawable.music_note,
@@ -388,6 +404,8 @@ fun TopPlaylistScreen(
                                     songs = songs!!,
                                     likeLength = likeLength,
                                     downloadState = downloadState,
+                                    showDownloadItem = downloadSummary.hasDownloadable,
+                                    hasCompletedDownloads = downloadSummary.hasCompleted,
                                     onShowRemoveDownloadDialog = { showRemoveDownloadDialog = true },
                                     menuState = menuState,
                                     modifier = Modifier.animateItem()
@@ -514,10 +532,10 @@ fun TopPlaylistScreen(
                 lazyListState = state,
                 itemCount = filteredSongs.size,
                 sectionIndexMap = null,
+                headerCount = 3,
             )
 
             // Top bar logic
-            val chromeScrimProgress = rememberChromeScrimProgress(state)
             // Sample the list's own attached capture (a sibling, so no
             // RenderNode cycle) rather than the ambient unattached heroBackdrop,
             // whose drawBackdrop early-returns and left this chrome flat.
@@ -535,7 +553,7 @@ fun TopPlaylistScreen(
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
             ) {
-            ChromeScrim(progress = chromeScrimProgress)
+            ChromeScrim(lazyListState = state)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -683,7 +701,9 @@ private fun TopPlaylistHeader(
     downloadState: Int,
     onShowRemoveDownloadDialog: () -> Unit,
     menuState: com.convx.music.ui.component.MenuState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val context = LocalContext.current
@@ -745,11 +765,13 @@ private fun TopPlaylistHeader(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val isPlayingThisPlaylist = isPlaying &&
+                    playerConnection.queueTitle.collectAsState().value == name
                 Button(
                     onClick = {
-                        if (isPlaying) {
+                        if (isPlayingThisPlaylist) {
                             playerConnection.player.pause()
-                        } else {
+                        } else if (songs.isNotEmpty()) {
                             playerConnection.playQueue(
                                 ListQueue(
                                     title = name,
@@ -773,7 +795,7 @@ private fun TopPlaylistHeader(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         AnimatedPlayPauseIcon(
-                            isPlaying = isPlaying,
+                            isPlaying = isPlayingThisPlaylist,
                             modifier = Modifier.size(20.dp),
                             tint = tint,
                             size = 20.dp,
@@ -831,23 +853,28 @@ private fun TopPlaylistHeader(
                         menuState.show {
                             TopPlaylistMenu(
                                 downloadState = downloadState,
+                                showDownloadItem = showDownloadItem,
+                                hasCompletedDownloads = hasCompletedDownloads,
+                                onRemoveDownload = onShowRemoveDownloadDialog,
                                 onQueue = {
                                     playerConnection.addToQueue(songs.map { it.toMediaItem() })
                                 },
                                 onDownload = {
+                                    val downloadable = songs.filterNot { it.song.isLocal }
+                                    if (downloadable.isEmpty()) return@TopPlaylistMenu
                                     when (downloadState) {
                                         Download.STATE_COMPLETED -> onShowRemoveDownloadDialog()
                                         // Cancel, not remove: this used to delete every
                                         // song in the list, finished ones included.
                                         Download.STATE_DOWNLOADING -> cancelDownloads(
                                             context,
-                                            songs.map { it.id },
+                                            downloadable.map { it.id },
                                             downloads,
                                         )
 
                                         else -> downloadSongs(
                                             context,
-                                            songs.map { DownloadTarget(it.id, it.title) },
+                                            downloadable.map { DownloadTarget(it.id, it.title) },
                                             downloads,
                                         )
                                     }

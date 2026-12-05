@@ -9,7 +9,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
-import androidx.core.content.ContextCompat
+import com.convx.music.BuildConfig
 import com.convx.music.playback.MusicService
 
 class TurntableWidgetReceiver : AppWidgetProvider() {
@@ -28,10 +28,39 @@ class TurntableWidgetReceiver : AppWidgetProvider() {
             try {
                 context.startService(intent)
             } catch (e: Exception) {
-                // Service might be restricted in background
+                attachIdleTurntableIntents(context, appWidgetManager, appWidgetIds)
             }
+        } else {
+            attachIdleTurntableIntents(context, appWidgetManager, appWidgetIds)
         }
-        // If service is not running, widget shows default layout until user opens app
+    }
+
+    private fun attachIdleTurntableIntents(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetIds: IntArray,
+    ) {
+        val openAppPI = android.app.PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, com.convx.music.MainActivity::class.java),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        fun actionPI(action: String, code: Int) = android.app.PendingIntent.getBroadcast(
+            context,
+            code,
+            Intent(context, TurntableWidgetReceiver::class.java).apply { this.action = action },
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+        val views = android.widget.RemoteViews(context.packageName, com.convx.music.R.layout.widget_turntable).apply {
+            setOnClickPendingIntent(com.convx.music.R.id.widget_turntable_album_art, openAppPI)
+            setOnClickPendingIntent(com.convx.music.R.id.widget_turntable_play_container, actionPI(ACTION_TURNTABLE_PLAY_PAUSE, 3))
+            setOnClickPendingIntent(com.convx.music.R.id.widget_turntable_next_button, actionPI(ACTION_TURNTABLE_NEXT, 4))
+            setOnClickPendingIntent(com.convx.music.R.id.widget_turntable_prev_button, actionPI(ACTION_TURNTABLE_PREVIOUS, 5))
+        }
+        appWidgetIds.forEach { widgetId ->
+            appWidgetManager.updateAppWidget(widgetId, views)
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -39,8 +68,6 @@ class TurntableWidgetReceiver : AppWidgetProvider() {
 
         when (intent.action) {
             ACTION_TURNTABLE_PLAY_PAUSE, ACTION_TURNTABLE_NEXT, ACTION_TURNTABLE_PREVIOUS -> {
-                // User interactions from widget buttons can start the service
-                // Android allows starting FGS from widget PendingIntent clicks
                 val serviceIntent = Intent(context, MusicService::class.java).apply {
                     action = when (intent.action) {
                         ACTION_TURNTABLE_PLAY_PAUSE -> MusicWidgetReceiver.ACTION_PLAY_PAUSE
@@ -50,19 +77,15 @@ class TurntableWidgetReceiver : AppWidgetProvider() {
                     }
                     putExtras(intent)
                 }
-                try {
-                    ContextCompat.startForegroundService(context, serviceIntent)
-                } catch (e: Exception) {
-                    // Service might be restricted in background
-                }
+                MusicWidgetReceiver.startWidgetServiceCommand(context, serviceIntent)
             }
         }
     }
 
     companion object {
-        const val ACTION_TURNTABLE_PLAY_PAUSE = "com.convx.music.widget.TURNTABLE_PLAY_PAUSE"
-        const val ACTION_TURNTABLE_NEXT = "com.convx.music.widget.TURNTABLE_NEXT"
-        const val ACTION_TURNTABLE_PREVIOUS = "com.convx.music.widget.TURNTABLE_PREVIOUS"
-        const val ACTION_UPDATE_TURNTABLE_WIDGET = "com.convx.music.widget.UPDATE_TURNTABLE_WIDGET"
+        const val ACTION_TURNTABLE_PLAY_PAUSE = "${BuildConfig.APPLICATION_ID}.widget.TURNTABLE_PLAY_PAUSE"
+        const val ACTION_TURNTABLE_NEXT = "${BuildConfig.APPLICATION_ID}.widget.TURNTABLE_NEXT"
+        const val ACTION_TURNTABLE_PREVIOUS = "${BuildConfig.APPLICATION_ID}.widget.TURNTABLE_PREVIOUS"
+        const val ACTION_UPDATE_TURNTABLE_WIDGET = "${BuildConfig.APPLICATION_ID}.widget.UPDATE_TURNTABLE_WIDGET"
     }
 }

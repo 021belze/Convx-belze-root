@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Convx Project (C) 2026
  * Licensed under GPL-3.0 | See git history for contributors
  */
@@ -30,33 +30,33 @@ import com.convx.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import com.convx.music.extensions.filterVideoSongs as filterVideoSongsLocal
-import com.convx.music.artistvideo.ArtistVideoCanvasProvider
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class ArtistViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    database: MusicDatabase,
+    private val database: MusicDatabase,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     val artistId = savedStateHandle.get<String>("artistId")!!
     var artistPage by mutableStateOf<ArtistPage?>(null)
-    
-    private val _artistVideoUrl = MutableStateFlow<String?>(null)
-    val artistVideoUrl: StateFlow<String?> = _artistVideoUrl
 
-    private val _artistVideoSong = MutableStateFlow<com.music.innertube.models.SongItem?>(null)
-    val artistVideoSong: StateFlow<com.music.innertube.models.SongItem?> = _artistVideoSong
+    private val _isLoading = MutableStateFlow(false)
+    val isLoading = _isLoading.asStateFlow()
+
+    private val _error = MutableStateFlow<String?>(null)
+    val error = _error.asStateFlow()
     
     val libraryArtist = database.artist(artistId)
         .stateIn(viewModelScope, SharingStarted.Lazily, null)
@@ -93,8 +93,19 @@ class ArtistViewModel @Inject constructor(
         }
     }
 
+    fun retry() {
+        fetchArtistsFromYTM()
+    }
+
     fun fetchArtistsFromYTM() {
         viewModelScope.launch {
+            if (artistId.startsWith("LA") || database.artist(artistId).first()?.artist?.isLocal == true) {
+                _isLoading.value = false
+                _error.value = null
+                return@launch
+            }
+            _isLoading.value = true
+            _error.value = null
             val hideExplicit = context.dataStore.get(HideExplicitKey, false)
             val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
             val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
@@ -107,25 +118,11 @@ class ArtistViewModel @Inject constructor(
                         .filter { section -> section.items.isNotEmpty() }
 
                     artistPage = page.copy(sections = filteredSections)
-                    
-                    // Try to fetch artist video canvas from top songs
-                    val topSongsSection = page.sections.find { it.items.firstOrNull() is com.music.innertube.models.SongItem }
-                    topSongsSection?.items?.forEach { item ->
-                        if (item is com.music.innertube.models.SongItem) {
-                            val canvas = ArtistVideoCanvasProvider.getBySongArtist(
-                                song = item.title,
-                                artist = page.artist?.title ?: ""
-                            )
-                            if (canvas?.preferredAnimationUrl != null) {
-                                _artistVideoUrl.value = canvas.preferredAnimationUrl
-                                _artistVideoSong.value = item
-                                return@forEach
-                            }
-                        }
-                    }
                 }.onFailure {
+                    _error.value = it.message ?: "Failed to load artist"
                     reportException(it)
                 }
+            _isLoading.value = false
         }
     }
 }

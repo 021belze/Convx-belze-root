@@ -23,11 +23,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +47,9 @@ import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import com.convx.music.LocalPlayerConnection
 import com.convx.music.R
+import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.convx.music.ui.player.InlineLyricsView
 import kotlin.math.abs
 
@@ -80,112 +86,167 @@ fun AmbientModeScreen(navController: NavController) {
         navController.popBackStack()
     }
 
-    var swipeThresholdX by remember { mutableStateOf(0f) }
-    var swipeThresholdY by remember { mutableStateOf(0f) }
-    val audioManager = context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val volumeStepPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val axisLockSlopPx = remember(density) { with(density) { 16.dp.toPx() } }
+    val horizontalSkipPx = remember(density) { with(density) { 72.dp.toPx() } }
+    val audioManager = remember(context) {
+        context.getSystemService(android.content.Context.AUDIO_SERVICE) as AudioManager
+    }
+    val castHandler = remember(playerConnection) {
+        runCatching { playerConnection.service.castConnectionHandler }.getOrNull()
+    }
+    val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
+    val castVolume by castHandler?.castVolume?.collectAsState() ?: remember { mutableFloatStateOf(1f) }
+    val currentIsCasting by rememberUpdatedState(isCasting)
+    val currentCastVolume by rememberUpdatedState(castVolume)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(Unit) {
+            .pointerInput(castHandler) {
+                var totalX = 0f
+                var totalY = 0f
+                var volumeAccumY = 0f
+                var lockedAxis = 0 // 0 = none, 1 = horizontal, 2 = vertical
+                var dragCastVolume = 1f
+                fun resetGesture() {
+                    totalX = 0f
+                    totalY = 0f
+                    volumeAccumY = 0f
+                    lockedAxis = 0
+                    dragCastVolume = currentCastVolume
+                }
                 detectDragGestures(
+                    onDragStart = { resetGesture() },
+                    onDragCancel = { resetGesture() },
                     onDragEnd = {
-                        // Horizontal swipe logic (Skip Next/Prev)
-                        if (abs(swipeThresholdX) > 150f && abs(swipeThresholdX) > abs(swipeThresholdY)) {
-                            if (swipeThresholdX > 0) {
-                                playerConnection.player.seekToPreviousMediaItem()
+                        if (lockedAxis == 1 && abs(totalX) > horizontalSkipPx) {
+                            if (totalX > 0) {
+                                playerConnection.seekToPrevious()
                             } else {
-                                playerConnection.player.seekToNext()
+                                playerConnection.seekToNext()
                             }
                         }
-                        swipeThresholdX = 0f
-                        swipeThresholdY = 0f
+                        resetGesture()
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        swipeThresholdX += dragAmount.x
-                        swipeThresholdY += dragAmount.y
+                        totalX += dragAmount.x
+                        totalY += dragAmount.y
 
-                        // Vertical swipe logic (Volume Control)
-                        if (abs(dragAmount.y) > 10f && abs(dragAmount.y) > abs(dragAmount.x)) {
-                            val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                            if (dragAmount.y < 0 && currentVolume < maxVolume) {
-                                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-                            } else if (dragAmount.y > 0 && currentVolume > 0) {
-                                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                        if (lockedAxis == 0 && (abs(totalX) > axisLockSlopPx || abs(totalY) > axisLockSlopPx)) {
+                            lockedAxis = if (abs(totalX) > abs(totalY)) 1 else 2
+                            if (lockedAxis == 2) {
+                                dragCastVolume = currentCastVolume
                             }
-                            swipeThresholdY = 0f // Reset to require another swipe chunk to keep raising
+                        }
+
+                        if (lockedAxis == 2) {
+                            volumeAccumY += dragAmount.y
+                            while (abs(volumeAccumY) >= volumeStepPx) {
+                                if (currentIsCasting && castHandler != null) {
+                                    if (volumeAccumY < 0f) {
+                                        dragCastVolume = (dragCastVolume + 0.05f).coerceIn(0f, 1f)
+                                        castHandler.setVolume(dragCastVolume)
+                                        volumeAccumY += volumeStepPx
+                                    } else {
+                                        dragCastVolume = (dragCastVolume - 0.05f).coerceIn(0f, 1f)
+                                        castHandler.setVolume(dragCastVolume)
+                                        volumeAccumY -= volumeStepPx
+                                    }
+                                } else {
+                                    val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                    val maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                    if (volumeAccumY < 0f) {
+                                        if (currentVolume < maxVolume) {
+                                            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                                        }
+                                        volumeAccumY += volumeStepPx
+                                    } else {
+                                        if (currentVolume > 0) {
+                                            audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                                        }
+                                        volumeAccumY -= volumeStepPx
+                                    }
+                                }
+                            }
                         }
                     }
                 )
             }
     ) {
+        val ambientBackdrop = rememberLayerBackdrop()
         AmbientGlowBackground(
             mediaMetadata = mediaMetadata,
-            modifier = Modifier.fillMaxSize()
-        )
-        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .safeDrawingPadding(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left Side: Album Art
-            Box(
+                .layerBackdrop(ambientBackdrop)
+        )
+        CompositionLocalProvider(LocalAppBackdrop provides ambientBackdrop) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxSize()
+                    .safeDrawingPadding(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                AsyncImage(
-                    model = mediaMetadata?.thumbnailUrl,
-                    contentDescription = "Album Art",
-                    contentScale = ContentScale.Crop,
+                // Left Side: Album Art
+                Box(
                     modifier = Modifier
-                        .fillMaxHeight(0.85f)
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onDoubleTap = {
-                                    playerConnection.togglePlayPause()
-                                }
-                            )
-                        }
-                )
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = mediaMetadata?.thumbnailUrl,
+                        contentDescription = "Album Art",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxHeight(0.85f)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onDoubleTap = {
+                                        playerConnection.togglePlayPause()
+                                    }
+                                )
+                            }
+                    )
+                }
+
+                // Right Side: Lyrics
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(start = 16.dp, end = 32.dp, top = 32.dp, bottom = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    InlineLyricsView(
+                        mediaMetadata = mediaMetadata,
+                        showLyrics = true,
+                        sliderPositionProvider = { null },
+                        showProviderAndMenu = false,
+                    )
+                }
             }
 
-            // Right Side: Lyrics
-            Box(
+            // Back Button Overlay
+            IconButton(
+                onClick = { navController.popBackStack() },
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(start = 16.dp, end = 32.dp, top = 32.dp, bottom = 32.dp),
-                contentAlignment = Alignment.Center
+                    .align(Alignment.TopStart)
+                    .safeDrawingPadding()
+                    .padding(16.dp)
             ) {
-                InlineLyricsView(
-                    mediaMetadata = mediaMetadata,
-                    showLyrics = true,
-                    positionProvider = { playerConnection.player.currentPosition }
+                Icon(
+                    painter = painterResource(R.drawable.arrow_back),
+                    contentDescription = "Back",
+                    tint = Color.White
                 )
             }
-        }
-
-        // Back Button Overlay
-        IconButton(
-            onClick = { navController.popBackStack() },
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .safeDrawingPadding()
-                .padding(16.dp)
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.arrow_back),
-                contentDescription = "Back",
-                tint = Color.White
-            )
         }
     }
 }

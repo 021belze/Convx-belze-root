@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Convx Project (C) 2026
  * Licensed under GPL-3.0 | See git history for contributors
  */
@@ -20,14 +20,18 @@ import com.convx.music.utils.dataStore
 import com.convx.music.utils.fuzzyScore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
@@ -56,7 +60,7 @@ private fun <T : LocalItem> exactOrFuzzy(
     }
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
 class LocalSearchViewModel
 @Inject
@@ -69,7 +73,7 @@ constructor(
 
     val result =
         combine(
-            query,
+            query.debounce { if (it.isEmpty()) 0L else 150L }.distinctUntilChanged(),
             filter,
             context.dataStore.data.map { (it[HideVideoSongsKey] ?: false) || (it[DataSaverEnabledKey] ?: false) }.distinctUntilChanged()
         ) { query, filter, hideVideoSongs ->
@@ -112,7 +116,8 @@ constructor(
                     )
                 }
             }
-        }.stateIn(
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
             viewModelScope,
             SharingStarted.Lazily,
             LocalSearchResult("", filter.value, emptyMap())

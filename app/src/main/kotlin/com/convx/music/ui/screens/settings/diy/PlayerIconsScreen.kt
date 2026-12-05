@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
 import androidx.navigation.NavController
+import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.R
 import com.convx.music.constants.PlayerIconsKey
 import com.convx.music.constants.UseAppleMusicPlayerKey
@@ -94,7 +96,9 @@ fun PlayerIconsScreen(
     val (v2Json) = rememberPreference(V2PlayerIconsKey, defaultValue = "{}")
     val v2Set = remember(v2Json) { PlayerIconSet.fromJson(v2Json) }
 
-    var pendingSlot by remember { mutableStateOf<PlayerIconSlot?>(null) }
+    var pendingSlot by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf<PlayerIconSlot?>(null)
+    }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     fun persist(slot: PlayerIconSlot, set: PlayerIconSet) {
@@ -130,7 +134,7 @@ fun PlayerIconsScreen(
                     uri = uri,
                     kind = kind,
                     destDir = destDir,
-                    baseName = slot.name.lowercase(),
+                    baseName = "${slot.name.lowercase()}_${System.currentTimeMillis()}",
                 )
             }
             when (result) {
@@ -186,7 +190,12 @@ fun PlayerIconsScreen(
                 .padding(padding)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .padding(
+                    bottom = LocalPlayerAwareWindowInsets.current
+                        .asPaddingValues()
+                        .calculateBottomPadding()
+                ),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
@@ -195,6 +204,34 @@ fun PlayerIconsScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp),
             )
+
+            if (useAppleMusicPlayer) {
+                Text(
+                    text = stringResource(R.string.v2_player_icons),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                Text(
+                    text = stringResource(R.string.v2_player_icons_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+                PlayerIconSlot.entries.filter { it.isV2 }.forEach { slot ->
+                    SlotRow(
+                        slot = slot,
+                        override = v2Set.overrides[slot],
+                        onPick = { pendingSlot = slot; pickLauncher.launch(ACCEPTED_TYPES) },
+                        onClear = { persist(slot, v2Set.with(slot, null)) },
+                        onTintChange = { tint ->
+                            val current = v2Set.overrides[slot] ?: return@SlotRow
+                            persist(slot, v2Set.with(slot, current.copy(tint = tint)))
+                        },
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
 
             // Scrolls with the slot list rather than pinned to the bottom, so nothing in it is
             // cropped by a fixed-height footer — the point is still to watch it change live as a
@@ -225,34 +262,6 @@ fun PlayerIconsScreen(
                         persist(slot, v1Set.with(slot, current.copy(tint = tint)))
                     },
                 )
-            }
-
-            if (useAppleMusicPlayer) {
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = stringResource(R.string.v2_player_icons),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    modifier = Modifier.padding(vertical = 4.dp),
-                )
-                Text(
-                    text = stringResource(R.string.v2_player_icons_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 8.dp),
-                )
-                PlayerIconSlot.entries.filter { it.isV2 }.forEach { slot ->
-                    SlotRow(
-                        slot = slot,
-                        override = v2Set.overrides[slot],
-                        onPick = { pendingSlot = slot; pickLauncher.launch(ACCEPTED_TYPES) },
-                        onClear = { persist(slot, v2Set.with(slot, null)) },
-                        onTintChange = { tint ->
-                            val current = v2Set.overrides[slot] ?: return@SlotRow
-                            persist(slot, v2Set.with(slot, current.copy(tint = tint)))
-                        },
-                    )
-                }
             }
             Spacer(Modifier.height(8.dp))
         }

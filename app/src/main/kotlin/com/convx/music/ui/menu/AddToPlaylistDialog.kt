@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.music.innertube.YouTube
 import com.music.innertube.utils.parseCookieString
+import com.convx.music.extensions.hasAuthCookie
 import com.convx.music.LocalDatabase
 import com.convx.music.R
 import com.convx.music.constants.AddToPlaylistSortDescendingKey
@@ -60,6 +62,7 @@ import com.convx.music.utils.rememberPreference
 import com.convx.music.viewmodels.PlaylistsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AddToPlaylistDialog(
@@ -83,7 +86,7 @@ fun AddToPlaylistDialog(
     val playlists by viewModel.allPlaylists.collectAsState()
     val (innerTubeCookie) = rememberPreference(InnerTubeCookieKey, "")
     val isLoggedIn = remember(innerTubeCookie) {
-        "SAPISID" in parseCookieString(innerTubeCookie)
+        innerTubeCookie.hasAuthCookie()
     }
     var showCreatePlaylistDialog by rememberSaveable {
         mutableStateOf(false)
@@ -100,6 +103,17 @@ fun AddToPlaylistDialog(
     }
     var duplicates by remember {
         mutableStateOf(emptyList<String>())
+    }
+    var isAdding by remember {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(isVisible) {
+        if (!isVisible) {
+            songIds = null
+            duplicates = emptyList()
+            selectedPlaylist = null
+            isAdding = false
+        }
     }
     var searchQuery by rememberSaveable {
         mutableStateOf("")
@@ -225,22 +239,48 @@ fun AddToPlaylistDialog(
                     playlist = playlist,
                     shape = listItemShape(index = index + 1, count = totalItemsCount),
                     modifier = Modifier.clickable {
+                        if (isAdding) return@clickable
+                        isAdding = true
                         selectedPlaylist = playlist
                         coroutineScope.launch(Dispatchers.IO) {
-                            if (songIds == null) {
-                                songIds = onGetSong(playlist)
-                            }
-                            duplicates = database.playlistDuplicates(playlist.id, songIds!!)
-                            if (duplicates.isNotEmpty()) {
-                                showDuplicateDialog = true
-                            } else {
-                                onDismiss()
-                                database.addSongToPlaylist(playlist, songIds!!)
-
-                                playlist.playlist.browseId?.let { plist ->
-                                    songIds?.forEach {
-                                        YouTube.addToPlaylist(plist, it)
+                            try {
+                                val resolvedIds = (songIds ?: onGetSong(playlist)).distinct()
+                                val foundDuplicates = database.playlistDuplicates(playlist.id, resolvedIds)
+                                withContext(Dispatchers.Main) {
+                                    songIds = resolvedIds
+                                    duplicates = foundDuplicates
+                                }
+                                if (foundDuplicates.isNotEmpty()) {
+                                    withContext(Dispatchers.Main) {
+                                        showDuplicateDialog = true
                                     }
+                                } else {
+                                    if (resolvedIds.isNotEmpty()) {
+                                        withContext(kotlinx.coroutines.NonCancellable) {
+                                            database.addSongToPlaylist(playlist, resolvedIds)
+                                        }
+                                        val remoteBrowseId = if (isLoggedIn && allowSyncing) playlist.playlist.browseId else null
+                                        if (remoteBrowseId != null) {
+                                            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                                                resolvedIds
+                                                    .filter { id ->
+                                                        !id.startsWith("content://") &&
+                                                            !id.startsWith("file://") &&
+                                                            database.getSongByIdBlocking(id)?.song?.isLocal != true
+                                                    }
+                                                    .forEach { songId ->
+                                                        runCatching { YouTube.addToPlaylist(remoteBrowseId, songId) }
+                                                    }
+                                            }
+                                        }
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        onDismiss()
+                                    }
+                                }
+                            } finally {
+                                withContext(Dispatchers.Main) {
+                                    isAdding = false
                                 }
                             }
                         }
@@ -265,15 +305,41 @@ fun AddToPlaylistDialog(
                 buttons = {
                     TextButton(
                         onClick = {
+                            if (isAdding) return@TextButton
+                            val targetPlaylist = selectedPlaylist ?: return@TextButton
+                            val toAdd = songIds.orEmpty().filter { !duplicates.contains(it) }
+                            isAdding = true
                             showDuplicateDialog = false
-                            onDismiss()
-                            database.transaction {
-                                addSongToPlaylist(
-                                    selectedPlaylist!!,
-                                    songIds!!.filter {
-                                        !duplicates.contains(it)
+                            if (toAdd.isEmpty()) {
+                                isAdding = false
+                                onDismiss()
+                                return@TextButton
+                            }
+                            coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    withContext(kotlinx.coroutines.NonCancellable) {
+                                        database.addSongToPlaylist(targetPlaylist, toAdd)
                                     }
-                                )
+                                    val remoteBrowseId = if (isLoggedIn && allowSyncing) targetPlaylist.playlist.browseId else null
+                                    if (remoteBrowseId != null) {
+                                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                                            toAdd
+                                                .filter { id ->
+                                                    !id.startsWith("content://") &&
+                                                        !id.startsWith("file://") &&
+                                                        database.getSongByIdBlocking(id)?.song?.isLocal != true
+                                                }
+                                                .forEach { songId ->
+                                                    runCatching { YouTube.addToPlaylist(remoteBrowseId, songId) }
+                                                }
+                                        }
+                                    }
+                                } finally {
+                                    withContext(Dispatchers.Main) {
+                                        isAdding = false
+                                        onDismiss()
+                                    }
+                                }
                             }
                         }
                     ) {
@@ -282,10 +348,41 @@ fun AddToPlaylistDialog(
 
                     TextButton(
                         onClick = {
+                            if (isAdding) return@TextButton
+                            val targetPlaylist = selectedPlaylist ?: return@TextButton
+                            val toAdd = songIds.orEmpty()
+                            isAdding = true
                             showDuplicateDialog = false
-                            onDismiss()
-                            database.transaction {
-                                addSongToPlaylist(selectedPlaylist!!, songIds!!)
+                            if (toAdd.isEmpty()) {
+                                isAdding = false
+                                onDismiss()
+                                return@TextButton
+                            }
+                            coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    withContext(kotlinx.coroutines.NonCancellable) {
+                                        database.addSongToPlaylist(targetPlaylist, toAdd)
+                                    }
+                                    val remoteBrowseId = if (isLoggedIn && allowSyncing) targetPlaylist.playlist.browseId else null
+                                    if (remoteBrowseId != null) {
+                                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                                            toAdd
+                                                .filter { id ->
+                                                    !id.startsWith("content://") &&
+                                                        !id.startsWith("file://") &&
+                                                        database.getSongByIdBlocking(id)?.song?.isLocal != true
+                                                }
+                                                .forEach { songId ->
+                                                    runCatching { YouTube.addToPlaylist(remoteBrowseId, songId) }
+                                                }
+                                        }
+                                    }
+                                } finally {
+                                    withContext(Dispatchers.Main) {
+                                        isAdding = false
+                                        onDismiss()
+                                    }
+                                }
                             }
                         }
                     ) {

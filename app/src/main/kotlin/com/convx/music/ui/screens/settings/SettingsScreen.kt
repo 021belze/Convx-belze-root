@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -76,6 +77,7 @@ fun SettingsScreen(
 
     androidx.compose.foundation.lazy.LazyColumn(
         Modifier
+            .nestedScroll(scrollBehavior.nestedScrollConnection)
             .windowInsetsPadding(LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Horizontal))
     ) {
         item(key = "top_spacer") {
@@ -219,13 +221,6 @@ fun SettingsScreen(
                     iconTint = Color(0xFF007AFF),
                     title = stringResource(R.string.content),
                     onClick = { navController.navigate("settings/content") },
-                )
-                SettingsDivider()
-                SettingsNavItem(
-                    icon = painterResource(R.drawable.link),
-                    iconTint = Color(0xFF5856D6),
-                    title = stringResource(R.string.modules),
-                    onClick = { navController.navigate("settings/modules") },
                 )
                 SettingsDivider()
                 SettingsNavItem(

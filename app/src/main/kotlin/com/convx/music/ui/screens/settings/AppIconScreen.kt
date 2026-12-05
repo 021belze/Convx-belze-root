@@ -36,9 +36,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,8 +62,13 @@ import com.convx.music.constants.AppIconKey
 import com.convx.music.ui.component.IconButton
 import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
+import androidx.datastore.preferences.core.edit
 import com.convx.music.utils.AppIcon
+import com.convx.music.utils.dataStore
 import com.convx.music.utils.rememberPreference
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Adaptive icons draw a 108dp canvas but launchers only reveal about 72dp of it. */
 private const val ADAPTIVE_OVERSCAN = 108f / 72f
@@ -77,27 +84,57 @@ fun AppIconScreen(
     scrollBehavior: TopAppBarScrollBehavior,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val (selectedId, onSelectedIdChange) = rememberPreference(
         AppIconKey,
         defaultValue = AppIcon.DEFAULT.id,
     )
     val selected = remember(selectedId) { AppIcon.fromId(selectedId) }
+    var actualEnabled by remember { mutableStateOf(selected) }
+    var isApplying by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<AppIcon?>(null) }
+
+    LaunchedEffect(Unit) {
+        val current = withContext(Dispatchers.IO) { AppIcon.currentEnabled(context) }
+        actualEnabled = current
+        if (current.id != selectedId) {
+            onSelectedIdChange(current.id)
+        }
+    }
 
     pending?.let { icon ->
         AlertDialog(
-            onDismissRequest = { pending = null },
+            onDismissRequest = { if (!isApplying) pending = null },
             title = { Text(stringResource(R.string.app_icon)) },
             text = { Text(stringResource(R.string.app_icon_change_warning)) },
             confirmButton = {
-                TextButton(onClick = {
-                    AppIcon.apply(context, icon)
-                    onSelectedIdChange(icon.id)
-                    pending = null
-                }) { Text(stringResource(android.R.string.ok)) }
+                TextButton(
+                    enabled = !isApplying,
+                    onClick = {
+                        isApplying = true
+                        pending = null
+                        scope.launch {
+                            context.dataStore.edit { it[AppIconKey] = icon.id }
+                            val applied = withContext(Dispatchers.IO) { AppIcon.apply(context, icon) }
+                            val resolved = if (applied) {
+                                icon
+                            } else {
+                                withContext(Dispatchers.IO) { AppIcon.currentEnabled(context) }
+                            }
+                            actualEnabled = resolved
+                            if (!applied) {
+                                context.dataStore.edit { it[AppIconKey] = resolved.id }
+                            }
+                            isApplying = false
+                        }
+                    },
+                ) { Text(stringResource(android.R.string.ok)) }
             },
             dismissButton = {
-                TextButton(onClick = { pending = null }) {
+                TextButton(
+                    enabled = !isApplying,
+                    onClick = { pending = null },
+                ) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },
@@ -138,8 +175,8 @@ fun AppIconScreen(
             items(AppIcon.entries, key = { it.id }) { icon ->
                 AppIconTile(
                     icon = icon,
-                    selected = icon == selected,
-                    onClick = { if (icon != selected) pending = icon },
+                    selected = icon == actualEnabled,
+                    onClick = { if (!isApplying && icon != actualEnabled) pending = icon },
                 )
             }
         }
@@ -166,7 +203,7 @@ private fun AppIconTile(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(28))
-                .background(colorResource(R.color.ic_launcher_tile))
+                .background(colorResource(icon.backgroundRes))
                 .border(borderWidth, borderColor, RoundedCornerShape(28)),
         ) {
             Image(

@@ -73,20 +73,6 @@ fun ScrollingWaveformSeekBar(
 
     Canvas(
         modifier = modifier
-            // Offscreen layer + DstIn gradient = progressive fade on both sides.
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        edgeFade to Color.Black,
-                        1f - edgeFade to Color.Black,
-                        1f to Color.Transparent,
-                    ),
-                    blendMode = BlendMode.DstIn,
-                )
-            }
             .pointerInput(Unit) {
                 detectTapGestures { o ->
                     val frac = (o.x / size.width).coerceIn(0f, 1f)
@@ -131,8 +117,20 @@ fun ScrollingWaveformSeekBar(
             val x = (i - firstBar) * slot + slot / 2f
             if (x < -slot || x > size.width + slot) continue
 
+            // Per-bar progressive edge fade replaces CompositingStrategy.Offscreen + DstIn
+            // gradient mask: visually identical fade on both ends with zero offscreen FBO.
+            val normX = (x / size.width).coerceIn(0f, 1f)
+            val edgeAlpha = when {
+                edgeFade <= 0f -> 1f
+                normX < edgeFade -> (normX / edgeFade).coerceIn(0f, 1f)
+                normX > 1f - edgeFade -> ((1f - normX) / edgeFade).coerceIn(0f, 1f)
+                else -> 1f
+            }
+            if (edgeAlpha <= 0.005f) continue
+
             val h = (heights[i] * size.height * 0.9f).coerceAtLeast(minH)
-            val color = if (i <= centerBar) playedColor else trackColor
+            val baseColor = if (i <= centerBar) playedColor else trackColor
+            val color = if (edgeAlpha < 0.999f) baseColor.copy(alpha = baseColor.alpha * edgeAlpha) else baseColor
 
             drawRoundRect(
                 color = color,
@@ -144,44 +142,40 @@ fun ScrollingWaveformSeekBar(
     }
 }
 
-/**
- * Playback position as a 0..1 fraction. While playing it refreshes once per frame
- * straight off the player's clock — polling on a timer makes the waveform advance in
- * visible steps; this keeps it gliding. Backed by a float state, so callers that read
- * it inside a draw lambda repaint without recomposing.
- *
- * While paused it drops to a slow poll. withFrameMillis keeps Compose's frame clock
- * running for as long as it is awaited, so leaving the per-frame loop on while paused
- * kept the whole app rendering at display rate with nothing on screen changing — and
- * anything sampling a backdrop (the floating tab bar) then re-recorded the screen on
- * every one of those ticks. The slow poll still tracks a scrub made while paused;
- * writing an unchanged float doesn't invalidate, so it costs nothing when idle.
- */
 @Composable
 fun rememberPlaybackFraction(player: Player, isPlaying: Boolean): State<Float> {
     val fraction = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(player, isPlaying) {
-        fun sample() {
+        fun sample(minDelta: Float) {
             val duration = player.duration
-            fraction.floatValue = if (duration > 0L) {
+            val next = if (duration > 0L) {
                 (player.currentPosition.toFloat() / duration).coerceIn(0f, 1f)
             } else {
                 0f
             }
+            if (kotlin.math.abs(next - fraction.floatValue) >= minDelta || next == 0f) {
+                fraction.floatValue = next
+            }
         }
         if (isPlaying) {
+            sample(0f)
             while (isActive) {
-                withFrameMillis { sample() }
+                delay(PlayingPollIntervalMs)
+                sample(MinPlayingDelta)
             }
         } else {
             while (isActive) {
-                sample()
+                sample(0f)
                 delay(PausedPollIntervalMs)
             }
         }
     }
     return fraction
 }
+
+/** 30 FPS cap with delta gating keeps gliding smooth without 120Hz glass/layer re-record churn. */
+private const val PlayingPollIntervalMs = 33L
+private const val MinPlayingDelta = 0.0004f
 
 /** Slow enough to keep the app idle, fast enough that a scrub while paused tracks. */
 private const val PausedPollIntervalMs = 250L

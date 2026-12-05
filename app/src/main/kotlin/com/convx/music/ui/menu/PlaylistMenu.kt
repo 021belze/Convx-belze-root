@@ -55,6 +55,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.convx.music.utils.rememberPreference
 import com.music.innertube.utils.parseCookieString
+import com.convx.music.extensions.hasAuthCookie
 import androidx.media3.exoplayer.offline.Download
 import com.music.innertube.YouTube
 import com.convx.music.LocalDatabase
@@ -70,7 +71,8 @@ import com.convx.music.extensions.toMediaItem
 import com.convx.music.playback.DownloadTarget
 import com.convx.music.playback.cancelDownloads
 import com.convx.music.playback.downloadSongs
-import com.convx.music.playback.removeDownloads
+import com.convx.music.playback.removeDownloadsAndClearDb
+import com.convx.music.playback.summarizeCollectionDownloads
 import com.convx.music.playback.queues.ListQueue
 import com.convx.music.playback.queues.YouTubeQueue
 import com.convx.music.ui.component.DefaultDialog
@@ -104,14 +106,16 @@ fun PlaylistMenu(
     val playerConnection = LocalPlayerConnection.current ?: return
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
-    val dbPlaylist by database.playlist(playlist.id).collectAsState(initial = playlist)
+    val dbPlaylist by remember(database, playlist.id) {
+        database.playlist(playlist.id)
+    }.collectAsState(initial = playlist)
     var songs by remember {
         mutableStateOf(emptyList<Song>())
     }
 
     val (innerTubeCookie) = rememberPreference(InnerTubeCookieKey, "")
     val isSignedIn = remember(innerTubeCookie) {
-        "SAPISID" in parseCookieString(innerTubeCookie)
+        innerTubeCookie.hasAuthCookie()
     }
     var isSyncing by remember { mutableStateOf(false) }
     var syncedCount by remember { mutableIntStateOf(0) }
@@ -133,21 +137,10 @@ fun PlaylistMenu(
     // download is also available at click time — the download and cancel actions filter
     // on it, see DownloadActions.
     val downloads by downloadUtil.downloads.collectAsState()
-    val downloadState = remember(songs, downloads) {
-        when {
-            songs.isEmpty() -> Download.STATE_STOPPED
-            songs.all { downloads[it.id]?.state == Download.STATE_COMPLETED } ->
-                Download.STATE_COMPLETED
-
-            songs.all {
-                downloads[it.id]?.state == Download.STATE_QUEUED ||
-                    downloads[it.id]?.state == Download.STATE_DOWNLOADING ||
-                    downloads[it.id]?.state == Download.STATE_COMPLETED
-            } -> Download.STATE_DOWNLOADING
-
-            else -> Download.STATE_STOPPED
-        }
+    val downloadSummary = remember(songs, downloads) {
+        summarizeCollectionDownloads(songs, downloads)
     }
+    val downloadState = downloadSummary.aggregateState
 
     val editable: Boolean = playlist.playlist.isEditable == true
 
@@ -226,7 +219,8 @@ fun PlaylistMenu(
                 TextButton(
                     onClick = {
                         showRemoveDownloadDialog = false
-                        removeDownloads(context, songs.map { it.id })
+                        val ids = songs.filterNot { it.song.isLocal }.map { it.id }
+                        removeDownloadsAndClearDb(context, ids, database)
                     },
                 ) {
                     Text(text = stringResource(android.R.string.ok))
@@ -330,76 +324,84 @@ fun PlaylistMenu(
     ) {
         item {
             NewActionGrid(
-                actions = listOfNotNull(
+                actions = buildList {
                     if (!isGuest) {
-                        NewAction(
-                            icon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.play),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(28.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            text = stringResource(R.string.play),
-                            onClick = {
-                                onDismiss()
-                                if (songs.isNotEmpty()) {
-                                    playerConnection.playQueue(
-                                        ListQueue(
-                                            title = playlist.playlist.name,
-                                            items = songs.map(Song::toMediaItem)
-                                        )
+                        add(
+                            NewAction(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.play),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-                            }
-                        )
-                        NewAction(
-                            icon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.shuffle),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(28.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            text = stringResource(R.string.shuffle),
-                            onClick = {
-                                onDismiss()
-                                if (songs.isNotEmpty()) {
-                                    playerConnection.playQueue(
-                                        ListQueue(
-                                            title = playlist.playlist.name,
-                                            items = songs.shuffled().map(Song::toMediaItem)
+                                },
+                                text = stringResource(R.string.play),
+                                onClick = {
+                                    onDismiss()
+                                    if (songs.isNotEmpty()) {
+                                        playerConnection.playQueue(
+                                            ListQueue(
+                                                title = playlist.playlist.name,
+                                                items = songs.map(Song::toMediaItem)
+                                            )
                                         )
-                                    )
+                                    }
                                 }
-                            }
-                        )
-                    } else null,
-                    NewAction(
-                        icon = {
-                            Icon(
-                                painter = painterResource(R.drawable.share),
-                                contentDescription = null,
-                                modifier = Modifier.size(28.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        },
-                        text = stringResource(R.string.share),
-                        onClick = {
-                            onDismiss()
-                            val intent = Intent().apply {
-                                action = Intent.ACTION_SEND
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, "https://music.youtube.com/playlist?list=${dbPlaylist?.playlist?.browseId}")
-                            }
-                            context.startActivity(Intent.createChooser(intent, null))
-                        }
-                    )
-                ),
+                        )
+                        add(
+                            NewAction(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.shuffle),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                text = stringResource(R.string.shuffle),
+                                onClick = {
+                                    onDismiss()
+                                    if (songs.isNotEmpty()) {
+                                        playerConnection.playQueue(
+                                            ListQueue(
+                                                title = playlist.playlist.name,
+                                                items = songs.shuffled().map(Song::toMediaItem)
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                        )
+                    }
+                    dbPlaylist?.playlist?.browseId?.let { shareBrowseId ->
+                        add(
+                            NewAction(
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.share),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                text = stringResource(R.string.share),
+                                onClick = {
+                                    onDismiss()
+                                    val intent = Intent().apply {
+                                        action = Intent.ACTION_SEND
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, "https://music.youtube.com/playlist?list=$shareBrowseId")
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, null))
+                                }
+                            )
+                        )
+                    }
+                },
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 16.dp),
-                columns = if (isGuest) 1 else 3
+                columns = ((if (isGuest) 0 else 2) + if (dbPlaylist?.playlist?.browseId != null) 1 else 0).coerceAtLeast(1)
             )
         }
 
@@ -545,10 +547,12 @@ fun PlaylistMenu(
                     }
                     add(
                         Material3MenuItemData(
-                            title = { 
+                            title = {
                                 Text(
-                                    text = if (isPinned) "Unpin from Speed dial" else "Pin to Speed dial" 
-                                ) 
+                                    text = stringResource(
+                                        if (isPinned) R.string.unpin_from_speed_dial else R.string.pin_to_speed_dial
+                                    )
+                                )
                             },
                             icon = {
                                 Icon(
@@ -557,8 +561,9 @@ fun PlaylistMenu(
                                 )
                             },
                             onClick = {
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    if (isPinned) {
+                                val pinnedNow = isPinned
+                                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
+                                    if (pinnedNow) {
                                         database.speedDialDao.delete(playlist.id)
                                     } else {
                                         database.speedDialDao.insert(
@@ -576,7 +581,8 @@ fun PlaylistMenu(
                             }
                         )
                     )
-                    if (downloadPlaylist != true) {
+                    if (downloadPlaylist != true && downloadSummary.hasDownloadable) {
+                        val downloadable = songs.filterNot { it.song.isLocal }
                         add(
                             when (downloadState) {
                                 Download.STATE_COMPLETED -> {
@@ -597,7 +603,7 @@ fun PlaylistMenu(
                                         }
                                     )
                                 }
-                                Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
+                                Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
                                     Material3MenuItemData(
                                         title = { Text(text = stringResource(R.string.downloading)) },
                                         icon = {
@@ -611,7 +617,27 @@ fun PlaylistMenu(
                                             // remove-download dialog, which deleted every
                                             // song in the playlist including the ones that
                                             // had already finished.
-                                            cancelDownloads(context, songs.map { it.id }, downloads)
+                                            cancelDownloads(context, downloadable.map { it.id }, downloads)
+                                        }
+                                    )
+                                }
+                                Download.STATE_FAILED -> {
+                                    Material3MenuItemData(
+                                        title = { Text(text = stringResource(R.string.download_failed)) },
+                                        description = { Text(text = stringResource(R.string.download_desc)) },
+                                        icon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.error),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                            )
+                                        },
+                                        onClick = {
+                                            downloadSongs(
+                                                context,
+                                                downloadable.map { DownloadTarget(it.id, it.song.title) },
+                                                downloads,
+                                            )
                                         }
                                     )
                                 }
@@ -628,7 +654,7 @@ fun PlaylistMenu(
                                         onClick = {
                                             downloadSongs(
                                                 context,
-                                                songs.map { DownloadTarget(it.id, it.song.title) },
+                                                downloadable.map { DownloadTarget(it.id, it.song.title) },
                                                 downloads,
                                             )
                                         }
@@ -636,6 +662,22 @@ fun PlaylistMenu(
                                 }
                             }
                         )
+                        if (downloadState != Download.STATE_COMPLETED && downloadSummary.hasCompleted) {
+                            add(
+                                Material3MenuItemData(
+                                    title = { Text(text = stringResource(R.string.remove_download)) },
+                                    icon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.offline),
+                                            contentDescription = null,
+                                        )
+                                    },
+                                    onClick = {
+                                        showRemoveDownloadDialog = true
+                                    }
+                                )
+                            )
+                        }
                     }
                     if (autoPlaylist != true && !isGuest) {
                         add(

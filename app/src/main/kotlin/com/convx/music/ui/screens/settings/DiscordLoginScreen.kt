@@ -16,7 +16,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -56,13 +58,33 @@ fun DiscordLoginScreen(navController: NavController) {
     val discordTokenPref = rememberPreference(DiscordTokenKey, "")
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
-    Box(
+    androidx.compose.foundation.layout.Column(
         modifier = Modifier.fillMaxSize()
     ) {
+        TopAppBar(
+            title = { Text(stringResource(R.string.action_login)) },
+            navigationIcon = {
+                IconButton(
+                    onClick = navController::navigateUp,
+                    onLongClick = navController::backToMain
+                ) {
+                    Icon(
+                        painterResource(R.drawable.arrow_back),
+                        contentDescription = null
+                    )
+                }
+            }
+        )
+
         AndroidView(
             modifier = Modifier
-                .windowInsetsPadding(LocalPlayerAwareWindowInsets.current)
-                .fillMaxSize(),
+                .weight(1f)
+                .fillMaxSize()
+                .windowInsetsPadding(
+                    LocalPlayerAwareWindowInsets.current.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                ),
             factory = { context ->
                 WebView(context).apply {
                     layoutParams = ViewGroup.LayoutParams(
@@ -84,18 +106,33 @@ fun DiscordLoginScreen(navController: NavController) {
                         settings.userAgentString = SAMSUNG_USER_AGENT
                     }
 
+                    val tokenRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val tokenSaved = java.util.concurrent.atomic.AtomicBoolean(false)
+
+                    fun handleDiscordAppUrl(view: WebView, url: String?) {
+                        if (isDiscordAuthenticatedAppUrl(url) && tokenRequested.compareAndSet(false, true)) {
+                            view.stopLoading()
+                            view.loadUrl(JS_SNIPPET)
+                            view.visibility = View.GONE
+                        }
+                    }
+
                     webViewClient = object : WebViewClient() {
                         @Deprecated("Deprecated in Java")
                         override fun shouldOverrideUrlLoading(
                             view: WebView,
                             url: String,
                         ): Boolean {
-                            if (url.endsWith("/app")) {
-                                view.stopLoading()
-                                view.loadUrl(JS_SNIPPET)
-                                view.visibility = View.GONE
-                            }
+                            handleDiscordAppUrl(view, url)
                             return false
+                        }
+
+                        override fun onPageFinished(view: WebView, url: String?) {
+                            handleDiscordAppUrl(view, url)
+                        }
+
+                        override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                            handleDiscordAppUrl(view, url)
                         }
                     }
 
@@ -107,7 +144,12 @@ fun DiscordLoginScreen(navController: NavController) {
                             result: JsResult
                         ): Boolean {
                             Timber.d("Discord Token received")
-                            if (message.isNotBlank() && message != "null" && message != "undefined") {
+                            if (
+                                message.isNotBlank() &&
+                                message != "null" &&
+                                message != "undefined" &&
+                                tokenSaved.compareAndSet(false, true)
+                            ) {
                                 discordTokenPref.value = message
                                 scope.launch(Dispatchers.Main) {
                                     navController.navigateUp()
@@ -124,24 +166,22 @@ fun DiscordLoginScreen(navController: NavController) {
                 }
             }
         )
+    }
 
-        TopAppBar(
-            title = { Text(stringResource(R.string.action_login)) },
-            navigationIcon = {
-                IconButton(
-                    onClick = navController::navigateUp,
-                    onLongClick = navController::backToMain
-                ) {
-                    Icon(
-                        painterResource(R.drawable.arrow_back),
-                        contentDescription = null
-                    )
-                }
-            }
-        )
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            webViewRef.value?.destroy()
+            webViewRef.value = null
+        }
     }
 
     BackHandler(enabled = webViewRef.value?.canGoBack() == true) {
         webViewRef.value?.goBack()
     }
+}
+
+internal fun isDiscordAuthenticatedAppUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val path = runCatching { java.net.URI(url).path }.getOrNull() ?: return false
+    return path == "/app" || path.startsWith("/app/") || path.startsWith("/channels/")
 }

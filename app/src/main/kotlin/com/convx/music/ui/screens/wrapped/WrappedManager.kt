@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -48,6 +49,10 @@ class WrappedManager(
     private val _state = MutableStateFlow(WrappedState())
     val state = _state.asStateFlow()
 
+    fun release() {
+        scope.cancel()
+    }
+
     fun createPlaylist(imageResName: String) {
         if (_state.value.playlistCreationState != PlaylistCreationState.Idle) return
 
@@ -69,16 +74,26 @@ class WrappedManager(
                     val playlistId = UUID.randomUUID().toString()
 
                     val drawableId = context.resources.getIdentifier(imageResName, "drawable", context.packageName)
-                    val bitmap = BitmapFactory.decodeResource(context.resources, drawableId)
-                    val file = File(context.cacheDir, "$playlistId.png")
-                    FileOutputStream(file).use {
-                        bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-                    }
+                    val coverDir = File(context.filesDir, "wrapped_covers").apply { mkdirs() }
+                    val file = File(coverDir, "$playlistId.png")
+                    val thumbnailUri = if (drawableId != 0) {
+                        val bitmap = BitmapFactory.decodeResource(context.resources, drawableId)
+                        if (bitmap != null) {
+                            try {
+                                FileOutputStream(file).use {
+                                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                                }
+                                file.toURI().toString()
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        } else null
+                    } else null
 
                     val newPlaylist = PlaylistEntity(
                         id = playlistId,
                         name = WrappedConstants.PLAYLIST_NAME,
-                        thumbnailUrl = file.toURI().toString(),
+                        thumbnailUrl = thumbnailUri,
                         bookmarkedAt = LocalDateTime.now(),
                         isEditable = true
                     )

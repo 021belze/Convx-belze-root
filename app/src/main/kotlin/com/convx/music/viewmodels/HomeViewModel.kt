@@ -46,8 +46,12 @@ import com.convx.music.db.entities.Playlist
 import com.convx.music.db.entities.Song
 import com.convx.music.db.entities.SpeedDialItem
 import com.convx.music.extensions.filterVideoSongs
+import com.convx.music.extensions.isInternetConnected
+import com.convx.music.extensions.isSyncEnabled
 import com.convx.music.extensions.toEnum
+import com.convx.music.models.MediaMetadata
 import com.convx.music.models.SimilarRecommendation
+import com.convx.music.models.toMediaMetadata
 import com.convx.music.ui.screens.wrapped.WrappedAudioService
 import com.convx.music.ui.screens.wrapped.WrappedManager
 import com.convx.music.utils.LocalAudioScanner
@@ -70,11 +74,35 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.time.LocalDate
 import javax.inject.Inject
 import kotlin.random.Random
+
+internal fun resolveHomeHeroCandidates(
+    quickPicks: List<Song>?,
+    speedDialItems: List<YTItem>,
+    keepListening: List<LocalItem>?,
+    dailyDiscover: List<DailyDiscoverItem>?,
+    forgottenFavorites: List<Song>?,
+    homePage: HomePage?,
+): List<MediaMetadata> {
+    val raw = when {
+        !quickPicks.isNullOrEmpty() -> quickPicks.map { it.toMediaMetadata() }
+        speedDialItems.any { it is SongItem } -> speedDialItems.filterIsInstance<SongItem>().map { it.toMediaMetadata() }
+        keepListening?.any { it is Song } == true -> keepListening.filterIsInstance<Song>().map { it.toMediaMetadata() }
+        dailyDiscover?.any { it.recommendation is SongItem } == true -> dailyDiscover.mapNotNull { (it.recommendation as? SongItem)?.toMediaMetadata() }
+        !forgottenFavorites.isNullOrEmpty() -> forgottenFavorites.map { it.toMediaMetadata() }
+        else -> homePage?.sections?.flatMap { it.items }?.filterIsInstance<SongItem>()?.map { it.toMediaMetadata() }.orEmpty()
+    }
+    return raw.distinctBy { it.id }.take(20)
+}
 
 data class DailyDiscoverItem(
     val seed: Song,
@@ -281,7 +309,7 @@ class HomeViewModel @Inject constructor(
         val seen = prefs[WrappedSeenKey] ?: false
         val isBeforeDate = LocalDate.now().isBefore(LocalDate.of(2026, 2, 1))
 
-        isBeforeDate && (!seen || showWrappedPref)
+        !seen && (isBeforeDate || showWrappedPref)
     }.stateIn(viewModelScope, SharingStarted.Lazily, false)
 
     val wrappedSeen: StateFlow<Boolean> = context.dataStore.data.map { prefs ->
@@ -304,6 +332,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             context.dataStore.edit {
                 it[WrappedSeenKey] = true
+                it[ShowWrappedCardKey] = false
             }
         }
     }
@@ -311,13 +340,14 @@ class HomeViewModel @Inject constructor(
     private var lastProcessedCookie: String? = null
     // Track if we're currently processing account data
     private var isProcessingAccountData = false
+    private val networkSemaphore = Semaphore(4)
+    private var chipJob: Job? = null
 
     private suspend fun getDailyDiscover() {
+        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
-        val likedSongs = database.likedSongsByCreateDateAsc().first()
-        if (likedSongs.isEmpty()) return
-
-        val seeds = likedSongs.shuffled().distinctBy { it.id }.take(5)
+        val seeds = database.getRandomLikedSongs(5)
+        if (seeds.isEmpty()) return
 
         // Use a synchronized list to collect results safely from concurrent coroutines
         val items = java.util.Collections.synchronizedList(mutableListOf<DailyDiscoverItem>())
@@ -325,30 +355,32 @@ class HomeViewModel @Inject constructor(
         kotlinx.coroutines.coroutineScope {
             seeds.map { seed ->
                 launch(Dispatchers.IO) {
-                    val endpoint = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.relatedEndpoint
-                    if (endpoint != null) {
-                        YouTube.related(endpoint).onSuccess { page ->
-                            val recommendations = page.songs
-                                .filter { item ->
-                                    if (hideVideoSongs && item.isVideoSong) return@filter false
-                                    if (item.explicit) return@filter false
-                                    true
+                    networkSemaphore.withPermit {
+                        val endpoint = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.relatedEndpoint
+                        if (endpoint != null) {
+                            YouTube.related(endpoint).onSuccess { page ->
+                                val recommendations = page.songs
+                                    .filter { item ->
+                                        if (hideVideoSongs && item.isVideoSong) return@filter false
+                                        if (hideExplicit && item.explicit) return@filter false
+                                        true
+                                    }
+                                    .shuffled()
+
+                                // Simple check to avoid immediate duplicate of seed
+                                val recommendation = recommendations.firstOrNull { rec ->
+                                    rec.id != seed.id
                                 }
-                                .shuffled()
 
-                            // Simple check to avoid immediate duplicate of seed
-                            val recommendation = recommendations.firstOrNull { rec ->
-                                rec.id != seed.id
-                            }
-
-                            if (recommendation != null) {
-                                items.add(
-                                    DailyDiscoverItem(
-                                        seed = seed,
-                                        recommendation = recommendation,
-                                        relatedEndpoint = endpoint
+                                if (recommendation != null) {
+                                    items.add(
+                                        DailyDiscoverItem(
+                                            seed = seed,
+                                            recommendation = recommendation,
+                                            relatedEndpoint = endpoint
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
@@ -360,48 +392,52 @@ class HomeViewModel @Inject constructor(
         dailyDiscover.value = items.toList().distinctBy { it.recommendation.id }.shuffled()
     }
 
-    private suspend fun getQuickPicks() {
+    private suspend fun getQuickPicksLocal() {
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
         when (quickPicksEnum.first()) {
             QuickPicks.QUICK_PICKS -> {
                 val relatedSongs = database.quickPicks().first().filterVideoSongs(hideVideoSongs)
                 val forgotten = database.forgottenFavorites().first().filterVideoSongs(hideVideoSongs).take(8)
-
-                // Get similar songs from YouTube based on recent listening
-                val recentSong = database.events().first().firstOrNull()?.song
-                val ytSimilarSongs = mutableListOf<Song>()
-
-                if (recentSong != null) {
-                    val endpoint = YouTube.next(WatchEndpoint(videoId = recentSong.id)).getOrNull()?.relatedEndpoint
-                    if (endpoint != null) {
-                        YouTube.related(endpoint).onSuccess { page ->
-                            // Convert YouTube songs to local Song format if they exist in database
-                            page.songs.take(10).forEach { ytSong ->
-                                database.song(ytSong.id).first()?.let { localSong ->
-                                    if (!hideVideoSongs || !localSong.song.isVideo) {
-                                        ytSimilarSongs.add(localSong)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Combine all sources and remove duplicates
-                val combined = (relatedSongs + forgotten + ytSimilarSongs)
+                val combined = (relatedSongs + forgotten)
                     .distinctBy { it.id }
                     .shuffled()
                     .take(20)
-
                 quickPicks.value = combined.ifEmpty { relatedSongs.shuffled().take(20) }
             }
             QuickPicks.LAST_LISTEN -> {
-                val song = database.events().first().firstOrNull()?.song
+                val song = database.latestEvent().first()?.song
                 if (song != null && database.hasRelatedSongs(song.id)) {
                     quickPicks.value = database.getRelatedSongs(song.id).first().filterVideoSongs(hideVideoSongs).shuffled().take(20)
                 }
             }
         }
+    }
+
+    private suspend fun enrichQuickPicksWithYouTubeSimilar() {
+        if (quickPicksEnum.first() != QuickPicks.QUICK_PICKS) return
+        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
+        val recentSong = database.latestEvent().first()?.song ?: return
+        val page = networkSemaphore.withPermit {
+            val endpoint = YouTube.next(WatchEndpoint(videoId = recentSong.id)).getOrNull()?.relatedEndpoint
+                ?: return@withPermit null
+            YouTube.related(endpoint).getOrNull()
+        } ?: return
+
+        val ytSimilarSongs = mutableListOf<Song>()
+        page.songs.take(10).forEach { ytSong ->
+            database.song(ytSong.id).first()?.let { localSong ->
+                if (!localSong.song.isLocal && (!hideVideoSongs || !localSong.song.isVideo)) {
+                    ytSimilarSongs.add(localSong)
+                }
+            }
+        }
+        if (ytSimilarSongs.isEmpty()) return
+
+        val existing = quickPicks.value.orEmpty()
+        quickPicks.value = (existing + ytSimilarSongs)
+            .distinctBy { it.id }
+            .shuffled()
+            .take(20)
     }
 
     private suspend fun getCommunityPlaylists() {
@@ -417,17 +453,19 @@ class HomeViewModel @Inject constructor(
         kotlinx.coroutines.coroutineScope {
             artistSeeds.map { seed ->
                 launch(Dispatchers.IO) {
-                    YouTube.artist(seed.id).onSuccess { page ->
-                        page.sections.forEach { section ->
-                            section.items.filterIsInstance<PlaylistItem>().forEach { playlist ->
-                                if (playlist.author?.name != "YouTube Music" &&
-                                    playlist.author?.name != "YouTube" &&
-                                    playlist.author?.name != "Playlist" &&
-                                    playlist.author?.name != seed.artist.name &&
-                                    !playlist.id.startsWith("RD") &&
-                                    !playlist.id.startsWith("OLAK")
-                                ) {
-                                    candidatePlaylists.add(playlist)
+                    networkSemaphore.withPermit {
+                        YouTube.artist(seed.id).onSuccess { page ->
+                            page.sections.forEach { section ->
+                                section.items.filterIsInstance<PlaylistItem>().forEach { playlist ->
+                                    if (playlist.author?.name != "YouTube Music" &&
+                                        playlist.author?.name != "YouTube" &&
+                                        playlist.author?.name != "Playlist" &&
+                                        playlist.author?.name != seed.artist.name &&
+                                        !playlist.id.startsWith("RD") &&
+                                        !playlist.id.startsWith("OLAK")
+                                    ) {
+                                        candidatePlaylists.add(playlist)
+                                    }
                                 }
                             }
                         }
@@ -437,17 +475,19 @@ class HomeViewModel @Inject constructor(
 
             songSeeds.map { seed ->
                 launch(Dispatchers.IO) {
-                    val endpoint = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.relatedEndpoint
-                    if (endpoint != null) {
-                        YouTube.related(endpoint).onSuccess { page ->
-                            page.playlists.forEach { playlist ->
-                                if (playlist.author?.name != "YouTube Music" &&
-                                    playlist.author?.name != "YouTube" &&
-                                    playlist.author?.name != "Playlist" &&
-                                    !playlist.id.startsWith("RD") &&
-                                    !playlist.id.startsWith("OLAK")
-                                ) {
-                                    candidatePlaylists.add(playlist)
+                    networkSemaphore.withPermit {
+                        val endpoint = YouTube.next(WatchEndpoint(videoId = seed.id)).getOrNull()?.relatedEndpoint
+                        if (endpoint != null) {
+                            YouTube.related(endpoint).onSuccess { page ->
+                                page.playlists.forEach { playlist ->
+                                    if (playlist.author?.name != "YouTube Music" &&
+                                        playlist.author?.name != "YouTube" &&
+                                        playlist.author?.name != "Playlist" &&
+                                        !playlist.id.startsWith("RD") &&
+                                        !playlist.id.startsWith("OLAK")
+                                    ) {
+                                        candidatePlaylists.add(playlist)
+                                    }
                                 }
                             }
                         }
@@ -463,13 +503,15 @@ class HomeViewModel @Inject constructor(
         kotlinx.coroutines.coroutineScope {
             uniqueCandidates.map { playlist ->
                 launch(Dispatchers.IO) {
-                    YouTube.playlist(playlist.id).onSuccess { page ->
-                        val songs = page.songs.take(10)
-                        if (songs.isNotEmpty()) {
-                            // Use song count from the playlist page if available, otherwise use original
-                            val songCountText = page.playlist.songCountText ?: playlist.songCountText
-                            val updatedPlaylist = playlist.copy(songCountText = songCountText)
-                            playlists.add(CommunityPlaylistItem(updatedPlaylist, songs))
+                    networkSemaphore.withPermit {
+                        YouTube.playlist(playlist.id).onSuccess { page ->
+                            val songs = page.songs.take(10)
+                            if (songs.isNotEmpty()) {
+                                // Use song count from the playlist page if available, otherwise use original
+                                val songCountText = page.playlist.songCountText ?: playlist.songCountText
+                                val updatedPlaylist = playlist.copy(songCountText = songCountText)
+                                playlists.add(CommunityPlaylistItem(updatedPlaylist, songs))
+                            }
                         }
                     }
                 }
@@ -486,7 +528,7 @@ class HomeViewModel @Inject constructor(
     private suspend fun loadLocalDataPhase() {
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
 
-        getQuickPicks()
+        getQuickPicksLocal()
 
         // On-device tracks are the whole of local-only mode, which is a separate Home
         // (see localHomeContent). Leaking them into the online feed put files with no
@@ -525,20 +567,22 @@ class HomeViewModel @Inject constructor(
                 .shuffled().take(4)
                 .map { artist ->
                     async(Dispatchers.IO) {
-                        val items = mutableListOf<YTItem>()
-                        YouTube.artist(artist.id).onSuccess { page ->
-                            page.sections.takeLast(3).forEach { section -> items += section.items }
+                        networkSemaphore.withPermit {
+                            val items = mutableListOf<YTItem>()
+                            YouTube.artist(artist.id).onSuccess { page ->
+                                page.sections.takeLast(3).forEach { section -> items += section.items }
+                            }
+                            SimilarRecommendation(
+                                title = artist,
+                                items = items
+                                    .distinctBy { item -> item.id }
+                                    .filterExplicit(hideExplicit)
+                                    .filterVideoSongs(hideVideoSongs)
+                                    .shuffled()
+                                    .take(12)
+                                    .ifEmpty { return@withPermit null }
+                            )
                         }
-                        SimilarRecommendation(
-                            title = artist,
-                            items = items
-                                .distinctBy { item -> item.id }
-                                .filterExplicit(hideExplicit)
-                                .filterVideoSongs(hideVideoSongs)
-                                .shuffled()
-                                .take(12)
-                                .ifEmpty { return@async null }
-                        )
                     }
                 }
 
@@ -547,21 +591,23 @@ class HomeViewModel @Inject constructor(
                 .shuffled().take(3)
                 .map { song ->
                     async(Dispatchers.IO) {
-                        val endpoint = YouTube.next(WatchEndpoint(videoId = song.id)).getOrNull()?.relatedEndpoint
-                            ?: return@async null
-                        val page = YouTube.related(endpoint).getOrNull() ?: return@async null
-                        SimilarRecommendation(
-                            title = song,
-                            items = (page.songs.shuffled().take(10) +
-                                    page.albums.shuffled().take(5) +
-                                    page.artists.shuffled().take(3) +
-                                    page.playlists.shuffled().take(3))
-                                .distinctBy { it.id }
-                                .filterExplicit(hideExplicit)
-                                .filterVideoSongs(hideVideoSongs)
-                                .shuffled()
-                                .ifEmpty { return@async null }
-                        )
+                        networkSemaphore.withPermit {
+                            val endpoint = YouTube.next(WatchEndpoint(videoId = song.id)).getOrNull()?.relatedEndpoint
+                                ?: return@withPermit null
+                            val page = YouTube.related(endpoint).getOrNull() ?: return@withPermit null
+                            SimilarRecommendation(
+                                title = song,
+                                items = (page.songs.shuffled().take(10) +
+                                        page.albums.shuffled().take(5) +
+                                        page.artists.shuffled().take(3) +
+                                        page.playlists.shuffled().take(3))
+                                    .distinctBy { it.id }
+                                    .filterExplicit(hideExplicit)
+                                    .filterVideoSongs(hideVideoSongs)
+                                    .shuffled()
+                                    .ifEmpty { return@withPermit null }
+                            )
+                        }
                     }
                 }
 
@@ -570,25 +616,27 @@ class HomeViewModel @Inject constructor(
                 .shuffled().take(2)
                 .map { album ->
                     async(Dispatchers.IO) {
-                        val items = mutableListOf<YTItem>()
-                        YouTube.album(album.id).onSuccess { page ->
-                            page.otherVersions.let { items += it }
-                        }
-                        album.artists.firstOrNull()?.id?.let { artistId ->
-                            YouTube.artist(artistId).onSuccess { page ->
-                                page.sections.lastOrNull()?.items?.let { items += it }
+                        networkSemaphore.withPermit {
+                            val items = mutableListOf<YTItem>()
+                            YouTube.album(album.id).onSuccess { page ->
+                                page.otherVersions.let { items += it }
                             }
+                            album.artists.firstOrNull()?.id?.let { artistId ->
+                                YouTube.artist(artistId).onSuccess { page ->
+                                    page.sections.lastOrNull()?.items?.let { items += it }
+                                }
+                            }
+                            SimilarRecommendation(
+                                title = album,
+                                items = items
+                                    .distinctBy { it.id }
+                                    .filterExplicit(hideExplicit)
+                                    .filterVideoSongs(hideVideoSongs)
+                                    .shuffled()
+                                    .take(10)
+                                    .ifEmpty { return@withPermit null }
+                            )
                         }
-                        SimilarRecommendation(
-                            title = album,
-                            items = items
-                                .distinctBy { it.id }
-                                .filterExplicit(hideExplicit)
-                                .filterVideoSongs(hideVideoSongs)
-                                .shuffled()
-                                .take(10)
-                                .ifEmpty { return@async null }
-                        )
                     }
                 }
 
@@ -607,11 +655,22 @@ class HomeViewModel @Inject constructor(
         val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
         val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
 
-        coroutineScope {
-            launch(Dispatchers.IO) { getDailyDiscover() }
-            launch(Dispatchers.IO) { getCommunityPlaylists() }
-            launch(Dispatchers.IO) { loadSimilarRecommendations() }
-            launch(Dispatchers.IO) {
+        kotlinx.coroutines.supervisorScope {
+            fun launchShelf(block: suspend () -> Unit) = launch(Dispatchers.IO) {
+                try {
+                    block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    reportException(e)
+                }
+            }
+
+            launchShelf { enrichQuickPicksWithYouTubeSimilar() }
+            launchShelf { getDailyDiscover() }
+            launchShelf { getCommunityPlaylists() }
+            launchShelf { loadSimilarRecommendations() }
+            launchShelf {
                 YouTube.home().onSuccess { page ->
                     homePage.value = page.copy(
                         sections = page.sections.mapNotNull { section ->
@@ -624,7 +683,7 @@ class HomeViewModel @Inject constructor(
                     )
                 }.onFailure { reportException(it) }
             }
-            launch(Dispatchers.IO) {
+            launchShelf {
                 YouTube.explore().onSuccess { page ->
                     explorePage.value = page.copy(
                         newReleaseAlbums = page.newReleaseAlbums.filterExplicit(hideExplicit)
@@ -632,7 +691,7 @@ class HomeViewModel @Inject constructor(
                 }.onFailure { reportException(it) }
             }
             if (YouTube.cookie != null) {
-                launch(Dispatchers.IO) { loadAccountPlaylists() }
+                launchShelf { loadAccountPlaylists() }
             }
         }
 
@@ -641,22 +700,22 @@ class HomeViewModel @Inject constructor(
                 homePage.value?.sections?.flatMap { it.items }.orEmpty()
     }
 
-    private suspend fun load() {
+    private suspend fun load(isLocalOnly: Boolean = localOnlyMode.value) {
         isLoading.value = true
 
         // Local-only mode never touches the network — the Room flows above already
         // feed Home, so the only thing left to fetch is the folder index.
-        if (localOnlyMode.value) {
+        if (isLocalOnly) {
             localFolders.value = runCatching { LocalFolderIndex.load(context) }.getOrDefault(emptyList())
             isLoading.value = false
             return
         }
 
-        // Phase 1: Local DB only â€” UI renders immediately after this
+        // Phase 1: Local DB only — UI renders immediately after this
         loadLocalDataPhase()
         isLoading.value = false
 
-        // Phase 2: All network sections in parallel â€” streams in progressively
+        // Phase 2: All network sections in parallel — streams in progressively
         loadNetworkDataPhase()
     }
 
@@ -692,6 +751,8 @@ class HomeViewModel @Inject constructor(
     }
 
     fun toggleChip(chip: HomePage.Chip?) {
+        chipJob?.cancel()
+        chipJob = null
         if (chip == null || chip == selectedChip.value && previousHomePage.value != null) {
             homePage.value = previousHomePage.value
             previousHomePage.value = null
@@ -704,7 +765,7 @@ class HomeViewModel @Inject constructor(
         }
         selectedChip.value = chip
 
-        viewModelScope.launch(Dispatchers.IO) {
+        chipJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val hideExplicit = context.dataStore.get(HideExplicitKey, false)
                 val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
@@ -718,6 +779,8 @@ class HomeViewModel @Inject constructor(
                         section.copy(items = section.items.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).filterYoutubeShorts(hideYoutubeShorts))
                     }
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 timber.log.Timber.tag("HomeViewModel").e(e, "Failed to load mood feed for chip: ${chip.title}")
                 homePage.value = previousHomePage.value
@@ -749,28 +812,34 @@ class HomeViewModel @Inject constructor(
             }
         }
         if (localOnlyMode.value) return
-        // Run sync when user manually refreshes
+        // Run sync immediately when user manually refreshes (off the main thread, respecting sync preference)
         viewModelScope.launch(Dispatchers.IO) {
-            syncUtils.tryAutoSync()
+            if (context.isSyncEnabled() && context.isInternetConnected()) {
+                syncUtils.performFullSync()
+            }
         }
     }
 
     init {
 
-        // Load home data. Re-runs when local-only mode is toggled, so Home swaps
-        // between the YouTube feed and the on-device library without a restart.
+        // Load home data. Collect directly from DataStore so we wait for the persisted
+        // LocalOnlyModeKey value rather than racing with StateFlow's initial `false`.
         viewModelScope.launch(Dispatchers.IO) {
             context.dataStore.data
                 .map { it[InnerTubeCookieKey] }
                 .distinctUntilChanged()
                 .first()
 
-            localOnlyMode.collect { load() }
+            context.dataStore.data
+                .map { it[LocalOnlyModeKey] ?: false }
+                .distinctUntilChanged()
+                .collectLatest { isLocalOnly -> load(isLocalOnly) }
         }
 
         // Run sync in separate coroutine with cooldown to avoid blocking UI
         viewModelScope.launch(Dispatchers.IO) {
-            if (!localOnlyMode.first()) syncUtils.tryAutoSync()
+            val isLocalOnly = context.dataStore.data.map { it[LocalOnlyModeKey] ?: false }.first()
+            if (!isLocalOnly) syncUtils.tryAutoSync()
         }
 
         // Prepare wrapped data in background
@@ -796,6 +865,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             context.dataStore.data
                 .map { it[InnerTubeCookieKey] }
+                .distinctUntilChanged()
                 .collect { cookie ->
                     // Avoid processing if already processing
                     if (isProcessingAccountData) return@collect

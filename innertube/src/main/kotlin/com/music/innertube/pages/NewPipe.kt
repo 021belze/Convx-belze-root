@@ -46,11 +46,13 @@ class NewPipeDownloaderImpl(
                 override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {}
             })
             .proxyAuthenticator { _, response ->
-                YouTube.proxyAuth?.let { auth ->
-                    response.request.newBuilder()
-                        .header("Proxy-Authorization", auth)
-                        .build()
-                } ?: response.request
+                val auth = YouTube.proxyAuth ?: return@proxyAuthenticator null
+                if (response.request.header("Proxy-Authorization") != null) {
+                    return@proxyAuthenticator null
+                }
+                response.request.newBuilder()
+                    .header("Proxy-Authorization", auth)
+                    .build()
             }
             .build()
 
@@ -142,16 +144,21 @@ class NewPipeUtils(
 object NewPipeExtractor {
     private var newPipeDownloader: NewPipeDownloaderImpl? = null
     private var newPipeUtils: NewPipeUtils? = null
+    @Volatile
     private var isInitialized = false
 
     fun init() {
-        if (!isInitialized) {
-            newPipeDownloader = NewPipeDownloaderImpl(
-                proxy = YouTube.proxy,
-                proxyAuth = YouTube.proxyAuth
-            )
-            newPipeUtils = NewPipeUtils(newPipeDownloader!!)
-            isInitialized = true
+        if (isInitialized) return
+        synchronized(this) {
+            if (!isInitialized) {
+                val downloader = NewPipeDownloaderImpl(
+                    proxy = YouTube.proxy,
+                    proxyAuth = YouTube.proxyAuth
+                )
+                newPipeDownloader = downloader
+                newPipeUtils = NewPipeUtils(downloader)
+                isInitialized = true
+            }
         }
     }
 

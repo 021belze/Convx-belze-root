@@ -148,10 +148,8 @@ class WelcomeActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
 
-        val isFirstRun = dataStore.get(IsFirstRunKey, true)
         val forceShow = intent.getBooleanExtra("FORCE_SHOW", false)
-
-        if (!isFirstRun && !forceShow) {
+        if (!forceShow && !dataStore.get(IsFirstRunKey, true)) {
             finishOnboarding()
             return
         }
@@ -180,6 +178,13 @@ class WelcomeActivity : ComponentActivity() {
 
     private fun finishOnboarding() {
         startActivity(Intent(this, MainActivity::class.java))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
         finish()
     }
 }
@@ -215,7 +220,7 @@ fun WelcomePagerScreen(onFinished: () -> Unit) {
 
     val customWelcomeFontFamily = FontFamily(
         Font(
-            resId = com.convx.music.R.font.sans_flex,
+            resId = com.convx.music.R.font.google_sans_flex,
             variationSettings = FontVariation.Settings(
                 FontVariation.slant(-9f),
                 FontVariation.width(111f),
@@ -262,7 +267,7 @@ fun WelcomePagerScreen(onFinished: () -> Unit) {
                         Manifest.permission.POST_NOTIFICATIONS
                     ) == PackageManager.PERMISSION_GRANTED
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (BuildConfig.FLAVOR.contains("gms", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     canInstallPackages = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
                 }
             }
@@ -281,7 +286,7 @@ fun WelcomePagerScreen(onFinished: () -> Unit) {
     val installParamsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (BuildConfig.FLAVOR.contains("gms", ignoreCase = true) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             canInstallPackages = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
         }
     }
@@ -496,12 +501,12 @@ fun WelcomePagerScreen(onFinished: () -> Unit) {
                     Spacer(modifier = Modifier.height(80.dp))
 
                     Text(
-                        text = "Join our",
+                        text = stringResource(com.convx.music.R.string.welcome_join_our),
                         style = thinHeaderStyle,
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Community",
+                        text = stringResource(com.convx.music.R.string.welcome_community),
                         fontFamily = GoogleSansFlex,
                         fontWeight = FontWeight.Bold,
                         fontSize = 48.sp,
@@ -512,7 +517,7 @@ fun WelcomePagerScreen(onFinished: () -> Unit) {
                     Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
-                        text = "Convx is open-source and depends on community support to grow. Your help makes a difference!",
+                        text = stringResource(com.convx.music.R.string.welcome_community_desc),
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontFamily = GoogleSansFlex
                         ),
@@ -530,8 +535,8 @@ fun WelcomePagerScreen(onFinished: () -> Unit) {
                             icon = rememberVectorPainter(Icons.Rounded.Star),
                             iconColor = Color(0xFFfff1a8),
                             iconTint = Color(0xFF8d6e00),
-                            title = "Star on GitHub",
-                            description = "Help us reach more people by starring our repository.",
+                            title = stringResource(com.convx.music.R.string.welcome_star_github),
+                            description = stringResource(com.convx.music.R.string.welcome_star_github_desc),
                             shape = topCardShape,
                             control = {
                                 Icon(
@@ -551,8 +556,8 @@ fun WelcomePagerScreen(onFinished: () -> Unit) {
                             icon = painterResource(com.convx.music.R.drawable.discord),
                             iconColor = Color(0xFF67d4ff),
                             iconTint = Color(0xFF004e5d),
-                            title = "Join Discord",
-                            description = "Get the latest updates and chat with the community.",
+                            title = stringResource(com.convx.music.R.string.welcome_join_discord),
+                            description = stringResource(com.convx.music.R.string.welcome_join_discord_desc),
                             shape = bottomCardShape,
                             control = {
                                 Icon(

@@ -335,15 +335,34 @@ fun ListScrollRail(
  * than in composition on purpose: `layoutInfo` is snapshot state, and reading it during
  * composition would recompose the whole screen on every scrolled pixel.
  */
+internal fun resolveScrollRailHeaderOffset(
+    totalItemsCount: Int,
+    itemCount: Int,
+    explicitHeaderCount: Int? = null,
+): Int = (explicitHeaderCount ?: (totalItemsCount - itemCount)).coerceAtLeast(0)
+
+internal fun mapSectionIndexForColumns(
+    sectionIndexMap: Map<String, Int>,
+    columns: Int,
+): Map<String, Int> {
+    if (columns <= 1) return sectionIndexMap
+    return sectionIndexMap.mapValues { (_, itemIndex) -> itemIndex / columns }
+}
+
 @Composable
 fun BoxScope.ListScrollRail(
     lazyListState: LazyListState,
     itemCount: Int,
     sectionIndexMap: Map<String, Int>?,
     modifier: Modifier = Modifier,
+    headerCount: Int? = null,
 ) {
     val headerOffset = {
-        (lazyListState.layoutInfo.totalItemsCount - itemCount).coerceAtLeast(0)
+        resolveScrollRailHeaderOffset(
+            totalItemsCount = lazyListState.layoutInfo.totalItemsCount,
+            itemCount = itemCount,
+            explicitHeaderCount = headerCount,
+        )
     }
     ListScrollRail(
         sectionIndexMap = sectionIndexMap,
@@ -373,11 +392,12 @@ fun BoxScope.ListScrollRail(
     itemCount: Int,
     sectionIndexMap: Map<String, Int>?,
     modifier: Modifier = Modifier,
+    headerCount: Int? = null,
 ) {
     if (isGrid) {
-        ListScrollRail(lazyGridState, itemCount, sectionIndexMap, modifier)
+        ListScrollRail(lazyGridState, itemCount, sectionIndexMap, modifier, headerCount)
     } else {
-        ListScrollRail(lazyListState, itemCount, sectionIndexMap, modifier)
+        ListScrollRail(lazyListState, itemCount, sectionIndexMap, modifier, headerCount)
     }
 }
 
@@ -388,9 +408,14 @@ fun BoxScope.ListScrollRail(
     itemCount: Int,
     sectionIndexMap: Map<String, Int>?,
     modifier: Modifier = Modifier,
+    headerCount: Int? = null,
 ) {
     val headerOffset = {
-        (lazyGridState.layoutInfo.totalItemsCount - itemCount).coerceAtLeast(0)
+        resolveScrollRailHeaderOffset(
+            totalItemsCount = lazyGridState.layoutInfo.totalItemsCount,
+            itemCount = itemCount,
+            explicitHeaderCount = headerCount,
+        )
     }
     ListScrollRail(
         sectionIndexMap = sectionIndexMap,

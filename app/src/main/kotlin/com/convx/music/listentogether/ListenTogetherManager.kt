@@ -65,11 +65,8 @@ class ListenTogetherManager @Inject constructor(
     }
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-
-    init {
-        initialize()
-        observePreferences()
-    }
+    @Volatile
+    private var preferencesObserved = false
     
     private var playerConnection: PlayerConnection? = null
     private var eventCollectorJob: Job? = null
@@ -84,6 +81,7 @@ class ListenTogetherManager @Inject constructor(
     private var muteForcedByPreference = false
 
     private var lastRole: RoomRole = RoomRole.NONE
+    private var wasHostingRoom: Boolean = false
     
     // Whether we're currently syncing (to prevent feedback loops)
     @Volatile
@@ -263,6 +261,63 @@ class ListenTogetherManager @Inject constructor(
         }
     }
 
+    private fun attachRoomPlayerHooks(connection: PlayerConnection) {
+        if (!playerListenerRegistered) {
+            try {
+                connection.player.addListener(playerListener)
+                playerListenerRegistered = true
+                Timber.tag(TAG).d("Added player listener for room sync")
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "Failed to add player listener")
+                playerListenerRegistered = false
+            }
+        }
+        connection.onSkipPrevious = {
+            try {
+                if (canControlPlayback && !isSyncing) {
+                    Timber.tag(TAG).d("Host Skip Previous triggered")
+                    client.sendPlaybackAction(PlaybackActions.SKIP_PREV)
+                }
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "Error in onSkipPrevious")
+            }
+        }
+        connection.onSkipNext = {
+            try {
+                if (canControlPlayback && !isSyncing) {
+                    Timber.tag(TAG).d("Host Skip Next triggered")
+                    client.sendPlaybackAction(PlaybackActions.SKIP_NEXT)
+                }
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "Error in onSkipNext")
+            }
+        }
+        connection.onRestartSong = {
+            try {
+                if (canControlPlayback && !isSyncing) {
+                    Timber.tag(TAG).d("Host Restart Song triggered (sending 1ms as 0ms workaround)")
+                    client.sendPlaybackAction(PlaybackActions.SEEK, position = 1L)
+                }
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "Error in onRestartSong")
+            }
+        }
+    }
+
+    private fun detachRoomPlayerHooks(connection: PlayerConnection?) {
+        if (playerListenerRegistered && connection != null) {
+            try {
+                connection.player.removeListener(playerListener)
+            } catch (e: Exception) {
+                Timber.tag(TAG).e(e, "Error removing player listener")
+            }
+            playerListenerRegistered = false
+        }
+        connection?.onSkipPrevious = null
+        connection?.onSkipNext = null
+        connection?.onRestartSong = null
+    }
+
     /**
      * Set the player connection for playback sync.
      * Should be called when PlayerConnection is available.
@@ -273,18 +328,8 @@ class ListenTogetherManager @Inject constructor(
         try {
             // Remove old listener and callback safely
             val oldConnection = playerConnection
-            if (playerListenerRegistered && oldConnection != null) {
-                try {
-                    oldConnection.player.removeListener(playerListener)
-                } catch (e: Exception) {
-                    Timber.tag(TAG).e(e, "Error removing old player listener")
-                }
-                playerListenerRegistered = false
-            }
+            detachRoomPlayerHooks(oldConnection)
             oldConnection?.shouldBlockPlaybackChanges = null
-            oldConnection?.onSkipPrevious = null
-            oldConnection?.onSkipNext = null
-            oldConnection?.onRestartSong = null
             
             playerConnection = connection
             
@@ -300,48 +345,7 @@ class ListenTogetherManager @Inject constructor(
             
             // Add listener if in room
             if (connection != null && isInRoom) {
-                try {
-                    connection.player.addListener(playerListener)
-                    playerListenerRegistered = true
-                    Timber.tag(TAG).d("Added player listener for room sync")
-                } catch (e: Exception) {
-                    Timber.tag(TAG).e(e, "Failed to add player listener")
-                    playerListenerRegistered = false
-                }
-                
-                // Hook up skip actions
-                connection.onSkipPrevious = {
-                    try {
-                        if (canControlPlayback && !isSyncing) {
-                            Timber.tag(TAG).d("Host Skip Previous triggered")
-                            client.sendPlaybackAction(PlaybackActions.SKIP_PREV)
-                        }
-                    } catch (e: Exception) {
-                        Timber.tag(TAG).e(e, "Error in onSkipPrevious")
-                    }
-                }
-                connection.onSkipNext = {
-                try {
-                        if (canControlPlayback && !isSyncing) {
-                            Timber.tag(TAG).d("Host Skip Next triggered")
-                            client.sendPlaybackAction(PlaybackActions.SKIP_NEXT)
-                        }
-                    } catch (e: Exception) {
-                        Timber.tag(TAG).e(e, "Error in onSkipNext")
-                    }
-                }
-                
-                // Hook up restart action
-                connection.onRestartSong = {
-                    try {
-                        if (canControlPlayback && !isSyncing) {
-                            Timber.tag(TAG).d("Host Restart Song triggered (sending 1ms as 0ms workaround)")
-                            client.sendPlaybackAction(PlaybackActions.SEEK, position = 1L)
-                        }
-                    } catch (e: Exception) {
-                        Timber.tag(TAG).e(e, "Error in onRestartSong")
-                    }
-                }
+                attachRoomPlayerHooks(connection)
             }
 
             // Start/stop queue observation based on role
@@ -368,7 +372,9 @@ class ListenTogetherManager @Inject constructor(
                 .collect { enabled ->
                     syncHostVolumeEnabled.value = enabled
                 }
+        }
 
+        scope.launch {
             context.dataStore.data
                 .map { it[ListenTogetherSmartResyncKey] ?: true }
                 .distinctUntilChanged()
@@ -383,6 +389,11 @@ class ListenTogetherManager @Inject constructor(
      */
     fun initialize() {
         Timber.tag(TAG).d("Initializing ListenTogetherManager")
+        client.ensureStarted()
+        if (!preferencesObserved) {
+            preferencesObserved = true
+            observePreferences()
+        }
         eventCollectorJob?.cancel()
         eventCollectorJob = scope.launch {
             client.events.collect { event ->
@@ -410,15 +421,7 @@ class ListenTogetherManager @Inject constructor(
                             startQueueSyncObservation()
                             startHeartbeat()
                             startVolumeSyncObservation()
-                            // Re-register listener if needed
-                            if (!playerListenerRegistered) {
-                                try {
-                                    connection.player.addListener(playerListener)
-                                    playerListenerRegistered = true
-                                } catch (e: Exception) {
-                                    Timber.tag(TAG).e(e, "Failed to add player listener on role change")
-                                }
-                            }
+                            attachRoomPlayerHooks(connection)
                         }
                     } else if (newRole != RoomRole.HOST && wasHost) {
                         Timber.tag(TAG).d("Role changed from HOST, stopping sync services")
@@ -443,17 +446,11 @@ class ListenTogetherManager @Inject constructor(
             is ListenTogetherEvent.RoomCreated -> {
                 Timber.tag(TAG).d("Room created: ${event.roomCode}")
                 try {
-                    // Register player listener for host
+                    wasHostingRoom = true
                     val connection = playerConnection
                     val player = connection?.player
-                    if (player != null && !playerListenerRegistered) {
-                        try {
-                            player.addListener(playerListener)
-                            playerListenerRegistered = true
-                            Timber.tag(TAG).d("Added player listener as host")
-                        } catch (e: Exception) {
-                            Timber.tag(TAG).e(e, "Failed to add player listener on room create")
-                        }
+                    if (connection != null) {
+                        attachRoomPlayerHooks(connection)
                     }
                     // Initialize sync state
                     lastSyncedIsPlaying = player?.playWhenReady
@@ -483,6 +480,8 @@ class ListenTogetherManager @Inject constructor(
             
             is ListenTogetherEvent.JoinApproved -> {
                 Timber.tag(TAG).d("Join approved for room: ${event.roomCode}")
+                wasHostingRoom = false
+                playerConnection?.let { attachRoomPlayerHooks(it) }
                 // Save current mute state before joining as guest so we can restore it on leave
                 saveMuteStateOnJoin()
                 // Apply the full initial state including queue
@@ -568,6 +567,11 @@ class ListenTogetherManager @Inject constructor(
                 Timber.tag(TAG).d("Kicked from room: ${event.reason}")
                 cleanup()
             }
+
+            is ListenTogetherEvent.RoomClosed -> {
+                Timber.tag(TAG).d("Room closed: ${event.reason}")
+                cleanup()
+            }
             
             is ListenTogetherEvent.Disconnected -> {
                 Timber.tag(TAG).d("Disconnected from server")
@@ -582,17 +586,12 @@ class ListenTogetherManager @Inject constructor(
             is ListenTogetherEvent.Reconnected -> {
                 Timber.tag(TAG).d("Reconnected to room: ${event.roomCode}, isHost: ${event.isHost}")
                 try {
+                    wasHostingRoom = event.isHost
                     // Re-register player listener
                     val connection = playerConnection
                     val player = connection?.player
-                    if (player != null && !playerListenerRegistered) {
-                        try {
-                            player.addListener(playerListener)
-                            playerListenerRegistered = true
-                            Timber.tag(TAG).d("Re-added player listener after reconnect")
-                        } catch (e: Exception) {
-                            Timber.tag(TAG).e(e, "Failed to re-add player listener after reconnect")
-                        }
+                    if (connection != null) {
+                        attachRoomPlayerHooks(connection)
                     }
                     
                     // Sync state based on role
@@ -667,18 +666,16 @@ class ListenTogetherManager @Inject constructor(
 
             is ListenTogetherEvent.HostChanged -> {
                 Timber.tag(TAG).d("Host changed: new host is ${event.newHostName} (${event.newHostId})")
-                val wasHost = isHost
+                val wasHost = wasHostingRoom
                 val nowIsHost = event.newHostId == userId.value
+                wasHostingRoom = nowIsHost
                 
                 if (wasHost && !nowIsHost) {
                     // Lost host role
                     Timber.tag(TAG).d("Local user lost host role")
                     stopQueueSyncObservation()
+                    stopHeartbeat()
                     stopVolumeSyncObservation()
-                    if (playerListenerRegistered) {
-                        playerConnection?.player?.removeListener(playerListener)
-                        playerListenerRegistered = false
-                    }
                     // Restore guest mute state since we're now a guest
                     updateGuestMuteState()
                 } else if (!wasHost && nowIsHost) {
@@ -689,14 +686,8 @@ class ListenTogetherManager @Inject constructor(
                     // Register player listener
                     val connection = playerConnection
                     val player = connection?.player
-                    if (player != null && !playerListenerRegistered) {
-                        try {
-                            player.addListener(playerListener)
-                            playerListenerRegistered = true
-                            Timber.tag(TAG).d("Added player listener as new host")
-                        } catch (e: Exception) {
-                            Timber.tag(TAG).e(e, "Failed to add player listener on host transfer")
-                        }
+                    if (connection != null) {
+                        attachRoomPlayerHooks(connection)
                     }
 
                     // Start the queue and volume sync observations now that we're host
@@ -750,13 +741,11 @@ class ListenTogetherManager @Inject constructor(
     }
     
     private fun cleanup() {
+        wasHostingRoom = false
         if (lastRole == RoomRole.GUEST) {
             restoreGuestMuteState()
         }
-        if (playerListenerRegistered) {
-            playerConnection?.player?.removeListener(playerListener)
-            playerListenerRegistered = false
-        }
+        detachRoomPlayerHooks(playerConnection)
         stopQueueSyncObservation()
         stopHeartbeat()
         stopVolumeSyncObservation()
@@ -806,13 +795,6 @@ class ListenTogetherManager @Inject constructor(
         if (savedState != null) {
             Timber.tag(TAG).d("Restoring mute state on leave: was muted=$savedState, currently muted=${connection.isMuted.value}")
             connection.setMuted(savedState)
-        } else {
-            // No saved state means we never properly saved (e.g., player wasn't ready on join)
-            // In this case, if currently muted, unmute as a fallback
-            if (connection.isMuted.value) {
-                Timber.tag(TAG).d("No saved mute state on leave, unmuting player as fallback")
-                connection.setMuted(false)
-            }
         }
         
         previousMuteState = null
@@ -857,26 +839,28 @@ class ListenTogetherManager @Inject constructor(
         // Use appropriate tolerance based on whether we're about to play
         val tolerance = if (willPlay && player.playWhenReady) PLAYBACK_POSITION_TOLERANCE_MS else POSITION_TOLERANCE_MS
         
-        if (posDiff > tolerance) {
-            Timber.tag(TAG).d("Applying pending sync: seeking ${player.currentPosition} -> $targetPos (diff ${posDiff}ms > ${tolerance}ms)")
-            connection.seekTo(targetPos)
-        } else {
-            Timber.tag(TAG).d("Applying pending sync: skipping seek (diff ${posDiff}ms < ${tolerance}ms)")
+        connection.allowInternalSync = true
+        try {
+            if (posDiff > tolerance) {
+                Timber.tag(TAG).d("Applying pending sync: seeking ${player.currentPosition} -> $targetPos (diff ${posDiff}ms > ${tolerance}ms)")
+                connection.seekTo(targetPos)
+            } else {
+                Timber.tag(TAG).d("Applying pending sync: skipping seek (diff ${posDiff}ms < ${tolerance}ms)")
+            }
+
+            // Apply play/pause state only if it needs to change
+            if (willPlay && !player.playWhenReady) {
+                Timber.tag(TAG).d("Applying pending sync: starting playback")
+                connection.play()
+            } else if (!willPlay && player.playWhenReady) {
+                Timber.tag(TAG).d("Applying pending sync: pausing playback")
+                connection.pause()
+            }
+        } finally {
+            connection.allowInternalSync = false
         }
 
-        // Apply play/pause state only if it needs to change
-        if (willPlay && !player.playWhenReady) {
-            Timber.tag(TAG).d("Applying pending sync: starting playback")
-            connection.play()
-        } else if (!willPlay && player.playWhenReady) {
-            Timber.tag(TAG).d("Applying pending sync: pausing playback")
-            connection.pause()
-        }
-
-        scope.launch {
-            delay(200)
-            isSyncing = false
-        }
+        scheduleSyncReset()
 
         bufferingTrackId = null
         pendingSyncState = null
@@ -908,7 +892,9 @@ class ListenTogetherManager @Inject constructor(
         
         Timber.tag(TAG).d("Handling playback sync: ${action.action}, position: ${action.position}")
 
+        syncResetJob?.cancel()
         isSyncing = true
+        connection.allowInternalSync = true
 
         try {
             when (action.action) {
@@ -1129,7 +1115,7 @@ class ListenTogetherManager @Inject constructor(
                     val itemsAfter = count - (currentIndex + 1)
                     if (itemsAfter > 0) {
                         Timber.tag(TAG).d("Guest: QUEUE_CLEAR removing $itemsAfter items after current")
-                        player.removeMediaItems(currentIndex + 1, count - (currentIndex + 1))
+                        player.removeMediaItems(currentIndex + 1, count)
                     }
                 }
 
@@ -1165,16 +1151,19 @@ class ListenTogetherManager @Inject constructor(
                             val wasPlaying = player.isPlaying
                             
                             connection.allowInternalSync = true
-                            if (newIndex != -1) {
-                                player.setMediaItems(mediaItems, newIndex, currentPos)
-                            } else {
-                                player.setMediaItems(mediaItems)
-                            }
-                            connection.allowInternalSync = false
+                            try {
+                                if (newIndex != -1) {
+                                    player.setMediaItems(mediaItems, newIndex, currentPos)
+                                } else {
+                                    player.setMediaItems(mediaItems)
+                                }
 
-                            // Restore playing state if needed
-                            if (wasPlaying && !player.isPlaying) {
-                                connection.play()
+                                // Restore playing state if needed
+                                if (wasPlaying && !player.isPlaying) {
+                                    connection.play()
+                                }
+                            } finally {
+                                connection.allowInternalSync = false
                             }
                             
                             // Sync queue title
@@ -1188,11 +1177,18 @@ class ListenTogetherManager @Inject constructor(
                 }
             }
         } finally {
-            // Minimal delay to prevent feedback loops
-            scope.launch {
-                delay(200)
-                isSyncing = false
-            }
+            connection.allowInternalSync = false
+            scheduleSyncReset()
+        }
+    }
+
+    private var syncResetJob: kotlinx.coroutines.Job? = null
+
+    private fun scheduleSyncReset() {
+        syncResetJob?.cancel()
+        syncResetJob = scope.launch {
+            delay(200)
+            isSyncing = false
         }
     }
     
@@ -1313,6 +1309,7 @@ class ListenTogetherManager @Inject constructor(
                     val item = currentTrack.toMediaMetadata().toMediaItem()
                     player.setMediaItems(listOf(item), 0, position)
                 }
+                player.prepare()
                 
                 connection.seekTo(position)  // Always seek immediately to target pos
 
@@ -1324,6 +1321,8 @@ class ListenTogetherManager @Inject constructor(
                 }
                 
                 if (bypassBuffer) {
+                    bufferCompleteWatchdog?.cancel()
+                    bufferCompleteWatchdog = null
                     // Manual sync/reconnect: apply play/pause immediately, no buffer protocol
                     Timber.tag(TAG).d("Bypass buffer: immediately applying play=$isPlaying at pos=$position")
                     
@@ -1362,6 +1361,7 @@ class ListenTogetherManager @Inject constructor(
                     )
                     applyPendingSyncIfReady()
                     client.sendBufferReady(currentTrack.id)
+                    armBufferCompleteWatchdog(currentTrack.id, generation)
                 }
                 
             } catch (e: Exception) {
@@ -1371,6 +1371,17 @@ class ListenTogetherManager @Inject constructor(
                 delay(200)
                 isSyncing = false
             }
+        }
+    }
+
+    private fun armBufferCompleteWatchdog(trackId: String, generation: Int) {
+        bufferCompleteWatchdog?.cancel()
+        bufferCompleteWatchdog = scope.launch {
+            delay(BUFFER_COMPLETE_TIMEOUT_MS)
+            if (currentTrackGeneration != generation) return@launch
+            if (pendingSyncState == null) return@launch
+            if (bufferCompleteReceivedForTrack == trackId) return@launch
+            applyPendingSyncIfReady(force = true)
         }
     }
 
@@ -1451,7 +1462,12 @@ class ListenTogetherManager @Inject constructor(
 
                         // Do NOT seek here; defer the exact seek until after the server signals buffer-complete
                         // Ensure paused state before signaling ready
-                        connection.pause()
+                        connection.allowInternalSync = true
+                        try {
+                            connection.pause()
+                        } finally {
+                            connection.allowInternalSync = false
+                        }
 
                         // Store pending sync (guest will apply seek + play/pause after BufferComplete)
                         pendingSyncState = SyncStatePayload(
@@ -1470,14 +1486,7 @@ class ListenTogetherManager @Inject constructor(
 
                         // Nothing below here runs unless the server answers, so arm the
                         // fallback that starts playback regardless. See the field's docs.
-                        bufferCompleteWatchdog?.cancel()
-                        bufferCompleteWatchdog = scope.launch {
-                            delay(BUFFER_COMPLETE_TIMEOUT_MS)
-                            if (currentTrackGeneration != generation) return@launch
-                            if (pendingSyncState == null) return@launch
-                            if (bufferCompleteReceivedForTrack == track.id) return@launch
-                            applyPendingSyncIfReady(force = true)
-                        }
+                        armBufferCompleteWatchdog(track.id, generation)
 
                         // Minimal delay before accepting sync commands
                         delay(100)

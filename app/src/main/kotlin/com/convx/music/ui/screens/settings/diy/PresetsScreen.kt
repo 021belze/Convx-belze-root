@@ -19,11 +19,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -67,6 +71,7 @@ import androidx.core.content.FileProvider
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.R
 import com.convx.music.constants.PresetCategory
 import com.convx.music.ui.component.IconButton
@@ -265,12 +270,22 @@ fun PresetsScreen(
                 onClick = { showSaveSheet = true },
                 icon = { Icon(painterResource(R.drawable.palette), contentDescription = null) },
                 text = { Text(stringResource(R.string.preset_save_current)) },
+                modifier = Modifier.windowInsetsPadding(
+                    LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Bottom)
+                ),
             )
         },
     ) { padding ->
+        val bottomInset = LocalPlayerAwareWindowInsets.current
+            .asPaddingValues()
+            .calculateBottomPadding()
         if (presets.isEmpty()) {
             Box(
-                Modifier.padding(padding).fillMaxSize().padding(32.dp),
+                Modifier
+                    .padding(padding)
+                    .padding(bottom = bottomInset)
+                    .fillMaxSize()
+                    .padding(32.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -285,7 +300,12 @@ fun PresetsScreen(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
             modifier = Modifier.padding(padding).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = 16.dp,
+                end = 16.dp,
+                bottom = 88.dp + bottomInset,
+            ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {

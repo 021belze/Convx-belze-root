@@ -52,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -164,6 +166,7 @@ fun LibraryMixScreen(
     val playlists by viewModel.playlists.collectAsState()
 
     val libraryBackgroundMode by rememberEnumPreference(LibraryBackgroundModeKey, LibraryBackgroundMode.PLAIN)
+    val (pureBlackHero) = rememberPreference(com.convx.music.constants.PureBlackHeroBackgroundKey, false)
 
     // LibraryBackgroundMode only applies when no custom image is set. Without this
     // the blurred-artwork hero and its scrim kept rendering under the user's own
@@ -189,10 +192,20 @@ fun LibraryMixScreen(
     // Shared resolver, so Library falls back the same way Home and Search do instead of
     // resolving the same preference by hand — its own fallback was colorScheme.primary,
     // a saturated accent, where every other screen falls back to a neutral surface.
-    val tint = when (libraryBackgroundMode) {
-        LibraryBackgroundMode.THEME -> rememberAppBackgroundColor(MaterialTheme.colorScheme.primary)
-        LibraryBackgroundMode.PLAIN -> MaterialTheme.colorScheme.background
-        LibraryBackgroundMode.THUMBNAIL_BLUR -> rememberHeroTint(heroUrl)
+    val tint = when {
+        pureBlackHero -> Color.Black
+        customBackground -> rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
+        libraryBackgroundMode == LibraryBackgroundMode.THEME -> {
+            val primaryBase = MaterialTheme.colorScheme.primary
+            val fallback = if (MaterialTheme.colorScheme.background.luminance() < 0.5f && primaryBase.luminance() > 0.35f) {
+                lerp(primaryBase, Color.Black, 0.55f)
+            } else {
+                primaryBase
+            }
+            rememberAppBackgroundColor(fallback)
+        }
+        libraryBackgroundMode == LibraryBackgroundMode.PLAIN -> MaterialTheme.colorScheme.background
+        else -> rememberHeroTint(heroUrl)
     }
     val onTint = AppleTokens.onColor(tint)
     val heroBackdrop = rememberLayerBackdrop()
@@ -460,7 +473,7 @@ fun LibraryMixScreen(
                         if (showLiked) {
                             item(
                                 key = "likedPlaylist",
-                                contentType = { CONTENT_TYPE_PLAYLIST },
+                                contentType = CONTENT_TYPE_PLAYLIST,
                             ) {
                                 PlaylistListItem(
                                     playlist = likedPlaylist,
@@ -494,7 +507,7 @@ fun LibraryMixScreen(
                         if (showDownloaded) {
                             item(
                                 key = "downloadedPlaylist",
-                                contentType = { CONTENT_TYPE_PLAYLIST },
+                                contentType = CONTENT_TYPE_PLAYLIST,
                             ) {
                                 PlaylistListItem(
                                     playlist = downloadPlaylist,
@@ -528,7 +541,7 @@ fun LibraryMixScreen(
                         if (showTop) {
                             item(
                                 key = "TopPlaylist",
-                                contentType = { CONTENT_TYPE_PLAYLIST },
+                                contentType = CONTENT_TYPE_PLAYLIST,
                             ) {
                                 PlaylistListItem(
                                     playlist = topPlaylist,
@@ -562,7 +575,7 @@ fun LibraryMixScreen(
                         if (showCached) {
                             item(
                                 key = "cachePlaylist",
-                                contentType = { CONTENT_TYPE_PLAYLIST },
+                                contentType = CONTENT_TYPE_PLAYLIST,
                             ) {
                                 PlaylistListItem(
                                     playlist = cachePlaylist,
@@ -596,7 +609,7 @@ fun LibraryMixScreen(
                     if (showUploaded) {
                         item(
                             key = "uploadedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             PlaylistListItem(
                                 playlist = uploadedPlaylist,
@@ -630,7 +643,7 @@ fun LibraryMixScreen(
                     if (showLocal) {
                         item(
                             key = "localPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             PlaylistListItem(
                                 playlist = localPlaylist,
@@ -838,7 +851,7 @@ fun LibraryMixScreen(
                     if (showLiked) {
                         item(
                             key = "likedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             PlaylistGridItem(
                                 playlist = likedPlaylist,
@@ -873,7 +886,7 @@ fun LibraryMixScreen(
                     if (showDownloaded) {
                         item(
                             key = "downloadedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             PlaylistGridItem(
                                 playlist = downloadPlaylist,
@@ -908,7 +921,7 @@ fun LibraryMixScreen(
                     if (showTop) {
                         item(
                             key = "TopPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             PlaylistGridItem(
                                 playlist = topPlaylist,
@@ -943,7 +956,7 @@ fun LibraryMixScreen(
                     if (showCached) {
                         item(
                             key = "cachePlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             PlaylistGridItem(
                                 playlist = cachePlaylist,
@@ -978,7 +991,7 @@ fun LibraryMixScreen(
                     if (showUploaded) {
                         item(
                             key = "uploadedPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             PlaylistGridItem(
                                 playlist = uploadedPlaylist,
@@ -1013,7 +1026,7 @@ fun LibraryMixScreen(
                     if (showLocal) {
                         item(
                             key = "localPlaylist",
-                            contentType = { CONTENT_TYPE_PLAYLIST },
+                            contentType = CONTENT_TYPE_PLAYLIST,
                         ) {
                             PlaylistGridItem(
                                 playlist = localPlaylist,

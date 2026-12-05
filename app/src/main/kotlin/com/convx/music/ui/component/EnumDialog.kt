@@ -32,6 +32,17 @@ fun <T> EnumDialog(
     ListDialog(
         onDismiss = onDismiss,
     ) {
+        if (title.isNotBlank()) {
+            item(key = "enum_dialog_title") {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                )
+            }
+        }
         items(values) { value ->
             Row(
                 verticalAlignment = Alignment.CenterVertically,

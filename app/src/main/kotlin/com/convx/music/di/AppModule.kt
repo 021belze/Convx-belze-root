@@ -6,6 +6,7 @@
 package com.convx.music.di
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import androidx.media3.database.DatabaseProvider
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -17,6 +18,7 @@ import com.convx.music.db.InternalDatabase
 import com.convx.music.db.MusicDatabase
 import com.convx.music.listentogether.ListenTogetherClient
 import com.convx.music.listentogether.ListenTogetherManager
+import com.convx.music.utils.NetworkConnectivityObserver
 import com.convx.music.utils.dataStore
 import com.convx.music.utils.get
 import dagger.Module
@@ -69,7 +71,19 @@ object AppModule {
     @Provides
     fun provideDatabaseProvider(
         @ApplicationContext context: Context,
-    ): DatabaseProvider = StandaloneDatabaseProvider(context)
+    ): DatabaseProvider = object : StandaloneDatabaseProvider(context) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            runCatching { db.enableWriteAheadLogging() }
+        }
+    }
+
+    @Singleton
+    @Provides
+    fun providePlayerCacheEvictor(): com.convx.music.playback.DynamicLruCacheEvictor {
+        // Default 1 GiB until MusicService asynchronously applies persisted MaxSongCacheSizeKey.
+        return com.convx.music.playback.DynamicLruCacheEvictor(1024L * 1024L * 1024L)
+    }
 
     @Singleton
     @Provides
@@ -77,14 +91,11 @@ object AppModule {
     fun providePlayerCache(
         @ApplicationContext context: Context,
         databaseProvider: DatabaseProvider,
+        playerCacheEvictor: com.convx.music.playback.DynamicLruCacheEvictor,
     ): SimpleCache {
-        val cacheSize = context.dataStore[MaxSongCacheSizeKey] ?: 1024
         return SimpleCache(
             context.filesDir.resolve("exoplayer"),
-            when (cacheSize) {
-                -1 -> NoOpCacheEvictor()
-                else -> LeastRecentlyUsedCacheEvictor(cacheSize * 1024 * 1024L)
-            },
+            playerCacheEvictor,
             databaseProvider,
         )
     }
@@ -107,7 +118,8 @@ object AppModule {
     @Provides
     fun provideListenTogetherClient(
         @ApplicationContext context: Context,
-    ): ListenTogetherClient = ListenTogetherClient(context)
+        connectivityObserver: NetworkConnectivityObserver,
+    ): ListenTogetherClient = ListenTogetherClient(context, connectivityObserver)
 
     @Singleton
     @Provides

@@ -146,13 +146,14 @@ fun ColorPickerDialog(
     defaultColor: Color? = null,
     onReset: (() -> Unit)? = null,
 ) {
-    val initialHsv = remember(initialColor) { ColorPickerConversions.colorToHsv(initialColor) }
-    var hue by rememberSaveable(initialColor) { mutableStateOf(initialHsv.first) }
-    var saturation by rememberSaveable(initialColor) { mutableStateOf(initialHsv.second) }
-    var value by rememberSaveable(initialColor) { mutableStateOf(initialHsv.third) }
+    val initialColorArgb = initialColor.toArgb()
+    val initialHsv = remember(initialColorArgb) { ColorPickerConversions.colorToHsv(initialColor) }
+    var hue by rememberSaveable(initialColorArgb) { mutableStateOf(initialHsv.first) }
+    var saturation by rememberSaveable(initialColorArgb) { mutableStateOf(initialHsv.second) }
+    var value by rememberSaveable(initialColorArgb) { mutableStateOf(initialHsv.third) }
 
     val selectedColor = ColorPickerConversions.hsvToColor(hue, saturation, value)
-    var hexInput by rememberSaveable(initialColor) {
+    var hexInput by rememberSaveable(initialColorArgb) {
         mutableStateOf(ColorPickerConversions.colorToHex(initialColor))
     }
     var hexError by rememberSaveable { mutableStateOf(false) }
@@ -182,7 +183,6 @@ fun ColorPickerDialog(
                 ) {
                     Text(stringResource(R.string.reset))
                 }
-                Spacer(Modifier.weight(1f))
             }
             TextButton(onClick = onDismiss) {
                 Text(stringResource(android.R.string.cancel))
@@ -193,13 +193,7 @@ fun ColorPickerDialog(
         },
     ) {
         Column(
-            modifier = Modifier
-                .padding(horizontal = 16.dp)
-                // No scroll here overflowed in landscape/tab-view, where the
-                // dialog has much less height to work with than portrait —
-                // the lower preset swatches and OK/Cancel buttons became
-                // unreachable.
-                .verticalScroll(rememberScrollState())
+            modifier = Modifier.padding(horizontal = 16.dp)
         ) {
             SaturationValuePanel(
                 hue = hue,
@@ -326,19 +320,23 @@ private fun SaturationValuePanel(
             .clip(RoundedCornerShape(12.dp))
             .pointerInput(hue) {
                 detectTapGestures { offset ->
-                    onChange(
-                        (offset.x / size.width).coerceIn(0f, 1f),
-                        1f - (offset.y / size.height).coerceIn(0f, 1f),
-                    )
+                    if (size.width > 0 && size.height > 0) {
+                        onChange(
+                            (offset.x / size.width).coerceIn(0f, 1f),
+                            1f - (offset.y / size.height).coerceIn(0f, 1f),
+                        )
+                    }
                 }
             }
             .pointerInput(hue) {
                 detectDragGestures { change, _ ->
                     change.consume()
-                    onChange(
-                        (change.position.x / size.width).coerceIn(0f, 1f),
-                        1f - (change.position.y / size.height).coerceIn(0f, 1f),
-                    )
+                    if (size.width > 0 && size.height > 0) {
+                        onChange(
+                            (change.position.x / size.width).coerceIn(0f, 1f),
+                            1f - (change.position.y / size.height).coerceIn(0f, 1f),
+                        )
+                    }
                 }
             },
     ) {
@@ -373,13 +371,17 @@ private fun HueSlider(
             .clip(RoundedCornerShape(12.dp))
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    onChange((offset.x / size.width).coerceIn(0f, 1f) * 360f)
+                    if (size.width > 0) {
+                        onChange((offset.x / size.width).coerceIn(0f, 1f) * 360f)
+                    }
                 }
             }
             .pointerInput(Unit) {
                 detectDragGestures { change, _ ->
                     change.consume()
-                    onChange((change.position.x / size.width).coerceIn(0f, 1f) * 360f)
+                    if (size.width > 0) {
+                        onChange((change.position.x / size.width).coerceIn(0f, 1f) * 360f)
+                    }
                 }
             },
     ) {

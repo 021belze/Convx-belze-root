@@ -12,13 +12,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
@@ -28,8 +31,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import com.convx.music.ui.component.backdrop.Backdrop
+import com.convx.music.ui.component.backdrop.backdrops.LayerBackdrop
 import com.convx.music.ui.component.backdrop.drawBackdrop
 import com.convx.music.ui.component.backdrop.isRenderEffectSupported
+import com.convx.music.ui.component.backdrop.poolLens
 import com.convx.music.ui.component.backdrop.effects.blur
 import com.convx.music.ui.component.backdrop.effects.colorControls
 import com.convx.music.ui.component.backdrop.effects.lens
@@ -120,6 +125,13 @@ data class GlassEffectConfig(
     val anyComponentEnabled: Boolean
         get() = globalEnabled &&
             (playerEnabled || miniPlayerEnabled || navBarEnabled || sidePanelEnabled)
+
+    /**
+     * True only when backdrop pixel capture is actually needed: global glass is on,
+     * the style samples pixels (not [GlassStyle.TRANSPARENT]), and at least one component is enabled.
+     */
+    val requiresBackdropCapture: Boolean
+        get() = globalEnabled && style != GlassStyle.TRANSPARENT && anyComponentEnabled
 }
 
 /** UI surfaces that can individually opt in or out of the liquid glass effect. */
@@ -157,6 +169,39 @@ enum class GlassStyle {
 fun shouldUseTranslucentGlassFallback(style: GlassStyle, renderEffectSupported: Boolean): Boolean =
     style == GlassStyle.TRANSPARENT || !renderEffectSupported
 
+/**
+ * Decides whether the root app backdrop (and shared [GlassPool]) has at least one active
+ * consumer on the current screen. Prevents orphan [GlassEffectConfig.playerEnabled] or
+ * [GlassStyle.TRANSPARENT] or sub-routes without floating chrome from paying a full-screen capture.
+ */
+fun hasActiveAppBackdropConsumer(
+    config: GlassEffectConfig,
+    glassAllowed: Boolean,
+    inWebViewRoute: Boolean,
+    showPhoneNavBar: Boolean,
+    showTabletSidebar: Boolean,
+    hasStandaloneMiniPlayer: Boolean,
+    hasTabletMiniPlayerPill: Boolean,
+    isTabletSearchOpen: Boolean,
+    hasPlayerDefaultGlass: Boolean,
+    hasPhoneMiniPlayer: Boolean = false,
+): Boolean {
+    if (!glassAllowed || inWebViewRoute || !config.requiresBackdropCapture) return false
+    val phoneNavNeedsBackdrop = showPhoneNavBar && config.isEnabledFor(GlassComponent.NAV_BAR)
+    val tabletSidebarNeedsBackdrop = showTabletSidebar && config.isEnabledFor(GlassComponent.SIDE_PANEL)
+    val miniPlayerNeedsBackdrop =
+        (hasStandaloneMiniPlayer || hasTabletMiniPlayerPill || hasPhoneMiniPlayer) &&
+            config.isEnabledFor(GlassComponent.MINI_PLAYER)
+    val tabletSearchNeedsBackdrop =
+        showTabletSidebar && isTabletSearchOpen && config.isEnabledFor(GlassComponent.NAV_BAR)
+    val playerDefaultNeedsBackdrop = hasPlayerDefaultGlass && config.globalEnabled
+    return phoneNavNeedsBackdrop ||
+        tabletSidebarNeedsBackdrop ||
+        miniPlayerNeedsBackdrop ||
+        tabletSearchNeedsBackdrop ||
+        playerDefaultNeedsBackdrop
+}
+
 enum class GlassComponent {
     PLAYER,
     MINI_PLAYER,
@@ -170,6 +215,13 @@ enum class GlassComponent {
  * Apple-matched LiquidBottomTabs recipe.
  */
 internal const val LENS_MAX_DP = 48f
+
+internal fun computeGlassPoolMarginDp(blurRadiusDp: Float, lensAmount: Float): Float =
+    maxOf(
+        32f,
+        blurRadiusDp.coerceAtLeast(0f) + 12f,
+        lensAmount.coerceAtLeast(0f) * LENS_MAX_DP + 8f,
+    ).coerceAtMost(128f)
 
 /**
  * The full screen player uses a much heavier blur than the glass pills, matching
@@ -193,7 +245,7 @@ internal const val PLAYER_BLUR_MULTIPLIER = 4f
  *
  * Keep the ramp in [glassResolutionScale] rather than a flat value.
  */
-internal const val MIN_GLASS_RESOLUTION_SCALE = 0.25f
+internal const val MIN_GLASS_RESOLUTION_SCALE = 0.30f
 
 /** Blur radius (dp) at or above which the minimum resolution scale is safe to use. */
 internal const val FULL_QUALITY_BLUR_DP = 8f
@@ -257,14 +309,17 @@ fun glassSaturation(vibrancy: Float): Float = 1f + 0.5f * vibrancy.coerceIn(0f, 
  * @param opacity how strongly [tint] covers [behind], matching surfaceOpacity.
  */
 fun glassContentColorFor(behind: Color, tint: Color, opacity: Float): Color {
-    val effective = if (tint.isSpecified) {
-        lerp(behind, tint, opacity.coerceIn(0f, 1f))
+    val resolvedTint = if (tint.isSpecified) {
+        tint
+    } else if (behind.luminance() > 0.5f) {
+        Color(0xFFFAFAFA)
     } else {
-        behind
+        Color(0xFF4A4A4E)
     }
+    val effective = lerp(behind, resolvedTint, opacity.coerceIn(0f, 1f))
     // Same targets the rest of the app uses for on-surface text, so glass chrome
     // matches ordinary content rather than being its own special case.
-    return if (effective.luminance() > 0.5f) Color(0xFF1A1A1A) else Color.White
+    return if (effective.luminance() > 0.4f) Color(0xFF1A1A1A) else Color.White
 }
 
 /**
@@ -295,6 +350,27 @@ val LocalGlassEffectConfig = staticCompositionLocalOf { GlassEffectConfig() }
 
 /** The backdrop content (app UI) that glass surfaces sample from. */
 val LocalAppBackdrop = staticCompositionLocalOf<Backdrop> { error("No AppBackdrop provided") }
+
+/** App-wide draw-phase freeze check during scroll and route transitions. */
+val LocalAppBackdropFrozen = staticCompositionLocalOf<() -> Boolean> { { false } }
+
+/**
+ * Snapshot-backed signal for pausing infinite ambient chrome animations (e.g. MiniPlayer
+ * glow/live-mesh loops) during scroll, player morph, or when the full player covers them.
+ * Provided as a [State] holder so root composition never subscribes to its value.
+ */
+val LocalAppMotionFrozen = staticCompositionLocalOf<State<Boolean>> { mutableStateOf(false) }
+
+/** Shared pre-blurred backdrop pool so multiple glass surfaces avoid duplicate blur/lens passes. */
+@Stable
+class PooledGlass(
+    val source: Backdrop,
+    val backdrop: LayerBackdrop,
+    val blurRadiusDp: Float,
+    val vibrancy: Float,
+)
+
+val LocalPooledGlass = androidx.compose.runtime.compositionLocalOf<PooledGlass?> { null }
 
 /**
  * When set, glass surfaces in scope pool one recorded+effect-processed layer
@@ -347,33 +423,9 @@ fun Modifier.liquidGlass(
     // upscaling) — pass 1f for a crisp full-resolution backdrop, e.g. the small
     // glass buttons whose whole look is clear content, not heavy frost.
     backdropScale: Float = glassResolutionScale(blurRadiusDp),
-    // Forwarded to drawBackdrop: while this returns true the surface holds its
-    // last capture instead of re-recording the screen. Used by the floating tab
-    // bar for the frames of its inline/expanded/search transition, where the
-    // bar's bounds animate and would otherwise force a full-screen re-capture
-    // plus effect chain on every frame.
-    frozen: () -> Boolean = { false },
-    // Forwarded to drawBackdrop: see LocalBackdropLoopBucket's doc. Defaults to
-    // whatever's provided in composition, so player control pills over a
-    // looping video pick this up without every call site naming it explicitly.
+    frozen: () -> Boolean = LocalAppBackdropFrozen.current,
     loopBucket: (() -> Int)? = LocalBackdropLoopBucket.current,
 ): Modifier {
-    if (!isGlassAllowed()) return this
-    val backdrop = LocalAppBackdrop.current
-    val density = LocalDensity.current
-    val resolutionScale = backdropScale.coerceIn(0.05f, 1f)
-    // Pixel-sized effect parameters operate on the backdrop layer at its recorded
-    // resolution, so they are pre-multiplied by the resolution scale to keep the
-    // same visual size.
-    val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
-    val saturation = glassSaturation(config.vibrancy)
-    val lensHeightPx = with(density) { (config.lensHeight * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    val lensAmountPx = with(density) { (config.lensAmount * LENS_MAX_DP).dp.toPx() } * resolutionScale
-    // Apple's Liquid Glass is a bright, reflective material: even in dark mode it
-    // reads as a distinctly lighter "frosted" surface, not a near-black rectangle
-    // that blends into an OLED-black background. Honor an explicit user color,
-    // otherwise use a proper adaptive glass gray rather than matching the theme
-    // surface color 1:1 (which made the bar invisible over pure-black content).
     val surfaceTintColor = if (config.surfaceTintColor.isSpecified) {
         config.surfaceTintColor
     } else if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
@@ -382,66 +434,34 @@ fun Modifier.liquidGlass(
         Color(0xFF4A4A4E)
     }
 
-    // Translucent style short-circuits everything below: no backdrop is sampled and
-    // no RenderEffect runs, so there is nothing to configure. Content behind shows
-    // through the tint directly, which is the point — the alternative when glass is
-    // off is an opaque fill, and that reads as a black blob sitting on the content.
-    //
-    // Also taken when the platform can't do the real blur (below API 31):
-    // this used to fall through to a hardcoded opaque-black surface instead
-    // (reasoning: unblurred sharp content behind a translucent tint "reads as
-    // broken, not glass"), which is exactly the "solid black instead of any
-    // transparency" bug reported on older/low-end devices. This same
-    // translucent-tint path is already the app's own answer to "can't do a
-    // real blur, need something cheap that still respects the user's tint
-    // and opacity settings" — so route the unsupported case here too instead
-    // of a separate hardcoded fallback.
-    if (shouldUseTranslucentGlassFallback(config.style, isRenderEffectSupported())) {
+    if (!isGlassAllowed() || shouldUseTranslucentGlassFallback(config.style, isRenderEffectSupported())) {
+        if (!config.globalEnabled) return this
         return this
             .clip(shape)
             .background(surfaceTintColor.copy(alpha = config.surfaceOpacity.coerceIn(0f, 1f)))
     }
 
-    // ponytail: frozen mid-sweep. The drift described at [HighlightAngleMin] was a
-    // rememberInfiniteTransition, and because glass surfaces (the nav bar above all)
-    // are on screen permanently, it re-emitted every frame forever — a measured
-    // ~45fps of full-screen capture plus three blur passes and ~400mA, at idle,
-    // with nothing on screen moving. Slowing the tween does NOT help: an infinite
-    // transition emits per frame regardless of duration.
-    //
-    // The original note here blamed LayerBackdropModifier recording the screen
-    // unconditionally, and proposed gating that. That was a misdiagnosis. The
-    // consumer side was already gated (DrawBackdropNode re-records only on a
-    // backdrop version/offset/size change). The real path was surfaceDirty: the
-    // angle was read during COMPOSITION, so every frame rebuilt this function's
-    // lambdas, made the drawBackdrop element unequal, and update() set
-    // surfaceDirty unconditionally — forcing a full re-capture. Both halves of
-    // that are now fixed (the lambdas below are remembered; update() only dirties
-    // the capture when capture params change).
-    //
-    // Remaining upgrade path, now much smaller: hold the angle as a State and read
-    // it INSIDE the highlight lambda, which HighlightNode already supports (its
-    // highlight param is a lambda and it sets shouldAutoInvalidate = false). The
-    // animation then invalidates only that node's draw — no recomposition, no
-    // element churn, no re-capture. Worth measuring before/after rather than
-    // assuming, since the numbers above were measured and these are not.
+    val currentBackdrop = LocalAppBackdrop.current
+    val pool = LocalPooledGlass.current
+    val usePool = pool != null &&
+        currentBackdrop === pool.source &&
+        blurRadiusDp == pool.blurRadiusDp &&
+        config.vibrancy == pool.vibrancy &&
+        !config.chromaticAberration
+    val backdrop = if (usePool) pool.backdrop else currentBackdrop
+    val density = LocalDensity.current
+    val resolutionScale = if (usePool) 1f else backdropScale.coerceIn(0.05f, 1f)
+    val blurPx = with(density) { blurRadiusDp.dp.toPx() } * resolutionScale
+    val saturation = glassSaturation(config.vibrancy)
+    val lensHeightPx = with(density) { (config.lensHeight * LENS_MAX_DP).dp.toPx() } * resolutionScale
+    val lensAmountPx = with(density) { (config.lensAmount * LENS_MAX_DP).dp.toPx() } * resolutionScale
+
     val animatedHighlightAngle = HighlightAngleFrozen
-
-    // Every lambda below is remembered on exactly the values it reads. Freshly
-    // allocated lambdas make the drawBackdrop element unequal, which runs its
-    // update() — and an `effects` change there invalidates the captured backdrop,
-    // costing a full re-sample plus saturation/blur/lens. Since glass sits on
-    // permanently-visible chrome, that turned any unrelated recomposition of the
-    // nav bar into a whole-screen re-capture. Stable identities let the element
-    // compare equal and skip the work entirely.
     val shapeBlock: () -> Shape = remember(shape) { { shape } }
-
-    // BLUR keeps the frosted capture but drops the refraction and the rim, which
-    // are the parts that read as "liquid". Cheaper too: the lens is the most
-    // expensive link in the effect chain.
     val plainBlur = config.style == GlassStyle.BLUR
 
     val effectsBlock: BackdropEffectScope.() -> Unit = remember(
+        usePool,
         saturation,
         blurPx,
         applyEdgeEffects,
@@ -452,34 +472,38 @@ fun Modifier.liquidGlass(
         config.chromaticAberration,
     ) {
         {
-            if (saturation != 1f) {
-                colorControls(saturation = saturation)
-            }
-            if (blurPx > 0f) {
-                blur(blurPx)
+            if (!usePool) {
+                if (saturation != 1f) {
+                    colorControls(saturation = saturation)
+                }
+                if (blurPx > 0f) {
+                    blur(blurPx)
+                }
             }
             if (!plainBlur &&
                 applyEdgeEffects &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 (lensHeightPx > 0f || lensAmountPx > 0f)
             ) {
-                lens(
-                    refractionHeight = lensHeightPx,
-                    refractionAmount = lensAmountPx,
-                    depthEffect = config.depthEffect,
-                    chromaticAberration = config.chromaticAberration,
-                )
+                if (usePool) {
+                    poolLens(
+                        refractionHeight = lensHeightPx,
+                        refractionAmount = lensAmountPx,
+                        depthEffect = config.depthEffect,
+                    )
+                } else {
+                    lens(
+                        refractionHeight = lensHeightPx,
+                        refractionAmount = lensAmountPx,
+                        depthEffect = config.depthEffect,
+                        chromaticAberration = config.chromaticAberration,
+                    )
+                }
             }
         }
     }
 
-    // The rim's own colour, independent of the surface tint: on a tinted pill a
-    // white rim is what reads as "lit glass", but a coloured one is the difference
-    // between chrome and neon, so it is worth exposing rather than assuming.
     val rimColor = if (config.highlightColor.isSpecified) config.highlightColor else Color.White
-    // Call sites pass a per-component alpha (the nav bar wants a dimmer rim than a
-    // button). Scale the user's setting by it rather than replacing it, so both the
-    // per-component tuning and the preference still mean something.
     val rimAlpha = (highlightAlpha * (config.highlightOpacity / EdgeHighlightAlpha)).coerceIn(0f, 1f)
 
     val highlightBlock: (() -> Highlight?)? = remember(applyEdgeEffects, plainBlur, rimColor, rimAlpha, animatedHighlightAngle) {
@@ -498,19 +522,19 @@ fun Modifier.liquidGlass(
         }
     }
 
-    val shadowBlock: (() -> Shadow?)? = remember(applyEdgeEffects) {
-        if (applyEdgeEffects) ({ Shadow.Default }) else null
+    val shadowBlock: (() -> Shadow?)? = remember(applyEdgeEffects, usePool) {
+        if (applyEdgeEffects && !usePool) ({ Shadow.Default }) else null
     }
 
-    // RenderEffect is guaranteed supported past this point — the unsupported
-    // case already returned the translucent-tint fallback above.
-    val surfaceBlock: DrawScope.() -> Unit = remember(surfaceTintColor, config.surfaceOpacity) {
+    val surfaceBlock: DrawScope.() -> Unit = remember(usePool, shape, surfaceTintColor, config.surfaceOpacity) {
         {
             if (config.surfaceOpacity > 0f) {
-                drawRect(
-                    color = surfaceTintColor.copy(alpha = config.surfaceOpacity),
-                    size = size,
-                )
+                val color = surfaceTintColor.copy(alpha = config.surfaceOpacity)
+                if (usePool) {
+                    drawOutline(shape.createOutline(size, layoutDirection, this), color)
+                } else {
+                    drawRect(color = color, size = size)
+                }
             }
         }
     }

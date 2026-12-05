@@ -45,6 +45,8 @@ class YouTubeQueue(
                         items = nextResult.items.map { it.toMediaItem() },
                         mediaItemIndex = nextResult.currentIndex ?: 0,
                     )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastException = e
                     // If first attempt fails and we have a videoId, try with fallback radio params
@@ -73,6 +75,8 @@ class YouTubeQueue(
                     continuation = nextResult.continuation
                     retryCount = 0
                     return@withContext nextResult.items.map { it.toMediaItem() }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     lastException = e
                     retryCount++

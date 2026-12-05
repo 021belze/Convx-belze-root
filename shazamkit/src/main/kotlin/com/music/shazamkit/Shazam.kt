@@ -15,6 +15,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,25 +66,32 @@ object Shazam {
     private var isProcessingQueue = false
 
     // HTTP Client Configuration
-    private val client by lazy {
-        HttpClient(OkHttp) {
-            install(ContentNegotiation) {
-                json(
-                    Json {
-                        isLenient = true
-                        ignoreUnknownKeys = true
-                        encodeDefaults = true
-                    },
-                )
-            }
-            expectSuccess = false
+    private val clientLock = Any()
+    @Volatile
+    private var clientInstance: HttpClient? = null
 
-            engine {
-                config {
-                    connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                    readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+    private fun getClient(): HttpClient {
+        clientInstance?.let { return it }
+        return synchronized(clientLock) {
+            clientInstance ?: HttpClient(OkHttp) {
+                install(ContentNegotiation) {
+                    json(
+                        Json {
+                            isLenient = true
+                            ignoreUnknownKeys = true
+                            encodeDefaults = true
+                        },
+                    )
                 }
-            }
+                expectSuccess = false
+
+                engine {
+                    config {
+                        connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                        readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                }
+            }.also { clientInstance = it }
         }
     }
 
@@ -116,6 +124,8 @@ object Shazam {
         return requestMutex.withLock {
             try {
                 executeRequest(signature, sampleDurationMs)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -147,12 +157,11 @@ object Shazam {
     }
 
     /**
-     * Cleanup resources
+     * Cleanup resources (resets cache and pending queue without permanently killing HTTP client).
      */
     fun cleanup() {
         cancelPendingRequests()
         clearCache()
-        client.close()
     }
 
     /**
@@ -278,7 +287,7 @@ object Shazam {
             timezone = timezones.random()
         )
 
-        val response = client.post("https://amp.shazam.com/discovery/v5/en/US/android/-/tag/$uuid1/$uuid2") {
+        val response = getClient().post("https://amp.shazam.com/discovery/v5/en/US/android/-/tag/$uuid1/$uuid2") {
             parameter("sync", "true")
             parameter("webv3", "true")
             parameter("sampling", "true")

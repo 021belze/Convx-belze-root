@@ -1,13 +1,14 @@
 package com.convx.music.ui.player
 
+import com.convx.music.ui.utils.fullResArtworkDiskCacheKey
+import com.convx.music.ui.utils.resize
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * Guards the rung-by-rung walk. The bug this replaces jumped maxresdefault straight to
- * hqdefault, so the common case (maxresdefault missing, which is most tracks) landed on
- * 480x360 for a ~1200px player artwork.
+ * Guards the rung-by-rung walk and full-resolution disk cache key isolation.
  */
 class ThumbnailFallbackTest {
 
@@ -35,5 +36,21 @@ class ThumbnailFallbackTest {
         // different rung there would just request the same image again.
         assertNull(nextThumbnailFallback("https://lh3.googleusercontent.com/x=w1200-h1200-p-l90-rj"))
         assertNull(nextThumbnailFallback(null))
+    }
+
+    @Test
+    fun `namespaces full-res artwork disk cache keys separately from resized list urls`() {
+        val raw = "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj"
+        val fullUrl = raw.resize(1200, 1200)
+        val gridUrl = raw.resize(544, 544)
+        val listUrl = raw.resize(144, 144)
+
+        val fullKey = fullResArtworkDiskCacheKey(fullUrl)
+        assertEquals("fullres:$fullUrl", fullKey)
+        assertNotEquals(fullUrl, fullKey)
+        assertNotEquals(fullUrl, gridUrl)
+        assertNotEquals(gridUrl, listUrl)
+        assertNull(fullResArtworkDiskCacheKey(null))
+        assertNull(fullResArtworkDiskCacheKey("   "))
     }
 }

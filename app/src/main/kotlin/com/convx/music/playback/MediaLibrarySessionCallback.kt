@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Convx Project (C) 2026
  * Licensed under GPL-3.0 | See git history for contributors
  */
@@ -38,13 +38,16 @@ import com.convx.music.R
 import com.convx.music.constants.HideExplicitKey
 import com.convx.music.constants.HideVideoSongsKey
 import com.convx.music.constants.DataSaverEnabledKey
+import com.convx.music.constants.LocalOnlyModeKey
 import com.convx.music.constants.MediaSessionConstants
 import com.convx.music.constants.SongSortType
 import com.convx.music.db.MusicDatabase
 import com.convx.music.db.entities.PlaylistEntity
 import com.convx.music.db.entities.Song
+import com.convx.music.extensions.isInternetConnected
 import com.convx.music.extensions.toMediaItem
 import com.convx.music.extensions.toggleRepeatMode
+import com.convx.music.models.PersistQueue
 import com.convx.music.models.toMediaMetadata
 import com.convx.music.utils.dataStore
 import com.convx.music.utils.get
@@ -52,7 +55,8 @@ import com.convx.music.utils.reportException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -68,11 +72,16 @@ constructor(
     val database: MusicDatabase,
     val downloadUtil: DownloadUtil,
 ) : MediaLibrarySession.Callback {
-    private val scope = CoroutineScope(Dispatchers.Main) + Job()
+    private val scope = CoroutineScope(Dispatchers.Main) + SupervisorJob()
     lateinit var service: MusicService
     var toggleLike: () -> Unit = {}
     var toggleStartRadio: () -> Unit = {}
     var toggleLibrary: () -> Unit = {}
+    var onPlaybackResumptionRequest: (suspend () -> MediaItemsWithStartPosition?)? = null
+
+    fun release() {
+        scope.cancel()
+    }
 
     override fun onConnect(
         session: MediaSession,
@@ -114,9 +123,27 @@ constructor(
     override fun onPlaybackResumption(
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo
-    ): ListenableFuture<MediaItemsWithStartPosition> {
-        return SettableFuture.create<MediaItemsWithStartPosition>()
-    }
+    ): ListenableFuture<MediaItemsWithStartPosition> =
+        scope.future(Dispatchers.IO) {
+            onPlaybackResumptionRequest?.invoke()?.let { return@future it }
+            val queueFile = context.filesDir.resolve(MusicService.PERSISTENT_QUEUE_FILE)
+            val persistQueue = if (queueFile.exists()) {
+                runCatching {
+                    queueFile.inputStream().use { fis ->
+                        CompatObjectInputStream(fis).use { oos -> oos.readObject() as? PersistQueue }
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (persistQueue == null || persistQueue.items.isEmpty()) {
+                throw UnsupportedOperationException("No persisted queue to resume")
+            }
+            val items = persistQueue.items.map { it.toMediaItem() }
+            val startIndex = persistQueue.mediaItemIndex.coerceIn(0, items.lastIndex)
+            val startPos = persistQueue.position.coerceAtLeast(0L)
+            MediaItemsWithStartPosition(items, startIndex, startPos)
+        }
 
     override fun onGetLibraryRoot(
         session: MediaLibrarySession,
@@ -178,15 +205,22 @@ constructor(
 
                     MusicService.PLAYLIST -> {
                         val likedSongCount = database.likedSongsCount().first()
-                        val downloadedSongCount = downloadUtil.downloads.value.size
-                        val youtubePlaylists = try {
-                            YouTube.home().getOrNull()?.sections
-                                ?.flatMap { it.items }
-                                ?.filterIsInstance<PlaylistItem>()
-                                ?.take(10)
-                                ?: emptyList()
-                        } catch (e: Exception) {
-                            reportException(e)
+                        val downloadedSongCount = downloadUtil.downloads.value.values.count {
+                            it.state == Download.STATE_COMPLETED
+                        }
+                        val localOnly = context.dataStore.get(LocalOnlyModeKey, false)
+                        val youtubePlaylists = if (!localOnly && context.isInternetConnected()) {
+                            try {
+                                YouTube.home().getOrNull()?.sections
+                                    ?.flatMap { it.items }
+                                    ?.filterIsInstance<PlaylistItem>()
+                                    ?.take(10)
+                                    ?: emptyList()
+                            } catch (e: Exception) {
+                                reportException(e)
+                                emptyList()
+                            }
+                        } else {
                             emptyList()
                         }
 
@@ -363,8 +397,8 @@ constructor(
 
                     onlineResults.forEach { songItem ->
                         try {
-                            database.query { insert(songItem.toMediaMetadata()) }
-                        } catch (e: Exception) {
+                            database.withTransaction { insert(songItem.toMediaMetadata()) }
+                        } catch (_: Exception) {
                         }
                         
                         searchResults.add(songItem.toMediaItem("${MusicService.SEARCH}/$query"))
@@ -389,13 +423,15 @@ constructor(
         startIndex: Int,
         startPositionMs: Long,
     ): ListenableFuture<MediaItemsWithStartPosition> =
-        scope.future {
+        scope.future(Dispatchers.IO) {
             val defaultResult = MediaItemsWithStartPosition(emptyList(), startIndex, startPositionMs)
-            val path = mediaItems.firstOrNull()?.mediaId?.split("/")
+            val mediaId = mediaItems.firstOrNull()?.mediaId
                 ?: return@future defaultResult
+            val type = mediaId.substringBefore("/")
 
-            when (path.firstOrNull()) {
+            when (type) {
                 MusicService.SONG -> {
+                    val path = mediaId.split("/", limit = 2)
                     val songId = path.getOrNull(1) ?: return@future defaultResult
                     val allSongs = database.songsByCreateDateAsc().first()
                     MediaItemsWithStartPosition(
@@ -406,6 +442,7 @@ constructor(
                 }
 
                 MusicService.ARTIST -> {
+                    val path = mediaId.split("/", limit = 3)
                     val songId = path.getOrNull(2) ?: return@future defaultResult
                     val artistId = path.getOrNull(1) ?: return@future defaultResult
                     val songs = database.artistSongsByCreateDateAsc(artistId).first()
@@ -417,6 +454,7 @@ constructor(
                 }
 
                 MusicService.ALBUM -> {
+                    val path = mediaId.split("/", limit = 3)
                     val songId = path.getOrNull(2) ?: return@future defaultResult
                     val albumId = path.getOrNull(1) ?: return@future defaultResult
                     val albumWithSongs = database.albumWithSongs(albumId).first() ?: return@future defaultResult
@@ -428,6 +466,7 @@ constructor(
                 }
 
                 MusicService.PLAYLIST -> {
+                    val path = mediaId.split("/", limit = 3)
                     val songId = path.getOrNull(2) ?: return@future defaultResult
                     val playlistId = path.getOrNull(1) ?: return@future defaultResult
                     val songs = when (playlistId) {
@@ -470,6 +509,7 @@ constructor(
                 }
 
                 MusicService.YOUTUBE_PLAYLIST -> {
+                    val path = mediaId.split("/", limit = 3)
                     val songId = path.getOrNull(2) ?: return@future defaultResult
                     val playlistId = path.getOrNull(1) ?: return@future defaultResult
 
@@ -499,11 +539,7 @@ constructor(
                 }
 
                 MusicService.SEARCH -> {
-                    val songId = path.lastOrNull() ?: return@future defaultResult
-                    val searchQuery = mediaItems.firstOrNull()?.mediaId
-                        ?.removePrefix("${MusicService.SEARCH}/")
-                        ?.removeSuffix("/$songId")
-                        ?.takeIf { it.isNotBlank() }
+                    val (searchQuery, songId) = extractSearchQueryAndSongId(mediaId)
                         ?: return@future defaultResult
                     
                     val searchResults = mutableListOf<Song>()
@@ -552,11 +588,11 @@ constructor(
 
                         onlineResults.forEach { songItem ->
                             try {
-                                database.query { insert(songItem.toMediaMetadata()) }
+                                database.withTransaction { insert(songItem.toMediaMetadata()) }
                                 database.song(songItem.id).first()?.let { newSong ->
                                     searchResults.add(newSong)
                                 }
-                            } catch (e: Exception) {
+                            } catch (_: Exception) {
                             }
                         }
                     } catch (e: Exception) {
@@ -638,14 +674,30 @@ constructor(
         ),
     )
 
+    private fun extractSearchQueryAndSongId(mediaId: String): Pair<String, String>? {
+        val prefix = "${MusicService.SEARCH}/"
+        if (!mediaId.startsWith(prefix)) return null
+        val rest = mediaId.removePrefix(prefix)
+        val uriMarkerIndex = listOf("/content://", "/file://")
+            .map { rest.indexOf(it) }
+            .filter { it >= 0 }
+            .minOrNull()
+        val splitIndex = uriMarkerIndex ?: rest.lastIndexOf('/')
+        if (splitIndex <= 0 || splitIndex >= rest.lastIndex) return null
+        val query = rest.substring(0, splitIndex)
+        val songId = rest.substring(splitIndex + 1)
+        return if (query.isNotBlank() && songId.isNotBlank()) query to songId else null
+    }
+
     private suspend fun getMediaItem(mediaId: String): MediaItem? {
-        val path = mediaId.split("/")
-        val type = path.firstOrNull() ?: return null
+        if (mediaId.isBlank()) return null
+        val type = mediaId.substringBefore("/")
 
         return when (type) {
             MusicService.ROOT -> rootMediaItem()
 
             MusicService.SONG -> {
+                val path = mediaId.split("/", limit = 2)
                 if (path.size == 1) {
                     rootChildren().first { it.mediaId == MusicService.SONG }
                 } else {
@@ -654,6 +706,7 @@ constructor(
             }
 
             MusicService.ARTIST -> {
+                val path = mediaId.split("/", limit = 3)
                 val artistId = path.getOrNull(1) ?: return null
                 if (path.size == 2) {
                     database.artist(artistId).first()?.let { artist ->
@@ -671,12 +724,13 @@ constructor(
                         )
                     }
                 } else {
-                    val songId = path.lastOrNull() ?: return null
+                    val songId = path.getOrNull(2) ?: return null
                     database.song(songId).first()?.toMediaItem("${MusicService.ARTIST}/$artistId")
                 }
             }
 
             MusicService.ALBUM -> {
+                val path = mediaId.split("/", limit = 3)
                 val albumId = path.getOrNull(1) ?: return null
                 if (path.size == 2) {
                     database.album(albumId).first()?.let { album ->
@@ -690,17 +744,18 @@ constructor(
                         )
                     }
                 } else {
-                    val songId = path.lastOrNull() ?: return null
+                    val songId = path.getOrNull(2) ?: return null
                     database.song(songId).first()?.toMediaItem("${MusicService.ALBUM}/$albumId")
                 }
             }
 
             MusicService.PLAYLIST -> {
+                val path = mediaId.split("/", limit = 3)
                 val playlistId = path.getOrNull(1) ?: return null
                 if (path.size == 2) {
                     playlistMediaItem(playlistId)
                 } else {
-                    val songId = path.lastOrNull() ?: return null
+                    val songId = path.getOrNull(2) ?: return null
                     if (songId == MusicService.SHUFFLE_ACTION) {
                         shuffleMediaItem("${MusicService.PLAYLIST}/$playlistId")
                     } else {
@@ -710,11 +765,12 @@ constructor(
             }
 
             MusicService.YOUTUBE_PLAYLIST -> {
+                val path = mediaId.split("/", limit = 3)
                 val playlistId = path.getOrNull(1) ?: return null
                 if (path.size == 2) {
                     youtubePlaylistMediaItem(playlistId)
                 } else {
-                    val songId = path.lastOrNull() ?: return null
+                    val songId = path.getOrNull(2) ?: return null
                     if (songId == MusicService.SHUFFLE_ACTION) {
                         shuffleMediaItem("${MusicService.YOUTUBE_PLAYLIST}/$playlistId")
                     } else {
@@ -725,10 +781,8 @@ constructor(
             }
 
             MusicService.SEARCH -> {
-                val songId = path.lastOrNull() ?: return null
-                database.song(songId).first()?.toMediaItem(
-                    mediaId.removeSuffix("/$songId")
-                )
+                val (query, songId) = extractSearchQueryAndSongId(mediaId) ?: return null
+                database.song(songId).first()?.toMediaItem("${MusicService.SEARCH}/$query")
             }
 
             else -> database.song(mediaId).first()?.toMediaItem()
@@ -738,7 +792,9 @@ constructor(
     private suspend fun playlistMediaItem(playlistId: String): MediaItem? =
         when (playlistId) {
             PlaylistEntity.LIKED_PLAYLIST_ID -> likedSongsMediaItem(database.likedSongsCount().first())
-            PlaylistEntity.DOWNLOADED_PLAYLIST_ID -> downloadedSongsMediaItem(downloadUtil.downloads.value.size)
+            PlaylistEntity.DOWNLOADED_PLAYLIST_ID -> downloadedSongsMediaItem(
+                downloadUtil.downloads.value.values.count { it.state == Download.STATE_COMPLETED }
+            )
             else -> database.playlist(playlistId).first()?.toBrowsableMediaItem()
         }
 

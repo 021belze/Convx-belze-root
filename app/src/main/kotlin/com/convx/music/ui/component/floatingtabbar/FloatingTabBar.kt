@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
@@ -97,7 +98,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -118,6 +118,7 @@ import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
+import com.convx.music.ui.component.GlassStyle
 import com.convx.music.ui.component.LocalGlassEffectConfig
 import com.convx.music.ui.component.glassResolutionScale
 import com.convx.music.ui.component.backdrop.Backdrop
@@ -134,17 +135,12 @@ import com.convx.music.ui.component.backdrop.highlight.Highlight
 import com.convx.music.ui.component.backdrop.shadow.InnerShadow
 import com.convx.music.ui.component.backdrop.shadow.Shadow
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+import com.convx.music.ui.component.shapes.shadowShape
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
 
 
-
-// Tuning for the gooey merge/split pulse across the inline<->expanded
-// crossfade — see GooeyTransition.kt. Not derived from fadeIn()/fadeOut()'s
-// own duration; just a reasonable match for it.
-private val GooeyPeakBlur = 8.dp
-private const val GooeyDurationMs = 220
 
 // Rim/shadow the selection puck keeps when it is NOT being pressed. Both used to
 // be driven straight off pressProgress, i.e. zero at rest, which left the puck
@@ -156,7 +152,7 @@ private const val PuckRestShadowAlpha = 0.35f
 // scroll-collapsed row (unchanged by search mode); EXPANDED is the normal
 // all-tabs pill; SEARCH_EXPANDED replaces EXPANDED while search mode is
 // active (see SearchExpandedBar).
-private enum class FloatingTabBarVisual { INLINE, EXPANDED, SEARCH_EXPANDED }
+internal enum class FloatingTabBarVisual { INLINE, EXPANDED, SEARCH_EXPANDED }
 
 // Matches the established inline-row height (InlineStandaloneTab's own
 // defaultMinSize floor at the FloatingNavBar call site, and the inline mini
@@ -188,6 +184,7 @@ fun FloatingTabBar(
     tabBarContentModifier: Modifier = Modifier,
     inlineAccessory: (@Composable SharedTransitionScope.(Modifier, AnimatedVisibilityScope) -> Unit)? = null,
     expandedAccessory: (@Composable SharedTransitionScope.(Modifier, AnimatedVisibilityScope) -> Unit)? = null,
+    sharedAccessory: (@Composable (Modifier, Boolean) -> Unit)? = null,
     colors: FloatingTabBarColors = FloatingTabBarDefaults.colors(),
     shapes: FloatingTabBarShapes = FloatingTabBarDefaults.shapes(),
     sizes: FloatingTabBarSizes = FloatingTabBarDefaults.sizes(),
@@ -245,52 +242,58 @@ fun FloatingTabBar(
     // the transition object is available here to drive the gooey blur pulse,
     // not just inside the content lambda.
     val transition = updateTransition(targetState = visual, label = "floatingTabBarVisual")
-    val gooeyBlurPx = with(LocalDensity.current) { GooeyPeakBlur.toPx() }
-    // Liquid "gooey" merge/split (see GooeyTransition.kt): peaks mid-crossfade
-    // and returns to 0 at rest, on every transition regardless of direction —
-    // the keyframes spec defines the peak explicitly rather than deriving it
-    // from a start/end value, since the steady-state target is always 0.
-    val gooeyProgress by transition.animateFloat(
-        transitionSpec = {
-            keyframes {
-                durationMillis = GooeyDurationMs
-                0f at 0
-                1f atFraction 0.5f using FastOutSlowInEasing
-                0f at GooeyDurationMs
-            }
-        },
-        label = "gooeyProgress"
-    ) { _ -> 0f }
+
+    val density = LocalDensity.current
+    val accessorySlots = remember(density) {
+        AccessorySlots(with(density) { 56.dp.roundToPx() })
+    }
+    val hasSharedHost = sharedAccessory != null
 
     SharedTransitionLayout(modifier = modifier) {
-        // Wrapping AnimatedContent itself (not SharedTransitionLayout's own
-        // modifier) so the offscreen gooey capture stays under
-        // SharedTransitionLayout's own overlay mechanism — sharedElement-
-        // tracked content (like the search tab's shared "standaloneTab"
-        // bounds) renders via that overlay, and capturing it into the gooey
-        // layer at the wrong level made it visibly pop in a frame late when
-        // re-expanding. This way the overlay draws normally, on top.
-        // Held as a lambda rather than a Boolean so flipping it costs no
-        // recomposition — the glass surfaces call it during draw. See
-        // LocalTabBarBackdropFrozen.
-        val frozenWhileAnimating = remember(transition) {
-            { transition.currentState != transition.targetState }
+        val frozenWhileAnimating = remember(transition, scrollConnection) {
+            {
+                transition.currentState != transition.targetState ||
+                    scrollConnection.isScrolling() ||
+                    com.convx.music.ui.player.PlayerMorph.glassFrozen
+            }
         }
-        CompositionLocalProvider(LocalTabBarBackdropFrozen provides frozenWhileAnimating) {
-            Box {
+        val collapsing = transition.targetState == FloatingTabBarVisual.INLINE
+        val boundsTransforms = remember(collapsing) {
+            if (collapsing) BarBoundsTransforms.Collapse else BarBoundsTransforms.Expand
+        }
+        CompositionLocalProvider(
+            LocalTabBarBackdropFrozen provides frozenWhileAnimating,
+            LocalBarBoundsTransforms provides boundsTransforms,
+        ) {
+            Box(contentAlignment = Alignment.BottomCenter) {
                 transition.AnimatedContent(
                     transitionSpec = {
                         (fadeIn(tween(180, easing = FastOutSlowInEasing)) togetherWith
                             fadeOut(tween(140, easing = LinearEasing))) using
-                            SizeTransform(clip = false)
+                            SizeTransform(clip = false) { _, _ ->
+                                val isCollapsing = targetState == FloatingTabBarVisual.INLINE
+                                if (isCollapsing) {
+                                    tween(
+                                        durationMillis = CollapseMorphMs,
+                                        delayMillis = BarMotion.CollapseYDelayMs,
+                                        easing = BarMotion.Travel,
+                                    )
+                                } else {
+                                    tween(
+                                        durationMillis = ExpandMorphMs,
+                                        easing = BarMotion.Travel,
+                                    )
+                                }
+                            }
                     },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.BottomCenter
                 ) { targetVisual ->
             when (targetVisual) {
                 FloatingTabBarVisual.INLINE -> InlineBar(
                     scope = scope,
                     selectedTabKey = selectedTabKey,
                     accessory = inlineAccessory,
+                    accessorySlots = if (hasSharedHost) accessorySlots else null,
                     isAccessoryShared = isAccessoryShared,
                     onInlineTabClick = { scrollConnection.expand() },
                     colors = colors,
@@ -305,6 +308,7 @@ fun FloatingTabBar(
                     selectedTabKey = selectedTabKey,
                     tabPosition = tabPosition,
                     accessory = expandedAccessory,
+                    accessorySlots = if (hasSharedHost) accessorySlots else null,
                     isAccessoryShared = isAccessoryShared,
                     colors = colors,
                     shapes = shapes,
@@ -321,6 +325,7 @@ fun FloatingTabBar(
                     scope = scope,
                     selectedTabKey = selectedTabKey,
                     accessory = expandedAccessory,
+                    accessorySlots = if (hasSharedHost) accessorySlots else null,
                     isAccessoryShared = isAccessoryShared,
                     colors = colors,
                     shapes = shapes,
@@ -333,6 +338,18 @@ fun FloatingTabBar(
                 )
             }
             }
+
+                if (sharedAccessory != null) {
+                    AccessoryHost(
+                        accessory = sharedAccessory,
+                        slots = accessorySlots,
+                        targetVisual = { transition.targetState },
+                        colors = colors,
+                        shapes = shapes,
+                        elevations = elevations,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
         }
         }
     }
@@ -370,73 +387,117 @@ class FloatingTabBarScrollConnection(
 
     private var accumulatedScroll = 0f
 
+    // Plain arrays are read during drawing; snapshot state would invalidate every frame.
+    private val scrollClockNs = longArrayOf(0L)
+    private val manualExpandUntilNs = longArrayOf(0L)
+    private val smoothedVelocityPx = floatArrayOf(0f)
+    internal var clockNs: () -> Long = System::nanoTime
+
+    fun scrollSpeed(): Float = abs(smoothedVelocityPx[0])
+
+    /** True during scrolling and briefly afterward, so glass can reuse its last capture. */
+    fun isScrolling(): Boolean {
+        val last = scrollClockNs[0]
+        return last != 0L && clockNs() - last < ScrollFreezeTailNs
+    }
+
+    private fun markScrolled() {
+        scrollClockNs[0] = clockNs()
+    }
+
     fun expand() {
         isInline = false
         accumulatedScroll = 0f
+        manualExpandUntilNs[0] = clockNs() + ManualExpandGraceNs
     }
 
     fun inline() {
         isInline = true
         accumulatedScroll = 0f
+        manualExpandUntilNs[0] = 0L
     }
 
     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        // If behavior is Never, don't change state
         if (inlineBehavior == FloatingTabBarInlineBehavior.Never) {
+            markScrolled()
             return Offset.Zero
         }
 
+        markScrolled()
+        smoothedVelocityPx[0] = smoothedVelocityPx[0] * (1f - MomentumVelocityEmaAlpha) +
+            available.y * MomentumVelocityEmaAlpha
+
         val scrollDelta = available.y
 
-        // Reset accumulated scroll if changing direction
         if ((accumulatedScroll > 0 && scrollDelta < 0) || (accumulatedScroll < 0 && scrollDelta > 0)) {
             accumulatedScroll = 0f
         }
 
-        // Accumulate scroll
         accumulatedScroll += scrollDelta
 
         when (inlineBehavior) {
             FloatingTabBarInlineBehavior.OnScrollDown -> {
-                // Asymmetric on purpose. Collapsing wants hysteresis so a jittery
-                // downward scroll can't flicker the bar, and the distance is free
-                // there — the user is already moving away. Expanding is the
-                // opposite: the bar is what they are reaching for, so making them
-                // drag the same distance back reads as the bar being slow to
-                // return. Coming back is near-immediate, with just enough travel
-                // required that a shaky finger mid-scroll can't oscillate it.
                 if (accumulatedScroll <= -scrollThresholdPx && !isInline) {
-                    // Scrolling down enough - transition to inline mode
                     isInline = true
-                    accumulatedScroll = 0f // Reset after state change
+                    accumulatedScroll = 0f
                 } else if (accumulatedScroll >= expandThresholdPx && isInline) {
-                    // Scrolling up enough - transition to expanded mode
                     isInline = false
-                    accumulatedScroll = 0f // Reset after state change
+                    accumulatedScroll = 0f
                 }
             }
 
             FloatingTabBarInlineBehavior.OnScrollUp -> {
-                // Check if we've scrolled enough to trigger state change
                 if (accumulatedScroll >= scrollThresholdPx && !isInline) {
-                    // Scrolling up enough - transition to inline mode
                     isInline = true
-                    accumulatedScroll = 0f // Reset after state change
+                    accumulatedScroll = 0f
                 } else if (accumulatedScroll <= -scrollThresholdPx && isInline) {
-                    // Scrolling down enough - transition to expanded mode
                     isInline = false
-                    accumulatedScroll = 0f // Reset after state change
+                    accumulatedScroll = 0f
                 }
             }
 
+            FloatingTabBarInlineBehavior.ExpandedAtTopOnly -> {
+                // Handled in onPostScroll once the content reports how much scroll it consumed.
+            }
+
             FloatingTabBarInlineBehavior.Never -> {
-                // Already handled above, but included for completeness
             }
         }
 
-        return Offset.Zero // Don't consume the scroll, let it pass through
+        return Offset.Zero
+    }
+
+    /** Uses unconsumed upward scroll to expand only when scrolled all the way to the top. */
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset {
+        if (inlineBehavior != FloatingTabBarInlineBehavior.ExpandedAtTopOnly) return Offset.Zero
+
+        if (available.y > AtTopSlopPx) {
+            if (isInline) {
+                isInline = false
+                accumulatedScroll = 0f
+            }
+        } else if (abs(consumed.y) > AtTopSlopPx && !isInline) {
+            if (source == NestedScrollSource.UserInput) {
+                manualExpandUntilNs[0] = 0L
+                isInline = true
+                accumulatedScroll = 0f
+            } else if (clockNs() >= manualExpandUntilNs[0]) {
+                isInline = true
+                accumulatedScroll = 0f
+            }
+        }
+        return Offset.Zero
     }
 }
+
+internal const val ScrollFreezeTailNs = 120_000_000L
+internal const val ManualExpandGraceNs = 400_000_000L
+internal const val MomentumVelocityEmaAlpha = 0.35f
+internal const val AtTopSlopPx = 0.5f
 
 /**
  * Creates and remembers a [FloatingTabBarScrollConnection] instance.
@@ -479,7 +540,10 @@ enum class FloatingTabBarInlineBehavior {
     OnScrollDown,
 
     /** Transition to inline when scrolling up */
-    OnScrollUp
+    OnScrollUp,
+
+    /** Expanded only when content is at the top; collapses on scroll and expands back when hitting the top. */
+    ExpandedAtTopOnly
 }
 
 interface FloatingTabBarScope {
@@ -547,6 +611,7 @@ private fun SharedTransitionScope.InlineBar(
     scope: FloatingTabBarScopeImpl,
     selectedTabKey: Any?,
     accessory: (@Composable SharedTransitionScope.(Modifier, AnimatedVisibilityScope) -> Unit)?,
+    accessorySlots: AccessorySlots? = null,
     isAccessoryShared: Boolean,
     onInlineTabClick: () -> Unit,
     colors: FloatingTabBarColors,
@@ -559,6 +624,7 @@ private fun SharedTransitionScope.InlineBar(
     val inlineTab = scope.getInlineTab(selectedTabKey)
     val standaloneTab = scope.standaloneTab
     val hasInlineTab = inlineTab != null
+    val hasAnyAccessory = accessorySlots != null || accessory != null
 
     // With an accessory the row spans the full width ([tab][accessory][standalone],
     // iOS 26 Apple Music style); without one, the cluster is packed and centered.
@@ -567,13 +633,14 @@ private fun SharedTransitionScope.InlineBar(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (accessory == null) Modifier.wrapContentWidth() else Modifier)
-            .height(IntrinsicSize.Max)
+            .then(if (!hasAnyAccessory) Modifier.wrapContentWidth() else Modifier)
+            .height(SearchBarRowHeight)
     ) {
         if (hasInlineTab) {
             InlineTab(
                 inlineTab = inlineTab,
-                onInlineTabClick = onInlineTabClick,
+                // Expand in place only — never invoke inlineTab.onClick() here (which triggers scrollToTop).
+                onClick = onInlineTabClick,
                 shapes = shapes,
                 sizes = sizes,
                 colors = colors,
@@ -581,10 +648,20 @@ private fun SharedTransitionScope.InlineBar(
                 animatedVisibilityScope = animatedVisibilityScope,
                 tabBarContentModifier = tabBarContentModifier,
                 modifier = Modifier
+                    .landingEcho()
+                    .fillMaxHeight()
+                    .aspectRatio(1f, matchHeightConstraintsFirst = true)
             )
         }
 
-        if (accessory != null) {
+        if (accessorySlots != null) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(accessorySlot(accessorySlots, FloatingTabBarVisual.INLINE, animatedVisibilityScope))
+            )
+        } else if (accessory != null) {
             InlineAccessory(
                 accessory = accessory,
                 isAccessoryShared = isAccessoryShared,
@@ -607,18 +684,10 @@ private fun SharedTransitionScope.InlineBar(
                 elevations = elevations,
                 animatedVisibilityScope = animatedVisibilityScope,
                 tabBarContentModifier = tabBarContentModifier,
-                // fillMaxHeight() + the row's IntrinsicSize.Max is supposed to
-                // match this to the docked mini player's height, but intrinsic
-                // measurement can under-report the mini player's actual
-                // (dynamically-measured) content height — floor it explicitly
-                // so the standalone tab pill can't end up shorter.
                 modifier = Modifier
+                    .landingEcho()
                     .defaultMinSize(minHeight = 48.dp)
                     .fillMaxHeight()
-                    // Height-first: aspectRatio resolves from maxWidth by default,
-                    // so on a narrow bar the leftover width — not the row height —
-                    // decided the circle's diameter and it came out smaller than the
-                    // bar beside it.
                     .aspectRatio(1f, matchHeightConstraintsFirst = true)
             )
         }
@@ -628,7 +697,7 @@ private fun SharedTransitionScope.InlineBar(
 @Composable
 private fun SharedTransitionScope.InlineTab(
     inlineTab: FloatingTabBarTab,
-    onInlineTabClick: () -> Unit,
+    onClick: () -> Unit,
     shapes: FloatingTabBarShapes,
     sizes: FloatingTabBarSizes,
     colors: FloatingTabBarColors,
@@ -642,24 +711,21 @@ private fun SharedTransitionScope.InlineTab(
             .sharedElement(
                 sharedContentState = rememberSharedContentState("tabGroup"),
                 animatedVisibilityScope = animatedVisibilityScope,
+                boundsTransform = LocalBarBoundsTransforms.current.bar,
                 zIndexInOverlay = 1f
             )
             .shadow(
-                shape = shapes.tabBarShape,
+                shape = shapes.tabBarShape.shadowShape,
                 elevation = elevations.inlineElevation
             )
             .background(
                 color = colors.backgroundColor,
                 shape = shapes.tabBarShape
             )
-            .clip(shapes.tabBarShape)
             .then(tabBarContentModifier)
             .tapClickable(
                 indication = inlineTab.indication?.invoke(),
-                onClick = {
-                    onInlineTabClick()
-                    inlineTab.onClick()
-                }
+                onClick = onClick
             )
             .padding(sizes.tabInlineContentPadding)
     ) {
@@ -669,6 +735,7 @@ private fun SharedTransitionScope.InlineTab(
                     Modifier.sharedElement(
                         sharedContentState = rememberSharedContentState("tab#${inlineTab.key}-icon"),
                         animatedVisibilityScope = animatedVisibilityScope,
+                        boundsTransform = LocalBarBoundsTransforms.current.item,
                         zIndexInOverlay = 2f
                     )
                 ) {
@@ -706,19 +773,20 @@ private fun SharedTransitionScope.InlineStandaloneTab(
             .sharedElement(
                 sharedContentState = rememberSharedContentState("standaloneTab"),
                 animatedVisibilityScope = animatedVisibilityScope,
+                boundsTransform = LocalBarBoundsTransforms.current.bar,
                 zIndexInOverlay = 1f
             )
             .shadow(
-                shape = shapes.standaloneTabShape,
+                shape = shapes.standaloneTabShape.shadowShape,
                 elevation = elevations.inlineElevation
             )
             .background(
                 color = colors.backgroundColor,
                 shape = shapes.standaloneTabShape
             )
-            .clip(shapes.standaloneTabShape)
             .then(tabBarContentModifier)
             .then(glow.gestureModifier)
+            .clipWhilePressed(glow, shapes.standaloneTabShape)
             .then(glow.modifier)
             .tapClickable(
                 indication = standaloneTab.indication?.invoke(),
@@ -784,6 +852,7 @@ private fun SharedTransitionScope.ExpandedBar(
     selectedTabKey: Any?,
     tabPosition: (() -> Float?)?,
     accessory: (@Composable SharedTransitionScope.(Modifier, AnimatedVisibilityScope) -> Unit)?,
+    accessorySlots: AccessorySlots? = null,
     isAccessoryShared: Boolean,
     colors: FloatingTabBarColors,
     shapes: FloatingTabBarShapes,
@@ -827,7 +896,18 @@ private fun SharedTransitionScope.ExpandedBar(
         verticalArrangement = Arrangement.spacedBy(sizes.componentSpacing),
         modifier = Modifier.fillMaxWidth()
     ) {
-        if (accessory != null) {
+        val accessoryWidthModifier = if (tabRowWidthPx > 0) {
+            Modifier.width(with(density) { tabRowWidthPx.toDp() })
+        } else {
+            Modifier.width(with(density) { estimatedWidthPx.toDp() })
+        }
+        if (accessorySlots != null) {
+            Box(
+                modifier = accessoryWidthModifier
+                    .height(with(density) { accessorySlots.expandedHeightPx.toDp() })
+                    .then(accessorySlot(accessorySlots, FloatingTabBarVisual.EXPANDED, animatedVisibilityScope))
+            )
+        } else if (accessory != null) {
             ExpandedAccessory(
                 accessory = accessory,
                 isAccessoryShared = isAccessoryShared,
@@ -835,11 +915,7 @@ private fun SharedTransitionScope.ExpandedBar(
                 colors = colors,
                 elevations = elevations,
                 animatedVisibilityScope = animatedVisibilityScope,
-                modifier = if (tabRowWidthPx > 0) {
-                    Modifier.width(with(density) { tabRowWidthPx.toDp() })
-                } else {
-                    Modifier.width(with(density) { estimatedWidthPx.toDp() })
-                }
+                modifier = accessoryWidthModifier
             )
         }
 
@@ -849,6 +925,7 @@ private fun SharedTransitionScope.ExpandedBar(
             horizontalArrangement = Arrangement.spacedBy(sizes.componentSpacing),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .landingEcho()
                 .height(IntrinsicSize.Max)
                 .onSizeChanged {
                     tabRowWidthPx = it.width
@@ -913,6 +990,7 @@ private fun SharedTransitionScope.SearchExpandedBar(
     scope: FloatingTabBarScopeImpl,
     selectedTabKey: Any?,
     accessory: (@Composable SharedTransitionScope.(Modifier, AnimatedVisibilityScope) -> Unit)?,
+    accessorySlots: AccessorySlots? = null,
     isAccessoryShared: Boolean,
     colors: FloatingTabBarColors,
     shapes: FloatingTabBarShapes,
@@ -921,14 +999,8 @@ private fun SharedTransitionScope.SearchExpandedBar(
     tabBarContentModifier: Modifier,
     animatedVisibilityScope: AnimatedVisibilityScope,
     searchBarContent: @Composable (Modifier) -> Unit,
-    // Vendored addition: the normal-expanded row's own last-measured width
-    // (see ExpandedBar's onWidthMeasured) — holding this row to that same
-    // width keeps the bar's overall footprint constant across search mode
-    // instead of the searchBarContent's weight(1f) filling all available
-    // space. Null/0 (nothing measured yet) falls back to filling available
-    // width.
     targetWidthPx: Int?,
-) {
+) { 
     val inlineTab = scope.getInlineTab(selectedTabKey)
     val density = LocalDensity.current
     val targetWidthModifier = if (targetWidthPx != null && targetWidthPx > 0) {
@@ -942,7 +1014,13 @@ private fun SharedTransitionScope.SearchExpandedBar(
         verticalArrangement = Arrangement.spacedBy(sizes.componentSpacing),
         modifier = Modifier.fillMaxWidth()
     ) {
-        if (accessory != null) {
+        if (accessorySlots != null) {
+            Box(
+                modifier = targetWidthModifier
+                    .height(with(density) { accessorySlots.expandedHeightPx.toDp() })
+                    .then(accessorySlot(accessorySlots, FloatingTabBarVisual.SEARCH_EXPANDED, animatedVisibilityScope))
+            )
+        } else if (accessory != null) {
             ExpandedAccessory(
                 accessory = accessory,
                 isAccessoryShared = isAccessoryShared,
@@ -957,25 +1035,24 @@ private fun SharedTransitionScope.SearchExpandedBar(
         Row(
             horizontalArrangement = Arrangement.spacedBy(sizes.componentSpacing),
             verticalAlignment = Alignment.CenterVertically,
-            // Fixed rather than IntrinsicSize.Max: matches the mini player's own
-            // inline (shrunk) height exactly instead of letting a short
-            // searchBarContent under-report its intrinsic height and shrink the row.
-            modifier = Modifier.height(SearchBarRowHeight).then(targetWidthModifier)
+            modifier = Modifier
+                .landingEcho()
+                .height(SearchBarRowHeight)
+                .then(targetWidthModifier)
         ) {
             if (inlineTab != null) {
                 InlineTab(
                     inlineTab = inlineTab,
-                    // Already expanded — a tap here should just navigate
-                    // (inlineTab.onClick, fired inside InlineTab itself), not
-                    // trigger the inline scroll-connection's expand().
-                    onInlineTabClick = {},
+                    onClick = inlineTab.onClick,
                     shapes = shapes,
                     sizes = sizes,
                     colors = colors,
                     elevations = elevations,
                     animatedVisibilityScope = animatedVisibilityScope,
                     tabBarContentModifier = tabBarContentModifier,
-                    modifier = Modifier.fillMaxHeight()
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(1f, matchHeightConstraintsFirst = true)
                 )
             }
 
@@ -992,11 +1069,11 @@ private fun SharedTransitionScope.SearchExpandedBar(
                     .sharedElement(
                         sharedContentState = rememberSharedContentState("standaloneTab"),
                         animatedVisibilityScope = animatedVisibilityScope,
+                        boundsTransform = LocalBarBoundsTransforms.current.bar,
                         zIndexInOverlay = 1f
                     )
-                    .shadow(shape = shapes.tabBarShape, elevation = elevations.expandedElevation)
+                    .shadow(shape = shapes.tabBarShape.shadowShape, elevation = elevations.expandedElevation)
                     .background(color = colors.backgroundColor, shape = shapes.tabBarShape)
-                    .clip(shapes.tabBarShape)
                     .then(tabBarContentModifier)
             )
         }
@@ -1041,19 +1118,20 @@ private fun SharedTransitionScope.ExpandedStandaloneTab(
             .sharedElement(
                 sharedContentState = rememberSharedContentState("standaloneTab"),
                 animatedVisibilityScope = animatedVisibilityScope,
+                boundsTransform = LocalBarBoundsTransforms.current.bar,
                 zIndexInOverlay = 1f
             )
             .shadow(
-                shape = shapes.standaloneTabShape,
+                shape = shapes.standaloneTabShape.shadowShape,
                 elevation = elevations.expandedElevation
             )
             .background(
                 color = colors.backgroundColor,
                 shape = shapes.standaloneTabShape
             )
-            .clip(shapes.standaloneTabShape)
             .then(tabBarContentModifier)
             .then(glow.gestureModifier)
+            .clipWhilePressed(glow, shapes.standaloneTabShape)
             .then(glow.modifier)
             .tapClickable(
                 indication = standaloneTab.indication?.invoke(),
@@ -1192,51 +1270,62 @@ private fun SharedTransitionScope.ExpandedTabs(
     // destination) on top of whatever the tapped tab's own tapClickable just
     // navigated to. Gate the puck's own navigate-on-release to genuine drags.
     var hasDraggedPuck = false
-    val dampedDragAnimation = remember(animationScope, tabsCount) {
+    var dragStartIndex = currentIndex
+    var pendingDragTarget by remember(tabsCount) { mutableIntStateOf(-1) }
+    class DampedDragHolder {
+        var instance: DampedDragAnimation? = null
+    }
+    val dragHolder = remember { DampedDragHolder() }
+    val dampedDragAnimation = remember(animationScope, tabsCount, density, isLtr, totalWidthPx, tabWidthPx, paddingStartPx) {
         DampedDragAnimation(
             animationScope = animationScope,
             initialValue = currentIndex.toFloat(),
             valueRange = 0f..(tabsCount - 1).toFloat(),
             visibilityThreshold = 0.001f,
             initialScale = 1f,
-            // Matches LiquidBottomTabs' literal ratio (78dp/56dp) rather than a
-            // fraction of our own tab width — a proportional scale factor, not
-            // an absolute size, so it should track the source value directly.
             pressedScale = 78f / 56f,
-            onDragStarted = { hasDraggedPuck = false },
+            canDrag = { offset ->
+                val anim = dragHolder.instance ?: return@DampedDragAnimation true
+                if (tabWidthPx <= 0f) return@DampedDragAnimation false
+                val indicatorX = anim.value * tabWidthPx
+                val globalTouchX = if (isLtr) {
+                    paddingStartPx + indicatorX + offset.x
+                } else {
+                    totalWidthPx - paddingStartPx - tabWidthPx - indicatorX + offset.x
+                }
+                globalTouchX in 0f..totalWidthPx
+            },
+            onDragStarted = {
+                hasDraggedPuck = false
+                dragStartIndex = currentIndex
+                pendingDragTarget = -1
+            },
             onDragStopped = {
                 val targetIndex = targetValue.fastRoundToInt().coerceIn(0, tabsCount - 1)
                 currentIndex = targetIndex
-                // updateValue (not animateToValue): the modifier's own
-                // onDragStart/onDragEnd already own the press-grow + release
-                // shrink. animateToValue pressed a SECOND time and, worse, ran
-                // under mutatorMutex — a later sync could cancel it mid-settle
-                // and strand the puck at the old index (puck stuck on Home while
-                // a different screen is showing). updateValue just springs the
-                // position, no press, no mutex.
-                updateValue(targetIndex.toFloat())
+                settleToValue(targetIndex.toFloat())
                 animationScope.launch {
                     offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
                 }
-                if (hasDraggedPuck) {
+                if (hasDraggedPuck && targetIndex != dragStartIndex) {
+                    pendingDragTarget = targetIndex
                     currentTabs.value.getOrNull(targetIndex)?.onClick?.invoke()
                 }
             },
             onDrag = { _, dragAmount ->
                 if (dragAmount != Offset.Zero) hasDraggedPuck = true
-                updateValue(
-                    (targetValue + dragAmount.x / tabWidthPx * if (isLtr) 1f else -1f)
-                        .fastCoerceIn(0f, (tabsCount - 1).toFloat())
-                )
-                animationScope.launch {
-                    offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                if (tabWidthPx > 0f) {
+                    updateValue(
+                        (targetValue + dragAmount.x / tabWidthPx * if (isLtr) 1f else -1f)
+                            .fastCoerceIn(0f, (tabsCount - 1).toFloat())
+                    )
+                    animationScope.launch {
+                        offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                    }
                 }
             },
-            // Critically damped, so the stretch tracks the drag instead of ringing
-            // after it: the library's underdamped default is what made the puck
-            // wobble as it crossed each tab.
             velocityDampingRatio = 1f,
-        )
+        ).also { dragHolder.instance = it }
     }
     // False until this bar has run its selection sync once. Expanding back from
     // inline builds a brand new ExpandedBar (it is its own AnimatedContent
@@ -1274,22 +1363,16 @@ private fun SharedTransitionScope.ExpandedTabs(
             currentIndex = index
             if (!hasSyncedSelection) {
                 hasSyncedSelection = true
-                // Pin without the press animation; already in the right place.
                 dampedDragAnimation.updateValue(index.toFloat())
                 return@LaunchedEffect
             }
-            // Re-pin on EVERY selection change, not only when currentIndex differs:
-            // the puck's animated value can drift out from under a matching currentIndex
-            // (a cancelled drag, an interrupted settle) and strand the indicator on the
-            // wrong tab — the "selected icon doesn't update" bug. Forcing this here
-            // always snaps it back to the actually-selected route.
-            //
-            // animateToValue (not updateValue): a tap should feel like a drag-release —
-            // the same press/grow-then-settle the puck does when you actually drag it,
-            // not just a bare position slide. This used to fall back to updateValue
-            // because animateToValue's press-grow visibly doubled the selected icon
-            // against the puck's glass copy — that's fixed now (the hidden backdrop row's
-            // contentScale and padding are kept in sync with the visible row, see above).
+            // Drag-release already owns position glide + deflate via settleToValue();
+            // calling animateToValue() here would re-press the puck a second time.
+            if (pendingDragTarget == index) {
+                pendingDragTarget = -1
+                return@LaunchedEffect
+            }
+            pendingDragTarget = -1
             dampedDragAnimation.animateToValue(index.toFloat())
         }
     }
@@ -1321,9 +1404,11 @@ private fun SharedTransitionScope.ExpandedTabs(
         }
     }
 
-    // Invisible tinted copy of the tabs, sampled by the puck below so the
-    // selected icon shows through the glass in the accent color.
     val tabsBackdrop = rememberLayerBackdrop()
+    val combinedBackdrop = if (backdrop != null) rememberCombinedBackdrop(backdrop, tabsBackdrop) else null
+    val pressed by remember(dampedDragAnimation) {
+        derivedStateOf { dampedDragAnimation.pressProgress > 0f }
+    }
 
     Box(modifier.width(with(density) { totalWidthPx.toDp() })) {
         Row(
@@ -1333,18 +1418,20 @@ private fun SharedTransitionScope.ExpandedTabs(
                 .sharedElement(
                     sharedContentState = rememberSharedContentState("tabGroup"),
                     animatedVisibilityScope = animatedVisibilityScope,
+                    boundsTransform = LocalBarBoundsTransforms.current.bar,
                     zIndexInOverlay = 1f
                 )
                 .shadow(
-                    shape = shapes.tabBarShape,
-                    elevation = elevations.expandedElevation
+                    shape = shapes.tabBarShape.shadowShape,
+                    elevation = elevations.expandedElevation,
+                    clip = false,
                 )
                 .background(
                     color = colors.backgroundColor,
                     shape = shapes.tabBarShape
                 )
-                .clip(shapes.tabBarShape)
                 .then(tabBarContentModifier)
+                .clipWhilePressed(interactiveHighlight, shapes.tabBarShape)
                 .then(interactiveHighlight.modifier)
                 .padding(sizes.tabBarContentPadding),
             horizontalArrangement = Arrangement.spacedBy(sizes.tabSpacing)
@@ -1358,12 +1445,14 @@ private fun SharedTransitionScope.ExpandedTabs(
                                     // Unselected tabs sit back; the selected one is
                                     // never dimmed, so the puck must not darken it.
                                     alpha = if (tab.key == selectedTabKey) 1f else 0.6f
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
                                 }
                                 .then(
                                     if (tab.key == selectedTabKey) {
                                         Modifier.sharedElement(
                                             sharedContentState = rememberSharedContentState("tab#${tab.key}-icon"),
                                             animatedVisibilityScope = animatedVisibilityScope,
+                                            boundsTransform = LocalBarBoundsTransforms.current.item,
                                             zIndexInOverlay = 2f
                                         )
                                     } else {
@@ -1408,10 +1497,11 @@ private fun SharedTransitionScope.ExpandedTabs(
             }
         }
 
-        if (backdrop != null) {
-            // Fixed 1dp blur here (see the blur() call below), so this is a
-            // stable fraction, not something that needs recomputing per frame.
-            val tabsBackdropScale = glassResolutionScale(1f)
+        // Press-only liquid glass: only compose the hidden tinted row and offscreen
+        // lens/dispersion pass while pressed or settling; idle and scrolling frames pay nothing.
+        val plainBlur = glassConfig.style == GlassStyle.BLUR
+        if (backdrop != null && pressed) {
+            val tabsBackdropScale = 1f
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -1419,54 +1509,28 @@ private fun SharedTransitionScope.ExpandedTabs(
                     .alpha(0f)
                     .layerBackdrop(tabsBackdrop)
                     .graphicsLayer { translationX = panelOffset }
-                    // Padding here (not after drawBackdrop, like the tail
-                    // .padding below) so it actually shrinks this row's own
-                    // measured bounds — matching LiquidBottomTabs' explicit
-                    // .height(56dp) vs the main row's 64dp: what tabsBackdrop
-                    // captures needs to be genuinely inset, not full-bleed.
                     .padding(sizes.tabBarContentPadding)
-                    // Ported from LiquidBottomTabs: this hidden row isn't just a
-                    // tinted icon cutout, it's a real blurred/lensed glass sample
-                    // of the screen behind the bar — that's what makes the puck
-                    // below look like it's made of the *bar's* frosted material
-                    // (not a flat color) when it slides underneath.
                     .drawBackdrop(
                         backdrop = backdrop,
                         shape = { shapes.tabBarShape },
                         effects = {
                             val progress = dampedDragAnimation.pressProgress
                             vibrancy()
-                            // Without any blur here, this hidden row's lens()
-                            // distortion (below) samples the raw, sharp backdrop —
-                            // that's what made the puck look like undistorted,
-                            // "blur gone" background while dragging. Kyant's source
-                            // uses a fixed 8dp; we drive it from the user's own
-                            // glass blur-intensity setting instead of hardcoding.
                             blur(glassConfig.blurRadius.dp.toPx() * tabsBackdropScale)
-                            lens(
-                                15f.dp.toPx() * progress * tabsBackdropScale,
-                                18f.dp.toPx() * progress * tabsBackdropScale
-                            )
+                            if (!plainBlur) {
+                                lens(
+                                    15f.dp.toPx() * progress * tabsBackdropScale,
+                                    18f.dp.toPx() * progress * tabsBackdropScale
+                                )
+                            }
                         },
-                        highlight = {
-                            val progress = dampedDragAnimation.pressProgress
-                            Highlight.Default.copy(alpha = progress)
-                        },
+                        highlight = null,
+                        shadow = null,
                         onDrawSurface = { drawRect(colors.backgroundColor) },
-                        // Same GPU-saving trick as Modifier.liquidGlass: record this
-                        // hidden row at a fraction of surface resolution and let the
-                        // blur hide the upscale — was left at the 1f (full-res)
-                        // default here even though liquidGlass already uses this.
                         backdropScale = tabsBackdropScale,
                         frozen = LocalTabBarBackdropFrozen.current
                     )
                     .then(interactiveHighlight.modifier)
-                    // NOT a second .padding(sizes.tabBarContentPadding) here — the one
-                    // above (before drawBackdrop) already insets this row's measured
-                    // bounds. A second one compounded the inset only on this hidden
-                    // row (the visible row above applies it exactly once), shifting
-                    // its tabs right of their real counterparts — the puck's sampled
-                    // icon then visibly drifted from the real icon under it.
                     .graphicsLayer(colorFilter = ColorFilter.tint(accentColor)),
                 horizontalArrangement = Arrangement.spacedBy(sizes.tabSpacing)
             ) {
@@ -1476,11 +1540,6 @@ private fun SharedTransitionScope.ExpandedTabs(
                         title = tab.title,
                         isInline = false,
                         isStandalone = false,
-                        // Must match the visible row's per-tab contentScale (see
-                        // above) — this hidden row is what the puck's glass samples,
-                        // so if it doesn't zoom in sync with the real icon during a
-                        // press/drag, the accent-tinted copy visibly drifts from the
-                        // real icon on top, reading as a ghosted double image.
                         contentScale = if (index == currentIndex) {
                             lerp(1f, 1.12f, dampedDragAnimation.pressProgress)
                         } else {
@@ -1489,11 +1548,6 @@ private fun SharedTransitionScope.ExpandedTabs(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            // Must match the visible row's skipToLookaheadSize() too
-                            // (see below) — without it this hidden row can measure a
-                            // hair differently under the shared-transition lookahead
-                            // pass, leaving the puck's sampled icon slightly off from
-                            // the real one even at rest.
                             .skipToLookaheadSize()
                             .padding(sizes.tabExpandedContentPadding)
                     )
@@ -1501,9 +1555,6 @@ private fun SharedTransitionScope.ExpandedTabs(
             }
         }
 
-        // The draggable selection puck. Position and press/velocity-driven
-        // scale come from dampedDragAnimation; tapping a tab still works via
-        // each tab's own clickable — the puck only intercepts drags.
         Box(
             Modifier
                 .padding(sizes.tabBarContentPadding)
@@ -1517,51 +1568,34 @@ private fun SharedTransitionScope.ExpandedTabs(
                 .width(sizes.tabWidth)
                 .fillMaxHeight()
                 .then(
-                    if (backdrop != null) {
+                    if (combinedBackdrop != null && pressed) {
                         Modifier.drawBackdrop(
-                            backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
+                            backdrop = combinedBackdrop,
                             shape = { shapes.tabShape },
                             effects = {
-                                val progress = dampedDragAnimation.pressProgress
-                                // Soft frosted puck at rest (constant blur), deepening
-                                //
-                                blur(3f.dp.toPx() * (1f - progress))
-
-                                // Refraction is weakest at REST and deepens while the
-                                // puck is held and dragged: at rest the sharp overlay
-                                // icon sits on top at full alpha, and any real bend
-                                // there splits it from its lensed copy underneath —
-                                // the doubled/ghosted icon. That overlay fades out
-                                // over the first third of the press ramp, so by the
-                                // time the bend is at full strength there is only one
-                                // copy left to warp.
-                                lens(
-                                    lerp(0f.dp.toPx(), 10f.dp.toPx(), progress),
-                                    lerp(0f.dp.toPx(), 12f.dp.toPx(), progress),
-                                    // Dispersion is a drag-only flourish. It costs a
-                                    // second, heavier shader, so a puck sitting still
-                                    // should not be paying for it.
-                                    chromaticAberration = progress > 0.01f
-                                )
+                                if (!plainBlur) {
+                                    val progress = dampedDragAnimation.pressProgress
+                                    lens(
+                                        refractionHeight = lerp(0f.dp.toPx(), 10f.dp.toPx(), progress),
+                                        refractionAmount = lerp(0f.dp.toPx(), 14f.dp.toPx(), progress),
+                                        depthEffect = true,
+                                        chromaticAberration = glassConfig.chromaticAberration,
+                                        chromaticAberrationAmount = 0.5f,
+                                    )
+                                }
                             },
-                            highlight = {
-                                val progress = dampedDragAnimation.pressProgress
-                                // Floored, not 0-at-rest. With no rim the puck's
-                                // shape came entirely from its dark wash below,
-                                // so it vanished into the bar whenever the bar
-                                // itself sat on dark content. A specular rim
-                                // reads against light AND dark, and unlike
-                                // lightening the wash it leaves the selected
-                                // icon (white by default, drawn on top) legible.
-                                Highlight.Default.copy(
-                                    alpha = lerp(PuckRestHighlightAlpha, 1f, progress)
-                                )
+                            highlight = if (!plainBlur) {
+                                {
+                                    val progress = dampedDragAnimation.pressProgress
+                                    Highlight.Default.copy(
+                                        alpha = lerp(PuckRestHighlightAlpha, 1f, progress)
+                                    )
+                                }
+                            } else {
+                                null
                             },
                             shadow = {
                                 val progress = dampedDragAnimation.pressProgress
-                                // Same reasoning: a little separation at rest so
-                                // the puck reads as a raised element rather than
-                                // a flat patch of the bar.
                                 Shadow(alpha = lerp(PuckRestShadowAlpha, 1f, progress))
                             },
                             innerShadow = {
@@ -1576,20 +1610,7 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                             },
                             onDrawSurface = {
-                                // What shows inside the puck is the hidden tinted tab
-                                // row sampled back through this glass, so anything
-                                // painted here lands ON TOP of the selected icon.
-                                // Black at any real strength crushes it — hence an
-                                // accent wash that defines the pill's shape while
-                                // leaving the icon at full strength, deepening only
-                                // while pressed.
                                 val progress = dampedDragAnimation.pressProgress
-
-                                // Was a hardcoded near-black at 0.8 alpha, which on a
-                                // dark bar made the whole puck read as a dark blob and
-                                // on a light theme was simply wrong. Colour and resting
-                                // opacity are configurable now, and the unset default
-                                // follows the theme instead of assuming dark.
                                 drawRect(puckWash.copy(alpha = puckRestAlpha * (1f - 0.75f * progress)))
                             },
                             frozen = LocalTabBarBackdropFrozen.current
@@ -1599,18 +1620,14 @@ private fun SharedTransitionScope.ExpandedTabs(
                             .graphicsLayer {
                                 scaleX = dampedDragAnimation.scaleX
                                 scaleY = dampedDragAnimation.scaleY
+                                val velocity = dampedDragAnimation.velocity / 10f
+                                scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                                scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                             }
-                            .shadow(
-                                shape = shapes.tabShape,
-                                elevation = elevations.expandedElevation * dampedDragAnimation.pressProgress
-                            )
                             .background(
-                                colors.backgroundColor.copy(
-                                    alpha = 0.5f + 0.5f * dampedDragAnimation.pressProgress
-                                ),
+                                puckWash.copy(alpha = puckRestAlpha),
                                 shapes.tabShape
                             )
-                            .clip(shapes.tabShape)
                     }
                 )
         )

@@ -9,20 +9,30 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
+import com.convx.music.LocalPlayerAwareWindowInsets
+import com.convx.music.ui.component.IconButton
+import com.convx.music.ui.utils.appTopBarWindowInsets
+import com.convx.music.ui.utils.backToMain
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,7 +80,6 @@ private val ArrangeableRows = listOf(
     HomeFeedRow("hero", R.string.home_section_hero),
     HomeFeedRow("keep_listening", R.string.recently_played),
     HomeFeedRow("quick_picks", R.string.quick_picks),
-    HomeFeedRow("speed_dial", R.string.speed_dial),
     HomeFeedRow("from_the_community", R.string.home_section_community),
     HomeFeedRow("daily_discover", R.string.home_section_daily_discover),
     HomeFeedRow("account_playlists", R.string.home_section_account_playlists),
@@ -120,10 +129,37 @@ fun HomeFeedOrderScreen(
         }
     }
 
-    // Explainer and reset sit outside the list on purpose. As LazyColumn items they
-    // shifted every row's index by one against `rows`, so `from.index`/`to.index` moved
-    // the wrong entry -- a drag appeared to grab one row and reorder another.
-    Column(modifier = Modifier.fillMaxSize()) {
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            TopAppBar(
+                windowInsets = appTopBarWindowInsets(),
+                title = { Text(stringResource(R.string.home_feed_order)) },
+                navigationIcon = {
+                    IconButton(
+                        onClick = navController::navigateUp,
+                        onLongClick = navController::backToMain,
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.arrow_back),
+                            contentDescription = null,
+                        )
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding())
+                .windowInsetsPadding(
+                    LocalPlayerAwareWindowInsets.current.only(
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+                    )
+                ),
+        ) {
         Text(
             text = stringResource(R.string.home_feed_order_desc),
             style = MaterialTheme.typography.bodyMedium,
@@ -210,12 +246,14 @@ fun HomeFeedOrderScreen(
                 // writing the default order back: an empty value means "no custom
                 // arrangement", which also re-enables the shuffle setting if it is on.
                 onSavedOrderChange("")
+                onHiddenIdsChange("")
                 rows.clear()
                 rows.addAll(ArrangeableRows)
             },
             modifier = Modifier.padding(horizontal = AppleTokens.Gutter - 12.dp),
         ) {
             Text(stringResource(R.string.home_feed_order_reset))
+        }
         }
     }
 }

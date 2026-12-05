@@ -1,5 +1,6 @@
 package com.convx.music.api
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -17,8 +18,8 @@ object GoogleTranslateService {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    private const val LINE_DELIMITER = "\n---\n"
-    private val SPLIT_REGEX = Regex("""\r?\n?---\r?\n?""")
+    private const val LINE_DELIMITER = "\n§9182§\n"
+    private val SPLIT_REGEX = Regex("""\r?\n?\s*§\s*9182\s*§\s*\r?\n?""")
 
     suspend fun translate(
         text: String,
@@ -85,9 +86,17 @@ object GoogleTranslateService {
                     }
 
                     val fullTranslatedText = translatedBuilder.toString()
-                    val segments = fullTranslatedText.split(SPLIT_REGEX)
-                        .map { it.trim() }
-                        .filter { it.isNotBlank() && it != "---" }
+                    val rawSegments = fullTranslatedText.split(SPLIT_REGEX).map { it.trim() }
+                    val segments = if (rawSegments.size == indexedNonBlank.size) {
+                        rawSegments
+                    } else {
+                        val cleaned = rawSegments.filter { it.isNotEmpty() }
+                        if (cleaned.size == indexedNonBlank.size) {
+                            cleaned
+                        } else {
+                            fullTranslatedText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.matches(Regex("""§\s*9182\s*§""")) }
+                        }
+                    }
 
                     // Reconstruct the exact original lines preserving empty line positions
                     val resultLines = Array(originalLineCount) { "" }
@@ -99,6 +108,8 @@ object GoogleTranslateService {
 
                     return@withContext Result.success(resultLines.toList())
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastException = e
                 currentAttempt++

@@ -5,10 +5,12 @@
 
 package com.convx.music.ui.component
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.KeyboardActions
@@ -38,10 +41,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -55,6 +61,52 @@ import com.convx.music.R
 
 import kotlinx.coroutines.delay
 
+/** When true inside a Player popover flow, dialogs adopt Convx's translucent dark-glass surface. */
+val LocalDialogDarkGlass = staticCompositionLocalOf { false }
+
+private val DarkGlassDialogShape = RoundedCornerShape(24.dp)
+private val DarkGlassDialogContainer = Color(0xFF1C1C1E).copy(alpha = 0.94f)
+private val DarkGlassDialogRim = Brush.verticalGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.34f),
+        Color.White.copy(alpha = 0.10f),
+    )
+)
+
+@Composable
+private fun ProvideDarkGlassDialogTheme(
+    darkGlass: Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (!darkGlass) {
+        content()
+        return
+    }
+    val glassScheme = MaterialTheme.colorScheme.copy(
+        primary = Color.White,
+        onPrimary = Color(0xFF141416),
+        primaryContainer = Color.White.copy(alpha = 0.16f),
+        onPrimaryContainer = Color.White,
+        secondary = Color.White.copy(alpha = 0.85f),
+        onSecondary = Color(0xFF141416),
+        secondaryContainer = Color.White.copy(alpha = 0.14f),
+        onSecondaryContainer = Color.White,
+        surface = Color(0xFF1C1C1E),
+        surfaceContainerHigh = Color(0xFF242428),
+        surfaceContainerHighest = Color.White.copy(alpha = 0.08f),
+        surfaceVariant = Color(0xFF2C2C2E),
+        background = Color(0xFF1C1C1E),
+        onBackground = Color.White,
+        onSurface = Color.White,
+        onSurfaceVariant = Color.White.copy(alpha = 0.72f),
+        outline = Color.White.copy(alpha = 0.32f),
+        outlineVariant = Color.White.copy(alpha = 0.16f),
+    )
+    MaterialTheme(colorScheme = glassScheme) {
+        CompositionLocalProvider(LocalContentColor provides Color.White, content = content)
+    }
+}
+
 @Composable
 fun DefaultDialog(
     onDismiss: () -> Unit,
@@ -65,61 +117,72 @@ fun DefaultDialog(
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val darkGlass = LocalDialogDarkGlass.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            modifier = Modifier.padding(24.dp),
-            shape = AlertDialogDefaults.shape,
-            color = AlertDialogDefaults.containerColor,
-            tonalElevation = AlertDialogDefaults.TonalElevation
-        ) {
-            Column(
-                horizontalAlignment = horizontalAlignment,
-                modifier = modifier
-                    .padding(24.dp)
-                    .verticalScroll(rememberScrollState())
+        ProvideDarkGlassDialogTheme(darkGlass) {
+            Surface(
+                modifier = Modifier.widthIn(max = 480.dp).padding(24.dp),
+                shape = if (darkGlass) DarkGlassDialogShape else AlertDialogDefaults.shape,
+                color = if (darkGlass) DarkGlassDialogContainer else AlertDialogDefaults.containerColor,
+                contentColor = if (darkGlass) Color.White else MaterialTheme.colorScheme.onSurface,
+                border = if (darkGlass) BorderStroke(0.75.dp, DarkGlassDialogRim) else null,
+                tonalElevation = if (darkGlass) 0.dp else AlertDialogDefaults.TonalElevation
             ) {
-                if (icon != null) {
-                    CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.iconContentColor) {
-                        Box(
-                            Modifier.align(Alignment.CenterHorizontally)
+                Column(
+                    horizontalAlignment = horizontalAlignment,
+                    modifier = modifier
+                        .padding(24.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (icon != null) {
+                        CompositionLocalProvider(
+                            LocalContentColor provides if (darkGlass) Color.White else AlertDialogDefaults.iconContentColor
                         ) {
-                            icon()
-                        }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-                }
-                if (title != null) {
-                    CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.titleContentColor) {
-                        ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
                             Box(
-                                // Align the title to the center when an icon is present.
-                                Modifier.align(if (icon == null) Alignment.Start else Alignment.CenterHorizontally)
+                                Modifier.align(Alignment.CenterHorizontally)
                             ) {
-                                title()
+                                icon()
                             }
                         }
+
+                        Spacer(Modifier.height(16.dp))
+                    }
+                    if (title != null) {
+                        CompositionLocalProvider(
+                            LocalContentColor provides if (darkGlass) Color.White else AlertDialogDefaults.titleContentColor
+                        ) {
+                            ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
+                                Box(
+                                    // Align the title to the center when an icon is present.
+                                    Modifier.align(if (icon == null) Alignment.Start else Alignment.CenterHorizontally)
+                                ) {
+                                    title()
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(16.dp))
                     }
 
-                    Spacer(Modifier.height(16.dp))
-                }
+                    content()
 
-                content()
+                    if (buttons != null) {
+                        Spacer(Modifier.height(24.dp))
 
-                if (buttons != null) {
-                    Spacer(Modifier.height(24.dp))
-
-                    FlowRow(
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.primary) {
-                            ProvideTextStyle(
-                                value = MaterialTheme.typography.labelLarge
+                        FlowRow(
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            CompositionLocalProvider(
+                                LocalContentColor provides if (darkGlass) Color.White else MaterialTheme.colorScheme.primary
                             ) {
-                                buttons()
+                                ProvideTextStyle(
+                                    value = MaterialTheme.typography.labelLarge
+                                ) {
+                                    buttons()
+                                }
                             }
                         }
                     }
@@ -192,23 +255,28 @@ fun ListDialog(
     modifier: Modifier = Modifier,
     content: LazyListScope.() -> Unit,
 ) {
+    val darkGlass = LocalDialogDarkGlass.current
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(
-            modifier = Modifier.padding(24.dp),
-            shape = AlertDialogDefaults.shape,
-            color = AlertDialogDefaults.containerColor,
-            tonalElevation = AlertDialogDefaults.TonalElevation,
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = modifier
-                    .padding(vertical = 24.dp)
-                    .imePadding(),
+        ProvideDarkGlassDialogTheme(darkGlass) {
+            Surface(
+                modifier = Modifier.widthIn(max = 480.dp).padding(24.dp),
+                shape = if (darkGlass) DarkGlassDialogShape else AlertDialogDefaults.shape,
+                color = if (darkGlass) DarkGlassDialogContainer else AlertDialogDefaults.containerColor,
+                contentColor = if (darkGlass) Color.White else MaterialTheme.colorScheme.onSurface,
+                border = if (darkGlass) BorderStroke(0.75.dp, DarkGlassDialogRim) else null,
+                tonalElevation = if (darkGlass) 0.dp else AlertDialogDefaults.TonalElevation,
             ) {
-                LazyColumn(content = content)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = modifier
+                        .padding(vertical = 24.dp)
+                        .imePadding(),
+                ) {
+                    LazyColumn(content = content)
+                }
             }
         }
     }

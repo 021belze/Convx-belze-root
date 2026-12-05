@@ -56,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -100,6 +101,7 @@ import com.convx.music.utils.MediaImport
 import com.convx.music.utils.dataStore
 import com.convx.music.utils.rememberPreference
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -265,7 +267,15 @@ fun DiyEditorScreen(navController: NavController) {
         TopControls(
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty(),
-            onBack = navController::navigateUp,
+            onBack = {
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        val persistedJson = context.dataStore.data.first()[DiyLayoutKey] ?: "{}"
+                        DiyStore.pruneOrphans(context, DiyLayout.fromJson(persistedJson))
+                    }
+                    navController.navigateUp()
+                }
+            },
             onUndo = {
                 redoStack.add(layout)
                 layout = undoStack.removeAt(undoStack.lastIndex)
@@ -347,6 +357,14 @@ fun DiyEditorScreen(navController: NavController) {
             },
             onChange = { updated ->
                 commit(DiyLayout(layout.stickers.map { if (it.id == updated.id) updated else it }))
+            },
+            onPreviewChange = { updated ->
+                layout = DiyLayout(layout.stickers.map { if (it.id == updated.id) updated else it })
+            },
+            onDragSnapshot = {
+                undoStack.add(layout)
+                if (undoStack.size > UNDO_DEPTH) undoStack.removeAt(0)
+                redoStack.clear()
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -699,6 +717,8 @@ private fun PopupLayer(
     onDismiss: () -> Unit,
     onPickEmoji: (String) -> Unit,
     onChange: (DiySticker) -> Unit,
+    onPreviewChange: (DiySticker) -> Unit,
+    onDragSnapshot: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier) {
@@ -740,6 +760,8 @@ private fun PopupLayer(
                     sticker = selected,
                     orientation = orientation,
                     onChange = onChange,
+                    onPreviewChange = onPreviewChange,
+                    onDragSnapshot = onDragSnapshot,
                 )
             }
         }
@@ -842,6 +864,8 @@ private fun StickerPanel(
     sticker: DiySticker,
     orientation: DiyOrientation,
     onChange: (DiySticker) -> Unit,
+    onPreviewChange: (DiySticker) -> Unit,
+    onDragSnapshot: () -> Unit,
 ) {
     PopupPanel {
         val transform = sticker.transformFor(orientation)
@@ -854,30 +878,34 @@ private fun StickerPanel(
                 label = stringResource(R.string.diy_size),
                 value = transform.scale,
                 range = DiyTransform.MIN_SCALE..DiyTransform.MAX_SCALE,
+                onDragStart = onDragSnapshot,
                 onChange = {
-                    onChange(sticker.withTransform(orientation, transform.copy(scale = it)))
+                    onPreviewChange(sticker.withTransform(orientation, transform.copy(scale = it)))
                 },
             )
             MenuSlider(
                 label = stringResource(R.string.diy_rotation),
                 value = transform.rotation,
                 range = -180f..180f,
+                onDragStart = onDragSnapshot,
                 onChange = {
-                    onChange(sticker.withTransform(orientation, transform.copy(rotation = it)))
+                    onPreviewChange(sticker.withTransform(orientation, transform.copy(rotation = it)))
                 },
             )
             MenuSlider(
                 label = stringResource(R.string.diy_opacity),
                 value = sticker.opacity,
                 range = 0.05f..1f,
-                onChange = { onChange(sticker.copy(opacity = it)) },
+                onDragStart = onDragSnapshot,
+                onChange = { onPreviewChange(sticker.copy(opacity = it)) },
             )
             if (sticker.kind == DiyStickerKind.IMAGE) {
                 MenuSlider(
                     label = stringResource(R.string.diy_corner_radius),
                     value = sticker.cornerRadius,
                     range = 0f..0.5f,
-                    onChange = { onChange(sticker.copy(cornerRadius = it)) },
+                    onDragStart = onDragSnapshot,
+                    onChange = { onPreviewChange(sticker.copy(cornerRadius = it)) },
                 )
             }
 
@@ -886,11 +914,13 @@ private fun StickerPanel(
                 checked = sticker.flipHorizontal,
                 onChange = { onChange(sticker.copy(flipHorizontal = it)) },
             )
-            MenuSwitch(
-                label = stringResource(R.string.diy_shadow),
-                checked = sticker.shadow,
-                onChange = { onChange(sticker.copy(shadow = it)) },
-            )
+            if (sticker.kind == DiyStickerKind.IMAGE) {
+                MenuSwitch(
+                    label = stringResource(R.string.diy_shadow),
+                    checked = sticker.shadow,
+                    onChange = { onChange(sticker.copy(shadow = it)) },
+                )
+            }
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -927,11 +957,24 @@ private fun MenuSlider(
     label: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    onDragStart: () -> Unit,
     onChange: (Float) -> Unit,
 ) {
+    var dragging by remember { mutableStateOf(false) }
     Column {
         Text(label, style = MaterialTheme.typography.labelMedium)
-        Slider(value = value.coerceIn(range), onValueChange = onChange, valueRange = range)
+        Slider(
+            value = value.coerceIn(range),
+            onValueChange = { next ->
+                if (!dragging) {
+                    dragging = true
+                    onDragStart()
+                }
+                onChange(next)
+            },
+            onValueChangeFinished = { dragging = false },
+            valueRange = range,
+        )
     }
 }
 
@@ -953,11 +996,13 @@ private fun MenuSwitch(label: String, checked: Boolean, onChange: (Boolean) -> U
 private fun LowResolutionHint(sticker: DiySticker, transform: DiyTransform) {
     if (sticker.kind != DiyStickerKind.IMAGE) return
     val context = LocalContext.current
-    val sourcePx = remember(sticker.source) {
-        val file = DiyStore.stickerFile(context, sticker) ?: return@remember 0
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.path, bounds)
-        min(bounds.outWidth, bounds.outHeight)
+    val sourcePx by androidx.compose.runtime.produceState(initialValue = 0, sticker.source) {
+        value = withContext(Dispatchers.IO) {
+            val file = DiyStore.stickerFile(context, sticker) ?: return@withContext 0
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            min(bounds.outWidth, bounds.outHeight)
+        }
     }
     if (sourcePx <= 0) return
 

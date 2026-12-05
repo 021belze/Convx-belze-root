@@ -15,9 +15,8 @@ import androidx.compose.runtime.setValue
 import com.convx.music.applecanvas.AppleMusicCanvasProvider
 import com.convx.music.canvas.CanvasArtwork
 import com.convx.music.canvas.TidalCanvasProvider
+import com.convx.music.constants.CanvasSource
 import com.convx.music.ui.player.CanvasArtworkPlaybackCache
-import com.convx.music.vivimusiccanvas.EchoMusicCanvasProvider
-import com.convx.music.vivimusiccanvas.ViviMusicCanvasProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -39,14 +38,22 @@ class AlbumCanvasState(
  * report an album name); Apple/Tidal are queried by album and validated
  * strictly on both artist and album.
  */
+internal fun shouldFetchAlbumCanvas(
+    dataSaverEnabled: Boolean,
+    enableCanvasPref: Boolean,
+    albumCanvasEnabledPref: Boolean,
+): Boolean = !dataSaverEnabled && enableCanvasPref && albumCanvasEnabledPref
+
 @Composable
 fun rememberAlbumCanvas(
     albumTitle: String?,
     artistName: String?,
     firstSongTitle: String? = null,
+    enabled: Boolean = true,
+    canvasSource: CanvasSource = CanvasSource.AUTO,
 ): AlbumCanvasState {
-    val cacheKey = remember(albumTitle, artistName) {
-        if (albumTitle != null && artistName != null) "album|$albumTitle|$artistName" else null
+    val cacheKey = remember(albumTitle, artistName, canvasSource) {
+        if (albumTitle != null && artistName != null) "album|$albumTitle|$artistName|${canvasSource.name}" else null
     }
 
     var candidates by remember(cacheKey) {
@@ -59,35 +66,34 @@ fun rememberAlbumCanvas(
         if (country.length == 2) country.lowercase(Locale.ROOT) else "us"
     }
 
-    LaunchedEffect(albumTitle, artistName, firstSongTitle) {
+    LaunchedEffect(albumTitle, artistName, firstSongTitle, enabled, canvasSource) {
+        if (!enabled) {
+            candidates = emptyList()
+            candidateIndex = 0
+            return@LaunchedEffect
+        }
         if (candidates.isNotEmpty() || cacheKey == null) return@LaunchedEffect
         if (albumTitle.isNullOrBlank() || artistName.isNullOrBlank()) return@LaunchedEffect
 
         val fetched = withContext(Dispatchers.IO) {
-            val songQuery = firstSongTitle?.takeIf { it.isNotBlank() } ?: albumTitle
+            val apple = if (canvasSource == CanvasSource.AUTO || canvasSource == CanvasSource.APPLE_MUSIC) {
+                AppleMusicCanvasProvider.getByAlbumArtist(
+                    album = albumTitle,
+                    artist = artistName,
+                    storefront = storefront,
+                )?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
+                    ?.takeIf { artistAndAlbumMatch(it, albumTitle, artistName) }
+            } else null
 
-            val echo = EchoMusicCanvasProvider.getBySongArtist(songQuery, artistName)
-                ?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
-                ?.takeIf { artistOnlyMatches(it.artist, artistName) }
+            val tidal = if (canvasSource == CanvasSource.AUTO || canvasSource == CanvasSource.TIDAL) {
+                TidalCanvasProvider.getByAlbumArtist(
+                    album = albumTitle,
+                    artist = artistName,
+                )?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
+                    ?.takeIf { artistAndAlbumMatch(it, albumTitle, artistName) }
+            } else null
 
-            val vivi = ViviMusicCanvasProvider.getBySongArtist(songQuery, artistName)
-                ?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
-                ?.takeIf { artistOnlyMatches(it.artist, artistName) }
-
-            val apple = AppleMusicCanvasProvider.getByAlbumArtist(
-                album = albumTitle,
-                artist = artistName,
-                storefront = storefront,
-            )?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
-                ?.takeIf { artistAndAlbumMatch(it, albumTitle, artistName) }
-
-            val tidal = TidalCanvasProvider.getByAlbumArtist(
-                album = albumTitle,
-                artist = artistName,
-            )?.takeIf { !it.preferredAnimationUrl.isNullOrBlank() }
-                ?.takeIf { artistAndAlbumMatch(it, albumTitle, artistName) }
-
-            listOfNotNull(echo, apple, vivi, tidal)
+            listOfNotNull(apple, tidal)
         }
 
         candidates = fetched
@@ -95,7 +101,7 @@ fun rememberAlbumCanvas(
     }
 
     return AlbumCanvasState(
-        artwork = candidates.getOrNull(candidateIndex),
+        artwork = if (enabled) candidates.getOrNull(candidateIndex) else null,
         onError = {
             candidateIndex = if (candidateIndex < candidates.lastIndex) candidateIndex + 1 else candidates.size
         },
