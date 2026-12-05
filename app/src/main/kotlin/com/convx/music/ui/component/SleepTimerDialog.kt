@@ -84,16 +84,17 @@ fun SleepTimerDialog(
 
     var timeLeftMillis by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(isTimerActive) {
+    LaunchedEffect(isTimerActive, sleepTimer.triggerTime, sleepTimer.pauseWhenSongEnd) {
         if (isTimerActive) {
             while (isActive) {
-                timeLeftMillis = if (sleepTimer.pauseWhenSongEnd) {
-                    (playerConnection.player.duration - playerConnection.player.currentPosition).coerceAtLeast(0L)
-                } else {
-                    (sleepTimer.triggerTime - System.currentTimeMillis()).coerceAtLeast(0L)
-                }
+                timeLeftMillis = sleepTimer.displayRemainingMs(
+                    playerDurationMs = playerConnection.player.duration,
+                    playerPositionMs = playerConnection.player.currentPosition,
+                )
                 delay(1000L)
             }
+        } else {
+            timeLeftMillis = 0L
         }
     }
 
@@ -250,10 +251,7 @@ fun SleepTimerDialog(
                             OutlinedButton(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    val currentRemMinutes = ((sleepTimer.triggerTime - System.currentTimeMillis()) / 60000L)
-                                        .toInt()
-                                        .coerceAtLeast(0)
-                                    sleepTimer.start(currentRemMinutes + extraMins)
+                                    sleepTimer.extendByMinutes(extraMins)
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = ButtonDefaults.TextButtonContentPadding

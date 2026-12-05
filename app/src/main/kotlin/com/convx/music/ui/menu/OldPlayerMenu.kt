@@ -150,14 +150,14 @@ fun OldPlayerMenu(
     LaunchedEffect(sleepTimerEnabled) {
         if (sleepTimerEnabled) {
             while (isActive) {
-                sleepTimerTimeLeft =
-                    if (playerConnection.service.sleepTimer.pauseWhenSongEnd) {
-                        (playerConnection.player.duration - playerConnection.player.currentPosition).coerceAtLeast(0L)
-                    } else {
-                        (playerConnection.service.sleepTimer.triggerTime - System.currentTimeMillis()).coerceAtLeast(0L)
-                    }
+                sleepTimerTimeLeft = playerConnection.service.sleepTimer.displayRemainingMs(
+                    playerDurationMs = playerConnection.player.duration,
+                    playerPositionMs = playerConnection.player.currentPosition,
+                )
                 delay(1000L)
             }
+        } else {
+            sleepTimerTimeLeft = 0L
         }
     }
 

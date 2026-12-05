@@ -377,8 +377,51 @@ class App : Application(), SingletonImageLoader.Factory {
         }
     }
 
-    fun updateCachedCoilCacheSize(sizeMb: Int) {
-        cachedCoilCacheSize = sizeMb
+    private val coilResetScope =
+        CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val coilResetGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    @OptIn(coil3.annotation.DelicateCoilApi::class, coil3.annotation.ExperimentalCoilApi::class)
+    fun applyImageCacheSize(newSizeMb: Int, onRebuilt: () -> Unit = {}) {
+        cachedCoilCacheSize = newSizeMb
+        val gen = coilResetGeneration.incrementAndGet()
+        coilResetScope.launch {
+            if (coilResetGeneration.get() != gen) return@launch
+            val oldLoader = runCatching { SingletonImageLoader.get(this@App) }.getOrNull()
+            if (newSizeMb == 0) {
+                runCatching { oldLoader?.diskCache?.clear() }
+            }
+            runCatching { oldLoader?.shutdown() }
+            runCatching { oldLoader?.diskCache?.shutdown() }
+            // Once oldLoader/diskCache has been shut down, always reset the singleton so no caller
+            // (e.g. an interleaved clearImageCache) ever retrieves a closed DiskCache instance.
+            if (coilResetGeneration.get() == gen && newSizeMb == 0) {
+                runCatching { filesDir.resolve("coil").deleteRecursively() }
+            }
+            SingletonImageLoader.reset()
+            if (coilResetGeneration.get() == gen) {
+                withContext(Dispatchers.Main) {
+                    onRebuilt()
+                }
+            }
+        }
+    }
+
+    @OptIn(coil3.annotation.ExperimentalCoilApi::class)
+    fun clearImageCache(onCleared: (Long) -> Unit = {}) {
+        coilResetScope.launch {
+            val loader = runCatching { SingletonImageLoader.get(this@App) }.getOrNull()
+            val diskCache = loader?.diskCache
+            if (diskCache != null) {
+                runCatching { diskCache.clear() }
+            } else {
+                runCatching { filesDir.resolve("coil").deleteRecursively() }
+            }
+            val updatedSize = runCatching { loader?.diskCache?.size ?: 0L }.getOrDefault(0L)
+            withContext(Dispatchers.Main) {
+                onCleared(updatedSize)
+            }
+        }
     }
 
     @Volatile

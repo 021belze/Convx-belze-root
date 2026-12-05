@@ -53,13 +53,16 @@ class AxionEqViewModel @Inject constructor(
     private val _isDirty = MutableStateFlow(false)
     val isDirty = _isDirty.asStateFlow()
 
-    private var persistJob: Job? = null
-    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var debounceJob: Job? = null
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val persistMutex = Mutex()
-    private var persistEpoch = 0L
+    private val persistEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     @Volatile
     private var lastPendingProfile: SavedEQProfile? = null
+
+    @Volatile
+    private var hasPendingDebounce: Boolean = false
 
     val customProfiles = eqProfileRepository.profiles.map { profiles ->
         profiles.filter { it.isCustom && it.id != "vivi_tuning" }
@@ -78,12 +81,16 @@ class AxionEqViewModel @Inject constructor(
         if (enabled) {
             applyToService(debouncePersist = false)
         } else {
-            persistEpoch++
-            persistJob?.cancel()
+            val epoch = persistEpoch.incrementAndGet()
+            hasPendingDebounce = false
+            debounceJob?.cancel()
+            debounceJob = null
             lastPendingProfile = null
             persistScope.launch {
                 persistMutex.withLock {
-                    eqProfileRepository.setActiveProfile(null)
+                    if (persistEpoch.get() == epoch && !_enabled.value) {
+                        runCatching { eqProfileRepository.setActiveProfile(null) }
+                    }
                 }
             }
             equalizerService.disable()
@@ -153,14 +160,20 @@ class AxionEqViewModel @Inject constructor(
             isActive = true
         )
 
-        persistEpoch++
-        persistJob?.cancel()
+        val epoch = persistEpoch.incrementAndGet()
+        hasPendingDebounce = false
+        debounceJob?.cancel()
+        debounceJob = null
         lastPendingProfile = null
         _isDirty.value = false
         persistScope.launch {
             persistMutex.withLock {
-                eqProfileRepository.saveProfile(profile)
-                eqProfileRepository.setActiveProfile(profile.id)
+                runCatching {
+                    eqProfileRepository.saveProfile(profile)
+                    if (persistEpoch.get() == epoch) {
+                        eqProfileRepository.setActiveProfile(profile.id)
+                    }
+                }
             }
         }
     }
@@ -168,8 +181,10 @@ class AxionEqViewModel @Inject constructor(
     fun deleteProfiles(ids: List<String>) {
         val activeId = eqProfileRepository.activeProfile.value?.id
         if (activeId != null && activeId in ids) {
-            persistEpoch++
-            persistJob?.cancel()
+            persistEpoch.incrementAndGet()
+            hasPendingDebounce = false
+            debounceJob?.cancel()
+            debounceJob = null
             lastPendingProfile = null
             _enabled.value = false
             prefs.edit().putBoolean("enabled", false).apply()
@@ -178,7 +193,23 @@ class AxionEqViewModel @Inject constructor(
         persistScope.launch {
             persistMutex.withLock {
                 ids.forEach { id ->
-                    eqProfileRepository.deleteProfile(id)
+                    runCatching { eqProfileRepository.deleteProfile(id) }
+                }
+            }
+        }
+    }
+
+    private fun enqueuePersistTuning(profile: SavedEQProfile, epoch: Long) {
+        persistScope.launch {
+            persistMutex.withLock {
+                if (persistEpoch.get() == epoch && _enabled.value) {
+                    runCatching {
+                        eqProfileRepository.saveProfile(profile)
+                        eqProfileRepository.setActiveProfile(profile.id)
+                        if (persistEpoch.get() == epoch) {
+                            lastPendingProfile = null
+                        }
+                    }
                 }
             }
         }
@@ -212,44 +243,45 @@ class AxionEqViewModel @Inject constructor(
         // and debounce disk persistence to prevent duplicate filter resets & I/O spam.
         equalizerService.applyProfile(profile)
 
-        val epoch = ++persistEpoch
+        val epoch = persistEpoch.incrementAndGet()
         lastPendingProfile = profile
-        persistJob?.cancel()
-        persistJob = persistScope.launch {
-            if (debouncePersist) delay(250L)
-            persistMutex.withLock {
-                if (persistEpoch == epoch && _enabled.value) {
-                    eqProfileRepository.saveProfile(profile)
-                    eqProfileRepository.setActiveProfile(profile.id)
-                    lastPendingProfile = null
-                }
+        hasPendingDebounce = false
+        debounceJob?.cancel()
+        debounceJob = null
+        if (debouncePersist) {
+            hasPendingDebounce = true
+            debounceJob = viewModelScope.launch {
+                delay(250L)
+                hasPendingDebounce = false
+                enqueuePersistTuning(profile, epoch)
             }
+        } else {
+            enqueuePersistTuning(profile, epoch)
         }
     }
 
     override fun onCleared() {
         super.onCleared()
         val pending = lastPendingProfile
-        val epoch = persistEpoch
-        val hadPendingDebounce = persistJob?.isActive == true && pending != null && _enabled.value
-        if (hadPendingDebounce) {
-            persistJob?.cancel()
+        val epoch = persistEpoch.get()
+        // ViewModelImpl.clear() cancels viewModelScope BEFORE onCleared() runs, so rely on
+        // hasPendingDebounce instead of debounceJob?.isActive to detect an unflushed 250ms debounce.
+        val shouldFlushDebounce = hasPendingDebounce && pending != null && _enabled.value
+        hasPendingDebounce = false
+        debounceJob?.cancel()
+        debounceJob = null
+        if (shouldFlushDebounce && pending != null) {
+            enqueuePersistTuning(pending, epoch)
         }
         val inFlight = persistScope.coroutineContext[Job]?.children?.toList().orEmpty()
         persistScope.launch {
-            withContext(NonCancellable) {
-                inFlight.forEach { it.join() }
-                if (hadPendingDebounce && pending != null) {
-                    persistMutex.withLock {
-                        if (persistEpoch == epoch && _enabled.value) {
-                            eqProfileRepository.saveProfile(pending)
-                            eqProfileRepository.setActiveProfile(pending.id)
-                            lastPendingProfile = null
-                        }
-                    }
+            try {
+                withContext(NonCancellable) {
+                    inFlight.forEach { child -> runCatching { child.join() } }
                 }
+            } finally {
+                persistScope.cancel()
             }
-            persistScope.cancel()
         }
     }
 }

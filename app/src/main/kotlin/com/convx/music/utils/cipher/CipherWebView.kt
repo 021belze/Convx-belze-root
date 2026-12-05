@@ -204,18 +204,20 @@ function discoverAndInit() {
         if (initResumed.compareAndSet(false, true) && initContinuation.isActive) {
             initContinuation.resumeWithException(CipherException("Player JS load failed: $error"))
         }
+        Handler(Looper.getMainLooper()).post { close() }
     }
 
     suspend fun deobfuscateSignature(obfuscatedSig: String): String {
-        if (closed.get()) {
-            throw CipherException("CipherWebView closed")
-        }
         if (sigInfo == null) {
             throw CipherException("Signature function info not available")
         }
 
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
+                if (closed.get()) {
+                    cont.resumeWithException(CipherException("CipherWebView closed"))
+                    return@suspendCancellableCoroutine
+                }
                 sigContinuation.getAndSet(cont)?.let { prev ->
                     if (prev.isActive) {
                         prev.resumeWithException(CipherException("Superseded by newer deobfuscateSignature call"))
@@ -250,15 +252,16 @@ function discoverAndInit() {
     }
 
     suspend fun transformN(nValue: String): String {
-        if (closed.get()) {
-            throw CipherException("CipherWebView closed")
-        }
         if (!nFunctionAvailable) {
             throw CipherException("N-transform function not discovered")
         }
 
         return withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
+                if (closed.get()) {
+                    cont.resumeWithException(CipherException("CipherWebView closed"))
+                    return@suspendCancellableCoroutine
+                }
                 nContinuation.getAndSet(cont)?.let { prev ->
                     if (prev.isActive) {
                         prev.resumeWithException(CipherException("Superseded by newer transformN call"))

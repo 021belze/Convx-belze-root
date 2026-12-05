@@ -44,8 +44,10 @@ class SilenceDetectorAudioProcessor(
     @Volatile
     private var notifiedThisSilence: Boolean = false
 
+    private val requestedResetGen = java.util.concurrent.atomic.AtomicLong(0L)
+
     @Volatile
-    private var resetRequested: Boolean = false
+    private var handledResetGen: Long = 0L
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         val supported = (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
@@ -74,8 +76,9 @@ class SilenceDetectorAudioProcessor(
             activeFormat
         }
         promoteFormat(target)
-        resetRequested = false
+        val targetGen = requestedResetGen.get()
         clearSilenceState()
+        handledResetGen = targetGen
     }
 
     override fun onReset() {
@@ -85,8 +88,9 @@ class SilenceDetectorAudioProcessor(
         sampleRate = 0
         channelCount = 0
         isBigEndian = false
-        resetRequested = false
+        val targetGen = requestedResetGen.get()
         clearSilenceState()
+        handledResetGen = targetGen
     }
 
     private fun promoteFormat(format: AudioProcessor.AudioFormat) {
@@ -104,9 +108,10 @@ class SilenceDetectorAudioProcessor(
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
-        if (resetRequested) {
-            resetRequested = false
+        val targetGen = requestedResetGen.get()
+        if (handledResetGen != targetGen) {
             clearSilenceState()
+            handledResetGen = targetGen
         }
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
@@ -165,8 +170,8 @@ class SilenceDetectorAudioProcessor(
     }
 
     fun resetTracking() {
-        resetRequested = true
+        requestedResetGen.incrementAndGet()
     }
 
-    fun isCurrentlySilent(): Boolean = inSilence
+    fun isCurrentlySilent(): Boolean = handledResetGen == requestedResetGen.get() && inSilence
 }

@@ -33,22 +33,10 @@ class PoTokenGenerator {
             return null
         }
 
-        val currentGen = webPoTokenGenerator
-        val coldInit = currentGen == null ||
-            currentGen.isClosed ||
-            webPoTokenSessionId != sessionId ||
-            webPoTokenStreamingPot == null ||
-            runCatching { currentGen.isExpired }.getOrDefault(true)
-        val timeoutMs = if (coldInit) 15_000L else 8_000L
         return try {
-            val result = withTimeoutOrNull(timeoutMs) {
-                getWebClientPoToken(videoId, sessionId, forceRecreate = false)
+            withTimeoutOrNull(25_000L) {
+                getWebClientPoTokenLocked(videoId, sessionId)
             }
-            if (result == null && !coldInit) {
-                Timber.tag(TAG).w("Warm PoTokenWebView timed out after ${timeoutMs}ms; invalidating generator")
-                invalidate()
-            }
-            result
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -67,90 +55,93 @@ class PoTokenGenerator {
     suspend fun invalidate() {
         webPoTokenGenLock.withLock {
             webViewBadImpl = false
-            val existing = webPoTokenGenerator
-            webPoTokenGenerator = null
-            webPoTokenSessionId = null
-            webPoTokenStreamingPot = null
-            if (existing != null) {
-                withContext(NonCancellable + Dispatchers.Main) {
-                    existing.close()
-                }
+            closeAndClearLocked()
+        }
+    }
+
+    private suspend fun closeAndClearLocked() {
+        val existing = webPoTokenGenerator
+        webPoTokenGenerator = null
+        webPoTokenSessionId = null
+        webPoTokenStreamingPot = null
+        if (existing != null) {
+            withContext(NonCancellable + Dispatchers.Main) {
+                runCatching { existing.close() }
             }
         }
     }
 
-    /**
-     * @param forceRecreate whether to force the recreation of [webPoTokenGenerator], to be used in
-     * case the current [webPoTokenGenerator] threw an error last time
-     * [PoTokenWebView.generatePoToken] was called
-     */
-    private suspend fun getWebClientPoToken(videoId: String, sessionId: String, forceRecreate: Boolean): PoTokenResult {
+    private suspend fun createAndGenerateLocked(videoId: String, sessionId: String): PoTokenResult? {
+        Timber.tag(TAG).d("Creating new PoTokenWebView")
+        closeAndClearLocked()
+
+        // Full 15s budget for cold WebView creation + initial streaming & player PoTokens.
+        // Never publish `created` until both tokens succeed so a wedged WebView is never reused.
+        val coldResult = withTimeoutOrNull(15_000L) {
+            val created = PoTokenWebView.getNewPoTokenGenerator(CipherDeobfuscator.appContext)
+            try {
+                val generatedStreamingPot = created.generatePoToken(sessionId)
+                val playerPot = created.generatePoToken(videoId)
+                Triple(created, generatedStreamingPot, playerPot)
+            } catch (t: Throwable) {
+                withContext(NonCancellable + Dispatchers.Main) {
+                    runCatching { created.close() }
+                }
+                throw t
+            }
+        }
+        if (coldResult == null) {
+            Timber.tag(TAG).w("Cold PoTokenWebView initialization timed out after 15000ms")
+            return null
+        }
+        val (created, generatedStreamingPot, playerPot) = coldResult
+        webPoTokenSessionId = sessionId
+        webPoTokenStreamingPot = generatedStreamingPot
+        webPoTokenGenerator = created
+        Timber.tag(TAG).d("poToken generated (cold): player=${playerPot.take(20)}..., streaming=${generatedStreamingPot.take(20)}...")
+        return PoTokenResult(playerPot, generatedStreamingPot)
+    }
+
+    private suspend fun getWebClientPoTokenLocked(videoId: String, sessionId: String): PoTokenResult? {
         Timber.tag(TAG).d("Web poToken requested: videoId=$videoId, sessionId=$sessionId")
 
-        var shouldRetryWithRecreate = false
-        try {
-            return webPoTokenGenLock.withLock {
-                val shouldRecreate =
-                    forceRecreate ||
-                        webPoTokenGenerator == null ||
-                        webPoTokenGenerator!!.isClosed ||
-                        webPoTokenGenerator!!.isExpired ||
-                        webPoTokenSessionId != sessionId ||
-                        webPoTokenStreamingPot == null
+        return webPoTokenGenLock.withLock {
+            val shouldRecreate =
+                webPoTokenGenerator == null ||
+                    webPoTokenGenerator!!.isClosed ||
+                    webPoTokenGenerator!!.isExpired ||
+                    webPoTokenSessionId != sessionId ||
+                    webPoTokenStreamingPot == null
 
-                if (shouldRecreate) {
-                    Timber.tag(TAG).d("Creating new PoTokenWebView (forceRecreate=$forceRecreate)")
-                    webPoTokenSessionId = sessionId
+            if (shouldRecreate) {
+                return@withLock createAndGenerateLocked(videoId, sessionId)
+            }
 
-                    val existing = webPoTokenGenerator
-                    webPoTokenGenerator = null
-                    webPoTokenStreamingPot = null
-                    if (existing != null) {
-                        withContext(NonCancellable + Dispatchers.Main) {
-                            existing.close()
-                        }
-                    }
-
-                    // Create and warm a new PoTokenWebView before publishing it to shared fields;
-                    // if generatePoToken(sessionId) times out or throws, close it cleanly so the
-                    // generator is never left non-null with a null streamingPoToken.
-                    val created = PoTokenWebView.getNewPoTokenGenerator(CipherDeobfuscator.appContext)
-                    val generatedStreamingPot = try {
-                        created.generatePoToken(sessionId)
-                    } catch (t: Throwable) {
-                        withContext(NonCancellable + Dispatchers.Main) {
-                            runCatching { created.close() }
-                        }
-                        throw t
-                    }
-                    webPoTokenGenerator = created
-                    webPoTokenStreamingPot = generatedStreamingPot
-                    Timber.tag(TAG).d("Streaming poToken generated for sessionId=${sessionId.take(20)}...")
-                }
-
-                val activeGenerator = webPoTokenGenerator!!
-                val streamingPot = webPoTokenStreamingPot!!
-                val playerPot = try {
+            val activeGenerator = webPoTokenGenerator!!
+            val streamingPot = webPoTokenStreamingPot!!
+            val playerPot = try {
+                withTimeoutOrNull(8_000L) {
                     activeGenerator.generatePoToken(videoId)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (throwable: Throwable) {
-                    if (shouldRecreate) {
-                        throw throwable
-                    }
-                    Timber.tag(TAG).e(throwable, "Failed to obtain poToken, retrying with fresh WebView")
-                    shouldRetryWithRecreate = true
-                    throw throwable
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (throwable: Throwable) {
+                // Retry in-lock so queued callers never inherit the broken WebView and never
+                // clobber a concurrently recreated healthy generator.
+                Timber.tag(TAG).e(throwable, "Failed to obtain poToken on warm WebView, retrying with fresh WebView")
+                return@withLock createAndGenerateLocked(videoId, sessionId)
+            }
 
-                Timber.tag(TAG).d("poToken generated successfully: player=${playerPot.take(20)}..., streaming=${streamingPot.take(20)}...")
-                PoTokenResult(playerPot, streamingPot)
+            if (playerPot == null) {
+                // Warm WebView wedged: invalidate right here while holding the lock so no queued
+                // waiter reuses it and no concurrently recreated WebView can ever be clobbered.
+                Timber.tag(TAG).w("Warm PoTokenWebView timed out after 8000ms; closing generator")
+                closeAndClearLocked()
+                return@withLock null
             }
-        } catch (t: Throwable) {
-            if (shouldRetryWithRecreate && !forceRecreate) {
-                return getWebClientPoToken(videoId = videoId, sessionId = sessionId, forceRecreate = true)
-            }
-            throw t
+
+            Timber.tag(TAG).d("poToken generated successfully: player=${playerPot.take(20)}..., streaming=${streamingPot.take(20)}...")
+            PoTokenResult(playerPot, streamingPot)
         }
     }
 }

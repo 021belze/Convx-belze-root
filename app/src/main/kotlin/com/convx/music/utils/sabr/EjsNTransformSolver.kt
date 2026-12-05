@@ -654,15 +654,16 @@ function deobfuscateSig(sigValue) {
         }
 
         suspend fun transformN(nValue: String): String {
-            if (closed.get()) {
-                throw SabrException("SolverWebView closed")
-            }
             if (!nFunctionAvailable) {
                 throw SabrException("EJS n-transform not available")
             }
 
             return withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
+                    if (closed.get()) {
+                        cont.resumeWithException(SabrException("SolverWebView closed"))
+                        return@suspendCancellableCoroutine
+                    }
                     nContinuation.getAndSet(cont)?.let { prev ->
                         if (prev.isActive) {
                             prev.resumeWithException(SabrException("Superseded by newer transformN call"))
@@ -696,15 +697,16 @@ function deobfuscateSig(sigValue) {
         }
 
         suspend fun deobfuscateSignature(obfuscatedSig: String): String {
-            if (closed.get()) {
-                throw SabrException("SolverWebView closed")
-            }
             if (!sigFunctionAvailable) {
                 throw SabrException("EJS sig-deobfuscation not available")
             }
 
             return withContext(Dispatchers.Main) {
                 suspendCancellableCoroutine { cont ->
+                    if (closed.get()) {
+                        cont.resumeWithException(SabrException("SolverWebView closed"))
+                        return@suspendCancellableCoroutine
+                    }
                     sigContinuation.getAndSet(cont)?.let { prev ->
                         if (prev.isActive) {
                             prev.resumeWithException(SabrException("Superseded by newer deobfuscateSignature call"))

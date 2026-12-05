@@ -349,11 +349,12 @@ object TidalService {
                     emptyList()
                 } else {
                     val body = resp.body<TidalSearchResponse>()
-                    hadHttpSuccessResponse = true
                     val data = body.data
                     if (data == null) {
+                        hadTransportOrServerError = true
                         emptyList()
                     } else {
+                        hadHttpSuccessResponse = true
                         data.items.ifEmpty { data.tracks?.items ?: emptyList() }
                             .filter { it.id != 0L && it.title.isNotBlank() }
                     }
@@ -411,11 +412,16 @@ object TidalService {
                     null
                 } else {
                     val data = resp.body<TidalTrackResponse>().data
-                    hadHttpSuccessResponse = true
-                    if (data?.manifest == null) {
-                        Timber.tag(TAG).d("track no manifest on $base id=$trackId mime=${data?.manifestMimeType}")
+                    if (data == null) {
+                        hadTransportOrServerError = true
+                        Timber.tag(TAG).d("track empty data on $base id=$trackId")
+                        null
+                    } else if (data.manifest == null) {
+                        hadHttpSuccessResponse = true
+                        Timber.tag(TAG).d("track no manifest on $base id=$trackId mime=${data.manifestMimeType}")
                         null
                     } else {
+                        hadHttpSuccessResponse = true
                         decodeManifestInfo(data.manifest, data.manifestMimeType)?.let { decoded ->
                             TidalStreamInfo(
                                 url = decoded.url,

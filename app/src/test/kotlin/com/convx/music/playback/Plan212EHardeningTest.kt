@@ -5,6 +5,7 @@
 
 package com.convx.music.playback
 
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import com.convx.music.extensions.togglePlayPause
 import com.convx.music.utils.BotDetectionMitigator
@@ -12,9 +13,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.lang.reflect.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.Locale
 
 class Plan212EHardeningTest {
 
@@ -85,10 +88,20 @@ class Plan212EHardeningTest {
         assertEquals(1, idlePlayer.prepareCalls)
         assertTrue(idlePlayer.playWhenReadyVal)
 
+        val idlePausedPlayer = PlayerRecorder(Player.STATE_IDLE, playWhenReadyVal = false)
+        idlePausedPlayer.proxy.togglePlayPause()
+        assertEquals(1, idlePausedPlayer.prepareCalls)
+        assertTrue(idlePausedPlayer.playWhenReadyVal)
+
         val endedPlayer = PlayerRecorder(Player.STATE_ENDED, playWhenReadyVal = true, mediaItemIndexVal = 3)
         endedPlayer.proxy.togglePlayPause()
         assertEquals(listOf(3 to 0L), endedPlayer.seekCalls)
         assertTrue(endedPlayer.playWhenReadyVal)
+
+        val endedUnsetIndex = PlayerRecorder(Player.STATE_ENDED, playWhenReadyVal = false, mediaItemIndexVal = C.INDEX_UNSET)
+        endedUnsetIndex.proxy.togglePlayPause()
+        assertEquals(listOf(0 to 0L), endedUnsetIndex.seekCalls)
+        assertTrue(endedUnsetIndex.playWhenReadyVal)
 
         val readyPlaying = PlayerRecorder(Player.STATE_READY, playWhenReadyVal = true)
         readyPlaying.proxy.togglePlayPause()
@@ -133,5 +146,64 @@ class Plan212EHardeningTest {
         assertTrue(BotDetectionMitigator.isNetworkOrTimeoutError(wrappedDns))
 
         assertFalse(BotDetectionMitigator.isNetworkOrTimeoutError(RuntimeException("Sign in to confirm you're not a bot")))
+    }
+
+    @Test
+    fun sleepTimerDisplayRemainingGuardsTimeUnsetAndInactiveState() {
+        assertEquals(
+            0L,
+            SleepTimer.computeDisplayRemainingMs(
+                isActive = true,
+                pauseWhenSongEnd = true,
+                playerDurationMs = C.TIME_UNSET,
+                playerPositionMs = 5_000L,
+                timedRemainingMs = 0L,
+            ),
+        )
+        assertEquals(
+            0L,
+            SleepTimer.computeDisplayRemainingMs(
+                isActive = false,
+                pauseWhenSongEnd = false,
+                playerDurationMs = 180_000L,
+                playerPositionMs = 10_000L,
+                timedRemainingMs = 60_000L,
+            ),
+        )
+        assertEquals(
+            120_000L,
+            SleepTimer.computeDisplayRemainingMs(
+                isActive = true,
+                pauseWhenSongEnd = true,
+                playerDurationMs = 180_000L,
+                playerPositionMs = 60_000L,
+                timedRemainingMs = 0L,
+            ),
+        )
+        assertEquals(
+            45_000L,
+            SleepTimer.computeDisplayRemainingMs(
+                isActive = true,
+                pauseWhenSongEnd = false,
+                playerDurationMs = 180_000L,
+                playerPositionMs = 60_000L,
+                timedRemainingMs = 45_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun botDetectionMitigatorUsesLocaleRootUnderTurkishLocale() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("tr", "TR"))
+            assertTrue(BotDetectionMitigator.isPermanentPlayabilityError("VIDEO UNAVAILABLE"))
+            assertTrue(BotDetectionMitigator.isPermanentPlayabilityError("THIS VIDEO IS PRIVATE"))
+            assertTrue(BotDetectionMitigator.isGeoError("NOT_AVAILABLE_IN_THIS_COUNTRY"))
+            assertTrue(BotDetectionMitigator.isBotDetectionError("SIGN IN TO CONFIRM YOU'RE NOT A BOT"))
+            assertTrue(BotDetectionMitigator.isNetworkOrTimeoutError(IOException("TIMED OUT")))
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }

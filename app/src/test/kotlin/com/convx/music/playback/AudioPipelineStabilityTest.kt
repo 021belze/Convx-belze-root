@@ -179,30 +179,81 @@ class AudioPipelineStabilityTest {
         assertEquals(0f, delay.wetMix, 1e-6f)
         assertFalse(delay.frozen)
 
-        // 3. DjTailAudioProcessor: preserves active tape-stop on flush(), stages gapless format, copies trailing bytes.
+        // 3. DjTailAudioProcessor: preserves armed tape-stop across flush(), copies trailing bytes verbatim,
+        //    and resets to passthrough on flush() once a brake has already run/completed.
         val djTail = DjTailAudioProcessor()
-        djTail.configure(AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT))
-        djTail.startTapeStop(500L)
-        djTail.flush() // Must NOT wipe active tape-stop
-        // 16 stereo 16-bit frames (64 bytes) + 2 trailing leftover bytes = 66 bytes total
-        val oddTailInput = ByteBuffer.allocateDirect(66).order(ByteOrder.LITTLE_ENDIAN).apply {
-            repeat(33) { putShort(4_000) }
+        djTail.configure(AudioProcessor.AudioFormat(1_000, 2, C.ENCODING_PCM_16BIT))
+        djTail.startTapeStop(50L) // 50 frames @ 1 kHz
+        djTail.flush() // Armed tape-stop (pendingTapeStopDurationMs > 0) must survive flush()
+        // 60 stereo 16-bit frames (240 bytes) + 2 distinct trailing leftover bytes = 242 bytes total
+        val oddTailInput = ByteBuffer.allocateDirect(242).order(ByteOrder.LITTLE_ENDIAN).apply {
+            for (i in 0 until 60) {
+                val sample = ((i + 1) * 400).coerceAtMost(24_000).toShort()
+                putShort(sample)
+                putShort((-sample).toShort())
+            }
+            put(0x5A.toByte())
+            put(0x3C.toByte())
             flip()
         }
         djTail.queueInput(oddTailInput)
-        assertEquals(66, djTail.getOutput().remaining())
+        val brakedOut = djTail.getOutput().order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(242, brakedOut.remaining())
+        // Last stereo frame (index 59, past the 50-frame brake) must have decayed to silence (0, 0).
+        assertEquals(0.toShort(), brakedOut.getShort(59 * 4))
+        assertEquals(0.toShort(), brakedOut.getShort(59 * 4 + 2))
+        // Trailing non-frame bytes must be preserved verbatim.
+        assertEquals(0x5A.toByte(), brakedOut.get(240))
+        assertEquals(0x3C.toByte(), brakedOut.get(241))
 
-        // Gapless pre-configure keeps active 2ch 16-bit framing until flush() promotes 1ch.
-        djTail.configure(AudioProcessor.AudioFormat(44_100, 1, C.ENCODING_PCM_16BIT))
-        val preFlushBuf = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN).apply {
-            repeat(4) { putShort(1_000) }
+        // After brake completed (pendingTapeStopDurationMs == 0), flush() must reset back to Mode.OFF passthrough
+        // instead of emitting permanent silence.
+        djTail.flush()
+        val afterFlushInput = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(10_000)
+            putShort(-10_000)
+            putShort(5_000)
+            putShort(-5_000)
+            flip()
+        }
+        djTail.queueInput(afterFlushInput)
+        val passthroughOut = djTail.getOutput().order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(8, passthroughOut.remaining())
+        assertEquals(10_000.toShort(), passthroughOut.getShort(0))
+        assertEquals((-10_000).toShort(), passthroughOut.getShort(2))
+
+        // Gapless pre-configure keeps active 2ch 16-bit framing (4 bytes/frame) until flush() promotes 1ch mono (2 bytes/frame).
+        djTail.configure(AudioProcessor.AudioFormat(1_000, 1, C.ENCODING_PCM_16BIT))
+        djTail.startTapeStop(1L) // 1 frame @ 1 kHz; active format must still be 2ch before flush()
+        val preFlushBuf = ByteBuffer.allocateDirect(6).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(1_000)
+            putShort(-1_000)
+            // Bytes 4..5 are non-frame trailing bytes under 2ch (4 bytes/frame), so copied verbatim.
+            put(0x5A.toByte())
+            put(0x3C.toByte())
             flip()
         }
         djTail.queueInput(preFlushBuf)
-        assertEquals(8, djTail.getOutput().remaining())
-        djTail.flush()
+        val preFlushOut = djTail.getOutput().order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(6, preFlushOut.remaining())
+        assertEquals(0x5A.toByte(), preFlushOut.get(4))
+        assertEquals(0x3C.toByte(), preFlushOut.get(5))
 
-        // 4. SilenceDetector & LosslessStallWatchdog honor cross-thread resetRequested flag on queueInput().
+        // Arm a fresh 1ms (1-frame) brake across flush(), which promotes pending 1ch mono (2 bytes/frame).
+        djTail.startTapeStop(1L)
+        djTail.flush()
+        val monoBuf = ByteBuffer.allocateDirect(6).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(2_000)
+            putShort(3_000)
+            putShort(4_000) // Frame index 2 (past 1-frame mono brake) must decay to silence (0).
+            flip()
+        }
+        djTail.queueInput(monoBuf)
+        val monoOut = djTail.getOutput().order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(6, monoOut.remaining())
+        assertEquals(0.toShort(), monoOut.getShort(4))
+
+        // 4. SilenceDetector & LosslessStallWatchdog honor cross-thread reset cleanly.
         var silenceHits = 0
         val silence = SilenceDetectorAudioProcessor(minSilenceDurationUs = 100_000L) {
             silenceHits++
@@ -211,10 +262,14 @@ class AudioPipelineStabilityTest {
         val zeroBuf150ms = ByteBuffer.allocateDirect(300).order(ByteOrder.LITTLE_ENDIAN) // 150 frames @ 1kHz
         silence.queueInput(zeroBuf150ms)
         assertEquals(1, silenceHits)
+        assertTrue(silence.isCurrentlySilent())
         silence.resetTracking()
+        // Must immediately read false right after resetTracking(), before next queueInput().
+        assertFalse(silence.isCurrentlySilent())
         zeroBuf150ms.position(0)
         silence.queueInput(zeroBuf150ms)
         assertEquals(2, silenceHits)
+        assertTrue(silence.isCurrentlySilent())
 
         var stallHits = 0
         val watchdog = LosslessStallWatchdogAudioProcessor(minStallDurationUs = 100_000L) {

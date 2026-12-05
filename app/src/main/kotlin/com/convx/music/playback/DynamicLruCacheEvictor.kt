@@ -50,7 +50,7 @@ class DynamicLruCacheEvictor(
 
     override fun onStartFile(cache: Cache, key: String, position: Long, length: Long) {
         val required = if (length == C.LENGTH_UNSET.toLong()) 0L else length
-        evictCache(cache, required, persistentProtectedMediaIds)
+        evictCache(cache, required)
     }
 
     override fun onSpanAdded(cache: Cache, span: CacheSpan) {
@@ -59,7 +59,7 @@ class DynamicLruCacheEvictor(
                 currentSize += span.length
             }
         }
-        evictCache(cache, 0L, persistentProtectedMediaIds)
+        evictCache(cache, 0L)
     }
 
     private fun removeSpanLocked(span: CacheSpan): CacheSpan? {
@@ -90,12 +90,7 @@ class DynamicLruCacheEvictor(
 
     fun updateMaxBytes(cache: Cache, newMaxBytes: Long, protectedMediaId: String? = null) {
         maxBytes = newMaxBytes
-        val effectiveProtected = if (protectedMediaId.isNullOrBlank()) {
-            persistentProtectedMediaIds
-        } else {
-            persistentProtectedMediaIds + protectedMediaId
-        }
-        evictCache(cache, 0L, effectiveProtected)
+        evictCache(cache, 0L, extraProtectedMediaId = protectedMediaId)
     }
 
     private fun isProtectedKey(key: String, protectedMediaIds: Set<String>): Boolean {
@@ -105,16 +100,21 @@ class DynamicLruCacheEvictor(
         }
     }
 
-    private fun evictCache(cache: Cache, requiredSpace: Long, protectedMediaIds: Set<String>) {
-        val limit = maxBytes
-        if (limit < 0L) return
-
+    private fun evictCache(cache: Cache, requiredSpace: Long, extraProtectedMediaId: String? = null) {
         while (true) {
+            val limit = maxBytes
+            if (limit < 0L) break
+            val currentProtected = persistentProtectedMediaIds
+            val effectiveProtected = if (extraProtectedMediaId.isNullOrBlank()) {
+                currentProtected
+            } else {
+                currentProtected + extraProtectedMediaId
+            }
             val candidate = synchronized(lock) {
                 if (currentSize + requiredSpace <= limit || leastRecentlyUsed.isEmpty()) {
                     null
                 } else {
-                    leastRecentlyUsed.firstOrNull { !isProtectedKey(it.key, protectedMediaIds) }
+                    leastRecentlyUsed.firstOrNull { !isProtectedKey(it.key, effectiveProtected) }
                 }
             } ?: break
             runCatching { cache.removeSpan(candidate) }

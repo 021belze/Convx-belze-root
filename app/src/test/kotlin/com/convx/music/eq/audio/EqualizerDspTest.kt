@@ -203,24 +203,40 @@ class EqualizerDspTest {
     fun concurrentBiquadUpdatesYieldFiniteOutputsAndPreampOnlyProfileIsNotBypassed() {
         val filter = BiquadFilter(48_000, 1_000.0, 6.0, 1.41, FilterType.PK)
         val errors = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val writerReady = java.util.concurrent.CountDownLatch(1)
+        val startGate = java.util.concurrent.CountDownLatch(1)
         val writer = Thread {
+            writerReady.countDown()
+            startGate.await()
             runCatching {
-                for (i in 0 until 2_000) {
-                    val freq = 200.0 + (i % 20) * 400.0
+                for (i in 0 until 4_000) {
+                    val freq = 1_000.0 + (i % 8) * 150.0
                     val gain = ((i % 13) - 6).toDouble()
                     filter.updateParameters(48_000, freq, gain, 1.41, FilterType.PK)
                 }
             }.onFailure { errors.compareAndSet(null, it) }
         }
         writer.start()
+        assertTrue(writerReady.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        startGate.countDown()
+        var modifiedCount = 0
         for (i in 0 until 20_000) {
-            val l = filter.processLeft(sin(2.0 * PI * 1_000.0 * i / 48_000.0) * 0.25)
-            val r = filter.processRight(sin(2.0 * PI * 2_000.0 * i / 48_000.0) * 0.25)
+            val inL = sin(2.0 * PI * 1_000.0 * i / 48_000.0) * 0.25
+            val inR = sin(2.0 * PI * 2_000.0 * i / 48_000.0) * 0.25
+            val l = filter.processLeft(inL)
+            val r = filter.processRight(inR)
             assertTrue("Non-finite left sample at $i", l.isFinite())
             assertTrue("Non-finite right sample at $i", r.isFinite())
+            assertTrue("Exploding left sample $l at $i", abs(l) < 10.0)
+            assertTrue("Exploding right sample $r at $i", abs(r) < 10.0)
+            if (abs(l - inL) > 1e-4 || abs(r - inR) > 1e-4) {
+                modifiedCount++
+            }
         }
         writer.join(5_000)
+        assertFalse("Writer thread did not finish in time", writer.isAlive)
         assertEquals(null, errors.get())
+        assertTrue("Expected real filtered samples, got $modifiedCount", modifiedCount > 100)
 
         // Preamp-only profile (0 filter bands, -6 dB preamp) must still attenuate (~0.5x) instead of bypassing.
         val processor = CustomEqualizerAudioProcessor()

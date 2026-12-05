@@ -130,7 +130,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
@@ -395,16 +394,10 @@ fun Queue(
     LaunchedEffect(sleepTimerEnabled) {
         if (sleepTimerEnabled) {
             while (isActive) {
-                sleepTimerTimeLeft = if (playerConnection.service.sleepTimer.pauseWhenSongEnd) {
-                    val dur = playerConnection.player.duration
-                    if (dur != C.TIME_UNSET && dur > 0L) {
-                        (dur - playerConnection.player.currentPosition).coerceAtLeast(0L)
-                    } else {
-                        0L
-                    }
-                } else {
-                    playerConnection.service.sleepTimer.remainingTimeMs()
-                }
+                sleepTimerTimeLeft = playerConnection.service.sleepTimer.displayRemainingMs(
+                    playerDurationMs = playerConnection.player.duration,
+                    playerPositionMs = playerConnection.player.currentPosition,
+                )
                 delay(1000L)
             }
         } else {

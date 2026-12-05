@@ -48,8 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
 import com.convx.music.playback.ExoDownloadService
-import coil3.SingletonImageLoader
-import coil3.annotation.DelicateCoilApi
 import coil3.annotation.ExperimentalCoilApi
 import coil3.imageLoader
 import com.convx.music.LocalDatabase
@@ -74,7 +72,7 @@ import kotlinx.coroutines.launch
 import okio.ByteString.Companion.encodeUtf8
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalCoilApi::class, ExperimentalMaterial3Api::class, DelicateCoilApi::class)
+@OptIn(ExperimentalCoilApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun StorageSettings(
     navController: NavController,
@@ -159,18 +157,13 @@ fun StorageSettings(
     fun applyMaxImageCacheSize(newValue: Int) {
         if (newValue == maxImageCacheSize) return
         onMaxImageCacheSizeChange(newValue)
-        (context.applicationContext as? com.convx.music.App)?.updateCachedCoilCacheSize(newValue)
-        val oldLoader = context.imageLoader
-        SingletonImageLoader.reset()
-        cacheGeneration++
-        coroutineScope.launch(Dispatchers.IO) {
-            if (newValue == 0) {
-                runCatching { oldLoader.diskCache?.clear() }
+        val app = context.applicationContext as? com.convx.music.App
+        if (app != null) {
+            app.applyImageCacheSize(newValue) {
+                cacheGeneration++
             }
-            runCatching { oldLoader.shutdown() }
-            if (newValue == 0) {
-                runCatching { context.filesDir.resolve("coil").deleteRecursively() }
-            }
+        } else {
+            cacheGeneration++
         }
     }
 
@@ -244,13 +237,20 @@ fun StorageSettings(
             title = stringResource(R.string.clear_image_cache),
             onDismiss = { clearImageCacheDialog = false },
             onConfirm = {
-                coroutineScope.launch(Dispatchers.IO) {
-                    if (imageDiskCache != null) {
-                        imageDiskCache.clear()
-                    } else {
-                        context.filesDir.resolve("coil").deleteRecursively()
+                val app = context.applicationContext as? com.convx.music.App
+                if (app != null) {
+                    app.clearImageCache { updatedSize ->
+                        imageCacheSize = updatedSize
                     }
-                    imageCacheSize = tryOrNull { imageDiskCache?.size } ?: 0L
+                } else {
+                    coroutineScope.launch(Dispatchers.IO) {
+                        if (imageDiskCache != null) {
+                            runCatching { imageDiskCache.clear() }
+                        } else {
+                            runCatching { context.filesDir.resolve("coil").deleteRecursively() }
+                        }
+                        imageCacheSize = tryOrNull { imageDiskCache?.size } ?: 0L
+                    }
                 }
                 clearImageCacheDialog = false
             },
@@ -414,17 +414,28 @@ fun StorageSettings(
                     description = {
                         val imageCacheValues =
                             remember { listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192) }
+                        val committedIndex = imageCacheValues.indexOf(maxImageCacheSize).coerceAtLeast(0)
+                        var sliderIndex by remember(maxImageCacheSize) {
+                            androidx.compose.runtime.mutableFloatStateOf(committedIndex.toFloat())
+                        }
+                        val previewValue = imageCacheValues[
+                            sliderIndex.roundToInt().coerceIn(0, imageCacheValues.lastIndex)
+                        ]
                         Column {
                             Text(
-                                text = when (maxImageCacheSize) {
+                                text = when (previewValue) {
                                     0 -> stringResource(R.string.disable)
-                                    else -> formatFileSize(maxImageCacheSize * 1024 * 1024L)
+                                    else -> formatFileSize(previewValue * 1024 * 1024L)
                                 }
                             )
                             Slider(
-                                value = imageCacheValues.indexOf(maxImageCacheSize).toFloat(),
-                                onValueChange = {
-                                    val newValue = imageCacheValues[it.roundToInt()]
+                                value = sliderIndex,
+                                onValueChange = { sliderIndex = it },
+                                onValueChangeFinished = {
+                                    val newValue = imageCacheValues[
+                                        sliderIndex.roundToInt().coerceIn(0, imageCacheValues.lastIndex)
+                                    ]
+                                    if (newValue == maxImageCacheSize) return@Slider
                                     val newLimitInBytes = newValue * 1024 * 1024L
 
                                     if (newLimitInBytes < imageCacheSize) {
@@ -432,6 +443,7 @@ fun StorageSettings(
                                         cacheType = imageCacheString
                                         onConfirmAction = { applyMaxImageCacheSize(newValue) }
                                         showCacheWarningDialog = true
+                                        sliderIndex = committedIndex.toFloat()
                                     } else {
                                         applyMaxImageCacheSize(newValue)
                                     }

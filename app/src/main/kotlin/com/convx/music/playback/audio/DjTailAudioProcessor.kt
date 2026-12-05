@@ -254,6 +254,12 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         } else {
             activeFormat
         }
+        if (pendingTapeStopDurationMs <= 0L) {
+            mode = Mode.OFF
+            tapeRate = 1.0
+            tapeDecayPerFrame = 0.0
+            readPosition = 0.0
+        }
         promoteFormat(target)
     }
 
@@ -263,6 +269,9 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         hasPendingFormat = false
         mode = Mode.OFF
         pendingTapeStopDurationMs = 0L
+        tapeRate = 1.0
+        tapeDecayPerFrame = 0.0
+        readPosition = 0.0
         channels = 0
         sampleRate = 0
         encoding = C.ENCODING_INVALID

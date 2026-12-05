@@ -218,13 +218,14 @@ fun PlayerQuickPopoverContent(
     LaunchedEffect(sleepTimerActive, sleepTimer?.triggerTime, sleepTimer?.pauseWhenSongEnd) {
         if (sleepTimerActive && sleepTimer != null) {
             while (isActive) {
-                sleepTimerTimeLeft = if (sleepTimer.pauseWhenSongEnd) {
-                    (playerConnection.player.duration - playerConnection.player.currentPosition).coerceAtLeast(0L)
-                } else {
-                    (sleepTimer.triggerTime - System.currentTimeMillis()).coerceAtLeast(0L)
-                }
+                sleepTimerTimeLeft = sleepTimer.displayRemainingMs(
+                    playerDurationMs = playerConnection.player.duration,
+                    playerPositionMs = playerConnection.player.currentPosition,
+                )
                 delay(1000L)
             }
+        } else {
+            sleepTimerTimeLeft = 0L
         }
     }
 

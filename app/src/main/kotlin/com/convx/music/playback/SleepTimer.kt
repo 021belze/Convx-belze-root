@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +43,36 @@ class SleepTimer(
             0L
         }
 
+    fun displayRemainingMs(playerDurationMs: Long, playerPositionMs: Long): Long =
+        computeDisplayRemainingMs(
+            isActive = isActive,
+            pauseWhenSongEnd = pauseWhenSongEnd,
+            playerDurationMs = playerDurationMs,
+            playerPositionMs = playerPositionMs,
+            timedRemainingMs = remainingTimeMs(),
+        )
+
+    companion object {
+        fun computeDisplayRemainingMs(
+            isActive: Boolean,
+            pauseWhenSongEnd: Boolean,
+            playerDurationMs: Long,
+            playerPositionMs: Long,
+            timedRemainingMs: Long,
+        ): Long {
+            if (!isActive) return 0L
+            return if (pauseWhenSongEnd) {
+                if (playerDurationMs != C.TIME_UNSET && playerDurationMs > 0L) {
+                    (playerDurationMs - playerPositionMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+            } else {
+                timedRemainingMs.coerceAtLeast(0L)
+            }
+        }
+    }
+
     private fun pausePlayback() {
         onPausePlayback?.invoke() ?: player.pause()
     }
@@ -56,23 +87,38 @@ class SleepTimer(
         } else if (minute <= 0) {
             clear()
         } else {
-            pauseWhenSongEnd = false
-            val durationMs = minute.minutes.inWholeMilliseconds
-            val deadline = android.os.SystemClock.elapsedRealtime() + durationMs
-            elapsedDeadlineMs = deadline
-            triggerTime = System.currentTimeMillis() + durationMs
-            sleepTimerJob =
-                scope.launch {
-                    while (true) {
-                        val remainingMs = deadline - android.os.SystemClock.elapsedRealtime()
-                        if (remainingMs <= 0L) break
-                        delay(minOf(remainingMs, 30_000L))
-                    }
-                    elapsedDeadlineMs = -1L
-                    triggerTime = -1L
-                    pausePlayback()
-                }
+            scheduleTimedDuration(minute.minutes.inWholeMilliseconds)
         }
+    }
+
+    fun extendByMinutes(extraMinutes: Int) {
+        if (extraMinutes <= 0) return
+        val newDurationMs = remainingTimeMs() + extraMinutes.minutes.inWholeMilliseconds
+        scheduleTimedDuration(newDurationMs)
+    }
+
+    private fun scheduleTimedDuration(durationMs: Long) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        if (durationMs <= 0L) {
+            clear()
+            return
+        }
+        pauseWhenSongEnd = false
+        val deadline = android.os.SystemClock.elapsedRealtime() + durationMs
+        elapsedDeadlineMs = deadline
+        triggerTime = System.currentTimeMillis() + durationMs
+        sleepTimerJob =
+            scope.launch {
+                while (true) {
+                    val remainingMs = deadline - android.os.SystemClock.elapsedRealtime()
+                    if (remainingMs <= 0L) break
+                    delay(minOf(remainingMs, 30_000L))
+                }
+                elapsedDeadlineMs = -1L
+                triggerTime = -1L
+                pausePlayback()
+            }
     }
 
     /**

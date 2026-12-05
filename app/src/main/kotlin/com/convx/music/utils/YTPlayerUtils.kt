@@ -370,6 +370,8 @@ object YTPlayerUtils {
                         }
                         val actualSampleRate = streamInfo.sampleRate ?: 44100
                         val actualBitrate = when {
+                            normalizedMime.contains("flac", ignoreCase = true) ->
+                                if (actualSampleRate >= 88_200 || (streamInfo.bitDepth ?: 16) >= 24) 2_822_000 else 1_411_000
                             normalizedMime.contains("mp4", ignoreCase = true) || normalizedMime.contains("aac", ignoreCase = true) -> 320_000
                             actualSampleRate >= 88_200 || (streamInfo.bitDepth ?: 16) >= 24 -> 2_822_000
                             else -> 1_411_000
@@ -515,6 +517,7 @@ object YTPlayerUtils {
                 try {
                     val result = YouTube.player(videoId, playlistId, MAIN_CLIENT, signatureTimestampFor(MAIN_CLIENT), poToken?.playerRequestPoToken)
                     result.exceptionOrNull()?.let { err ->
+                        if (err is CancellationException) throw err
                         lastTransportError = err
                     }
                     result.getOrNull()
@@ -530,10 +533,14 @@ object YTPlayerUtils {
                 if (isLoggedIn) {
                     Timber.tag(logTag).d("Fetching metadata from METADATA_CLIENT (WEB_REMIX) for authenticated tracking")
                     try {
-                        YouTube.player(
+                        val metaResult = YouTube.player(
                             videoId, playlistId, METADATA_CLIENT,
                             signatureTimestamp = null, poToken = null
-                        ).getOrNull().also { response ->
+                        )
+                        metaResult.exceptionOrNull()?.let { err ->
+                            if (err is CancellationException) throw err
+                        }
+                        metaResult.getOrNull().also { response ->
                             Timber.tag(logTag).d("Metadata response obtained: ${response?.playabilityStatus?.status}")
                         }
                     } catch (e: CancellationException) {
@@ -574,7 +581,11 @@ object YTPlayerUtils {
             // Age-restricted: use WEB_CREATOR directly (no NewPipe needed from here)
             Timber.tag(logTag).d("Age-restricted detected, using WEB_CREATOR")
             Timber.tag(TAG).i("Age-restricted: using WEB_CREATOR for videoId=$videoId")
-            val creatorResponse = YouTube.player(videoId, playlistId, WEB_CREATOR, null, null).getOrNull()
+            val creatorResult = YouTube.player(videoId, playlistId, WEB_CREATOR, null, null)
+            creatorResult.exceptionOrNull()?.let { err ->
+                if (err is CancellationException) throw err
+            }
+            val creatorResponse = creatorResult.getOrNull()
             if (creatorResponse?.playabilityStatus?.status == "OK") {
                 Timber.tag(logTag).d("WEB_CREATOR works for age-restricted content")
                 mainPlayerResponse = creatorResponse
@@ -687,6 +698,7 @@ object YTPlayerUtils {
                     if (wasOriginallyAgeRestricted) null else signatureTimestampFor(client)
                 val fallbackResult = YouTube.player(videoId, playlistId, client, clientSigTimestamp, clientPoToken)
                 fallbackResult.exceptionOrNull()?.let { err ->
+                    if (err is CancellationException) throw err
                     lastTransportError = err
                 }
                 streamPlayerResponse = fallbackResult.getOrNull()
@@ -903,10 +915,6 @@ object YTPlayerUtils {
                     if (status == "LOGIN_REQUIRED" && client != WEB_REMIX && isLoggedIn) {
                         nonWebRemixLoginRequiredCount.incrementAndGet()
                     }
-                    if (isPermanent) {
-                        PlaybackLogManager.log(PlaybackLogLevel.WARNING, "Client failed (permanent): ${client.clientName}", "$status: ${reason ?: "No reason"}")
-                        break
-                    }
                 }
                 val logStatus = status ?: "Unknown"
                 val logReason = reason ?: "No reason"
@@ -918,14 +926,14 @@ object YTPlayerUtils {
         if (!resolvedSuccess) {
             if (lastStreamFailureReason != null) {
                 Timber.tag(logTag).e("Stream resolution failed after OK response: $lastStreamFailureReason")
-                throw Exception(lastStreamFailureReason, lastTransportError)
+                throw Exception(lastStreamFailureReason)
             }
             if (lastPlayabilityStatus != null && lastPlayabilityStatus != "OK") {
                 val errorReason = lastPlayabilityReason ?: lastPlayabilityStatus
                 Timber.tag(logTag).e("Playability status not OK ($lastPlayabilityStatus): $errorReason")
                 throw PlaybackException(
                     errorReason,
-                    lastTransportError,
+                    null,
                     PlaybackException.ERROR_CODE_REMOTE_ERROR
                 )
             }

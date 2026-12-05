@@ -2,6 +2,7 @@ package com.convx.music.utils.tidal
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -61,8 +62,23 @@ class TidalServiceTest {
         assertEquals("audio/mp4", decoded?.mimeType)
         assertEquals("mp4a.40.2", decoded?.codecs)
 
+        val mp4FlacManifest = b64("""{"mimeType":"audio/mp4","codecs":"flac","urls":["$url"]}""")
+        val decodedMp4Flac = TidalService.decodeManifestInfo(mp4FlacManifest, "application/vnd.tidal.bts")
+        assertEquals("audio/mp4", decodedMp4Flac?.mimeType)
+        assertEquals("flac", decodedMp4Flac?.codecs)
+
+        val blankCodecManifest = b64("""{"mimeType":"audio/flac","codecs":"  ","urls":["$url"]}""")
+        val decodedBlank = TidalService.decodeManifestInfo(blankCodecManifest, "application/vnd.tidal.bts")
+        assertNotNull(decodedBlank)
+        assertNull(decodedBlank?.codecs)
+
         TidalService.resetCircuitBreaker()
         try {
+            // Non-5xx/404 misses (neither HTTP success nor server/transport error) must not trip breaker.
+            TidalService.recordOutcome(hadHttpSuccessResponse = false, hadTransportOrServerError = false)
+            TidalService.recordOutcome(hadHttpSuccessResponse = false, hadTransportOrServerError = false)
+            assertFalse(TidalService.isCircuitOpen())
+
             TidalService.recordOutcome(hadHttpSuccessResponse = false, hadTransportOrServerError = true)
             assertFalse(TidalService.isCircuitOpen())
             TidalService.recordOutcome(hadHttpSuccessResponse = false, hadTransportOrServerError = true)
