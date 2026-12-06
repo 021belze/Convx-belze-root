@@ -27,6 +27,8 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
 
     private enum class Mode { OFF, TAPE_STOP }
 
+    private val stateLock = Any()
+
     @Volatile
     private var mode = Mode.OFF
 
@@ -55,13 +57,17 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
     /** Slow the track to a standstill over [durationMs], pitch falling with it. */
     fun startTapeStop(durationMs: Long) {
         if (durationMs <= 0L) return
-        pendingTapeStopDurationMs = durationMs
-        mode = Mode.TAPE_STOP
+        synchronized(stateLock) {
+            pendingTapeStopDurationMs = durationMs
+            mode = Mode.TAPE_STOP
+        }
     }
 
     fun stop() {
-        pendingTapeStopDurationMs = 0L
-        mode = Mode.OFF
+        synchronized(stateLock) {
+            pendingTapeStopDurationMs = 0L
+            mode = Mode.OFF
+        }
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -133,16 +139,26 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         }
         val frameCount = remaining / frameSize
 
-        when (mode) {
+        val (currentMode, triggerMs) = synchronized(stateLock) {
+            val activeMode = mode
+            val pendingMs = if (activeMode == Mode.TAPE_STOP && pendingTapeStopDurationMs > 0L) {
+                val ms = pendingTapeStopDurationMs
+                pendingTapeStopDurationMs = 0L
+                ms
+            } else {
+                0L
+            }
+            activeMode to pendingMs
+        }
+
+        when (currentMode) {
             Mode.OFF -> {
                 output.put(inputBuffer)
                 output.flip()
                 return
             }
             Mode.TAPE_STOP -> {
-                val triggerMs = pendingTapeStopDurationMs
                 if (triggerMs > 0L) {
-                    pendingTapeStopDurationMs = 0L
                     val frames = ((triggerMs * sampleRate) / 1000L).coerceAtLeast(1L)
                     tapeRate = 1.0
                     // Linear rate decay: the pitch drop a listener expects from a turntable
@@ -254,8 +270,15 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         } else {
             activeFormat
         }
-        if (pendingTapeStopDurationMs <= 0L) {
-            mode = Mode.OFF
+        val resetTapeState = synchronized(stateLock) {
+            if (pendingTapeStopDurationMs <= 0L) {
+                mode = Mode.OFF
+                true
+            } else {
+                false
+            }
+        }
+        if (resetTapeState) {
             tapeRate = 1.0
             tapeDecayPerFrame = 0.0
             readPosition = 0.0
@@ -267,8 +290,10 @@ class DjTailAudioProcessor : BaseAudioProcessor() {
         activeFormat = AudioProcessor.AudioFormat.NOT_SET
         pendingFormat = AudioProcessor.AudioFormat.NOT_SET
         hasPendingFormat = false
-        mode = Mode.OFF
-        pendingTapeStopDurationMs = 0L
+        synchronized(stateLock) {
+            mode = Mode.OFF
+            pendingTapeStopDurationMs = 0L
+        }
         tapeRate = 1.0
         tapeDecayPerFrame = 0.0
         readPosition = 0.0

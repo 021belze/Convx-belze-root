@@ -147,7 +147,11 @@ fun OldPlayerMenu(
         mutableLongStateOf(0L)
     }
 
-    LaunchedEffect(sleepTimerEnabled) {
+    LaunchedEffect(
+        sleepTimerEnabled,
+        playerConnection.service.sleepTimer.triggerTime,
+        playerConnection.service.sleepTimer.pauseWhenSongEnd,
+    ) {
         if (sleepTimerEnabled) {
             while (isActive) {
                 sleepTimerTimeLeft = playerConnection.service.sleepTimer.displayRemainingMs(

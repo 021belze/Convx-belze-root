@@ -135,3 +135,6 @@ merge_strings.py
 stitch_lucid_glass_music/
 app/arm64Gms
 Convx_GitHub_Analytics.xlsx
+
+# Local agent skills (Convx workspace only)
+.agents/

@@ -901,14 +901,11 @@ object YTPlayerUtils {
                 val status = streamPlayerResponse?.playabilityStatus?.status
                 val reason = streamPlayerResponse?.playabilityStatus?.reason
                 if (status != null) {
-                    val isPermanent = BotDetectionMitigator.isPermanentPlayabilityError(reason)
-                    val isImportantPrev = BotDetectionMitigator.isGeoError(lastPlayabilityReason) ||
-                        BotDetectionMitigator.isPermanentPlayabilityError(lastPlayabilityReason) ||
-                        lastPlayabilityStatus in listOf("AGE_CHECK_REQUIRED", "AGE_VERIFICATION_REQUIRED", "CONTENT_CHECK_REQUIRED")
-                    val isNewGeneric = status in listOf("LOGIN_REQUIRED", "UNPLAYABLE", "ERROR") &&
-                        !BotDetectionMitigator.isGeoError(reason) &&
-                        !isPermanent
-                    if (!isImportantPrev || !isNewGeneric) {
+                    val newPriority = BotDetectionMitigator.playabilityPriority(status, reason)
+                    val prevPriority = BotDetectionMitigator.playabilityPriority(lastPlayabilityStatus, lastPlayabilityReason)
+                    val shouldUpdate = newPriority > prevPriority ||
+                        (newPriority == prevPriority && lastPlayabilityReason.isNullOrBlank() && !reason.isNullOrBlank())
+                    if (shouldUpdate) {
                         lastPlayabilityStatus = status
                         lastPlayabilityReason = reason
                     }

@@ -2013,102 +2013,84 @@ class MusicService :
     private suspend fun restorePersistedQueueForResumption(): MediaItemsWithStartPosition? {
         if (!dataStore.get(PersistentQueueKey, true)) return null
         playerInitialized.first { it }
-        val earlyState = withContext(Dispatchers.Main) {
-            if (player.mediaItemCount > 0) {
-                return@withContext Triple(
-                    true,
-                    null as Job?,
-                    MediaItemsWithStartPosition(
-                        player.mediaItems,
-                        player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1),
-                        player.currentPosition.coerceAtLeast(0L),
-                    ),
-                )
-            }
-            val activeJob = playQueueJob
-            if (activeJob?.isActive == true && currentQueue !== EmptyQueue) {
-                // Honor an in-flight queue load (either user-initiated or cold-start restore)
-                // by awaiting it and requesting playback once ready instead of cancelling it.
-                pendingPlayOnQueueRestore = true
-                return@withContext Triple(true, activeJob, null)
-            }
-            startupQueueRestoreJob?.cancel()
-            startupQueueRestoreJob = null
-            Triple(false, null, null)
-        }
-        if (earlyState.first) {
-            earlyState.second?.join()
-            return earlyState.third ?: withContext(Dispatchers.Main) {
-                if (!isServiceDestroyed && player.mediaItemCount > 0) {
-                    MediaItemsWithStartPosition(
-                        player.mediaItems,
-                        player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1),
-                        player.currentPosition.coerceAtLeast(0L),
-                    )
-                } else {
-                    null
+
+        suspend fun awaitActiveQueueOrReturnLoaded(): MediaItemsWithStartPosition? {
+            while (true) {
+                val (loaded, jobToAwait) = withContext(Dispatchers.Main) {
+                    if (isServiceDestroyed) return@withContext Pair(null as MediaItemsWithStartPosition?, null as Job?)
+                    if (player.mediaItemCount > 0) {
+                        return@withContext Pair(
+                            MediaItemsWithStartPosition(
+                                player.mediaItems,
+                                player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1),
+                                player.currentPosition.coerceAtLeast(0L),
+                            ),
+                            null,
+                        )
+                    }
+                    // Await an in-flight queue load or startup restore instead of cancelling it, so
+                    // both SystemUI getRecentMediaItem and Bluetooth Play see a consistent player + currentQueue.
+                    val inFlight = playQueueJob?.takeIf { it.isActive }
+                        ?: startupQueueRestoreJob?.takeIf { it.isActive }
+                    Pair(null, inFlight)
                 }
+                if (loaded != null) return loaded
+                if (jobToAwait != null) {
+                    jobToAwait.join()
+                    continue
+                }
+                return null
             }
         }
+
+        awaitActiveQueueOrReturnLoaded()?.let { return it }
 
         val (restoredQueue, restoredAutomix, restoredState) = loadPersistedQueueSnapshot()
         if (restoredQueue == null || restoredQueue.items.isEmpty()) return null
 
-        val postSnapshotState = withContext(Dispatchers.Main) {
-            if (isServiceDestroyed) return@withContext Pair(null as Job?, null as MediaItemsWithStartPosition?)
-            if (player.mediaItemCount > 0) {
-                return@withContext Pair(
-                    null,
-                    MediaItemsWithStartPosition(
-                        player.mediaItems,
-                        player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1),
-                        player.currentPosition.coerceAtLeast(0L),
-                    ),
-                )
-            }
-            val activeJob = playQueueJob
-            if (activeJob?.isActive == true && currentQueue !== EmptyQueue) {
-                pendingPlayOnQueueRestore = true
-                return@withContext Pair(activeJob, null)
-            }
-            if (currentQueue !== EmptyQueue) {
-                return@withContext Pair(null, null)
-            }
-            if (restoredState != null && restoredState.volume > 0f) {
-                playerVolume.value = restoredState.volume.coerceAtLeast(0f).coerceAtMost(1f)
-            }
-            if (restoredAutomix != null) {
-                runCatching {
-                    automixItems.value = restoredAutomix.items.map { it.toMediaItem() }
-                }
-            }
-            val queue = restoredQueue.toQueue()
-            currentQueue = queue
-            queueTitle = restoredQueue.title
-            val items = restoredQueue.items.map { it.toMediaItem() }
-            originalQueueSize = items.size
-            val targetIndex = (restoredState?.currentMediaItemIndex?.takeIf { it >= 0 }
-                ?: restoredQueue.mediaItemIndex).coerceIn(0, items.lastIndex)
-            val targetPos = (restoredState?.currentPosition?.coerceAtLeast(0L)
-                ?: restoredQueue.position.coerceAtLeast(0L))
-            Pair(null, MediaItemsWithStartPosition(items, targetIndex, targetPos))
-        }
-        val awaitedJob = postSnapshotState.first
-        if (awaitedJob != null) {
-            awaitedJob.join()
-            return withContext(Dispatchers.Main) {
-                if (!isServiceDestroyed && player.mediaItemCount > 0) {
-                    MediaItemsWithStartPosition(
-                        player.mediaItems,
-                        player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1),
-                        player.currentPosition.coerceAtLeast(0L),
+        while (true) {
+            val (result, lateJob) = withContext(Dispatchers.Main) {
+                if (isServiceDestroyed) return@withContext Pair(null as MediaItemsWithStartPosition?, null as Job?)
+                if (player.mediaItemCount > 0) {
+                    return@withContext Pair(
+                        MediaItemsWithStartPosition(
+                            player.mediaItems,
+                            player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1),
+                            player.currentPosition.coerceAtLeast(0L),
+                        ),
+                        null,
                     )
-                } else {
-                    null
                 }
+                val inFlight = playQueueJob?.takeIf { it.isActive }
+                    ?: startupQueueRestoreJob?.takeIf { it.isActive }
+                if (inFlight != null) {
+                    return@withContext Pair(null, inFlight)
+                }
+                if (restoredState != null && restoredState.volume > 0f) {
+                    playerVolume.value = restoredState.volume.coerceAtLeast(0f).coerceAtMost(1f)
+                }
+                if (restoredAutomix != null) {
+                    runCatching {
+                        automixItems.value = restoredAutomix.items.map { it.toMediaItem() }
+                    }
+                }
+                val queue = restoredQueue.toQueue()
+                currentQueue = queue
+                queueTitle = restoredQueue.title
+                val items = restoredQueue.items.map { it.toMediaItem() }
+                originalQueueSize = items.size
+                val targetIndex = (restoredState?.currentMediaItemIndex?.takeIf { it >= 0 }
+                    ?: restoredQueue.mediaItemIndex).coerceIn(0, items.lastIndex)
+                val targetPos = (restoredState?.currentPosition?.coerceAtLeast(0L)
+                    ?: restoredQueue.position.coerceAtLeast(0L))
+                Pair(MediaItemsWithStartPosition(items, targetIndex, targetPos), null)
             }
+            if (lateJob != null) {
+                lateJob.join()
+                continue
+            }
+            return result
         }
-        return postSnapshotState.second
     }
 
     private fun clearPersistedQueueFiles() {
@@ -3072,8 +3054,9 @@ class MusicService :
         }
         syncEvictorProtectedMediaIds()
         if (releaseDisabledPreviousSong && previousActiveSongId != null) {
+            val gen = cachePolicyGeneration.get()
             cachePolicyScope.launch {
-                if (!isSongCacheDisabled || currentMaxSongCacheBytes != 0L) return@launch
+                if (cachePolicyGeneration.get() != gen || !isSongCacheDisabled || currentMaxSongCacheBytes != 0L) return@launch
                 if (activeSongId != previousActiveSongId) {
                     val existingExtra = runCatching {
                         playerCache.keys.filter { it.startsWith("$previousActiveSongId#") }
@@ -3083,17 +3066,24 @@ class MusicService :
                         "$previousActiveSongId#stream_HIGH",
                         extraExistingKeys = existingExtra,
                     ).forEach { key ->
+                        if (cachePolicyGeneration.get() != gen || !isSongCacheDisabled || currentMaxSongCacheBytes != 0L) {
+                            return@launch
+                        }
                         if (!playerCacheEvictor.isKeyProtected(key)) {
                             runCatching { playerCache.removeResource(key) }
                         }
                     }
                 }
-                playerCacheEvictor.updateMaxBytes(playerCache, 0L)
+                if (cachePolicyGeneration.get() == gen && isSongCacheDisabled && currentMaxSongCacheBytes == 0L) {
+                    playerCacheEvictor.updateMaxBytes(playerCache, 0L)
+                }
             }
         } else if (isSongCacheDisabled) {
+            val gen = cachePolicyGeneration.get()
             cachePolicyScope.launch {
-                if (!isSongCacheDisabled || currentMaxSongCacheBytes != 0L) return@launch
-                playerCacheEvictor.updateMaxBytes(playerCache, 0L)
+                if (cachePolicyGeneration.get() == gen && isSongCacheDisabled && currentMaxSongCacheBytes == 0L) {
+                    playerCacheEvictor.updateMaxBytes(playerCache, 0L)
+                }
             }
         }
         syncAudioOffloadState()
@@ -4697,7 +4687,7 @@ class MusicService :
                     }.getOrDefault(emptyList())
 
                     if (!bypassQualityCache || !isOnline) {
-                        val matchedCacheKey = if (effectiveForceNetworkResolve) {
+                        val matchedCacheKey = if (forceNetworkResolve) {
                             null
                         } else if (isPinnedNonDownload && !isOnline) {
                             // Keep an active offline ProgressiveMediaPeriod strictly on its pinned
@@ -6215,8 +6205,9 @@ class MusicService :
         isCrossfading = false
         syncEvictorProtectedMediaIds()
         if (isSongCacheDisabled) {
+            val gen = cachePolicyGeneration.get()
             cachePolicyScope.launch {
-                if (!isSongCacheDisabled || currentMaxSongCacheBytes != 0L) return@launch
+                if (cachePolicyGeneration.get() != gen || !isSongCacheDisabled || currentMaxSongCacheBytes != 0L) return@launch
                 if (outgoingMediaId != null && activeSongId != outgoingMediaId) {
                     val existingExtra = runCatching {
                         playerCache.keys.filter { it.startsWith("$outgoingMediaId#") }
@@ -6226,12 +6217,17 @@ class MusicService :
                         "$outgoingMediaId#stream_HIGH",
                         extraExistingKeys = existingExtra,
                     ).forEach { key ->
+                        if (cachePolicyGeneration.get() != gen || !isSongCacheDisabled || currentMaxSongCacheBytes != 0L) {
+                            return@launch
+                        }
                         if (!playerCacheEvictor.isKeyProtected(key)) {
                             runCatching { playerCache.removeResource(key) }
                         }
                     }
                 }
-                playerCacheEvictor.updateMaxBytes(playerCache, 0L)
+                if (cachePolicyGeneration.get() == gen && isSongCacheDisabled && currentMaxSongCacheBytes == 0L) {
+                    playerCacheEvictor.updateMaxBytes(playerCache, 0L)
+                }
             }
         }
         if (completedNormally) {

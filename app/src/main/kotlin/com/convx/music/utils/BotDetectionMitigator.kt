@@ -56,13 +56,19 @@ object BotDetectionMitigator {
     )
 
     // Error reasons that strongly suggest bot / IP flagging by YouTube.
+    // Deliberately exclude bare "Sign in to confirm" (matches "Sign in to confirm your age")
+    // and "This content isn't available on this device" (normal VR/TV client restriction).
     private val BOT_ERROR_SIGNATURES = listOf(
-        "Sign in to confirm",
         "confirm you're not a bot",
         "automated queries",
         "Error 2000",
         "403",
-        "This content isn't available on this device",
+    )
+
+    private val AGE_OR_CONTENT_CHECK_STATUSES = setOf(
+        "AGE_CHECK_REQUIRED",
+        "AGE_VERIFICATION_REQUIRED",
+        "CONTENT_CHECK_REQUIRED",
     )
 
     /**
@@ -120,18 +126,52 @@ object BotDetectionMitigator {
         failureCount.set(0)
     }
 
-    private val PERMANENT_PLAYABILITY_SIGNATURES = listOf(
-        "video unavailable",
+    private val DEFINITIVE_PERMANENT_SIGNATURES = listOf(
         "private video",
         "this video is private",
         "members-only",
         "join this channel",
     )
 
+    private val PERMANENT_PLAYABILITY_SIGNATURES = listOf(
+        "video unavailable",
+    ) + DEFINITIVE_PERMANENT_SIGNATURES
+
+    fun isDefinitivePermanentPlayabilityError(message: String?): Boolean {
+        if (message == null) return false
+        val lower = message.lowercase(java.util.Locale.ROOT)
+        return DEFINITIVE_PERMANENT_SIGNATURES.any { lower.contains(it) }
+    }
+
     fun isPermanentPlayabilityError(message: String?): Boolean {
         if (message == null) return false
         val lower = message.lowercase(java.util.Locale.ROOT)
         return PERMANENT_PLAYABILITY_SIGNATURES.any { lower.contains(it) }
+    }
+
+    /**
+     * Explicit precedence for choosing the most actionable playability status/reason across
+     * YouTube fallback clients:
+     * 5: Geo-restricted or definitive permanent (private / members-only)
+     * 4: Age/content check (including "Sign in to confirm your age")
+     * 3: True bot detection (outranks noisy fallback "Video unavailable" so session rotation runs)
+     * 2: Generic "Video unavailable" permanent fallback
+     * 1: Any other status with a non-blank reason
+     * 0: Any status with null/blank reason
+     * -1: No status yet
+     */
+    fun playabilityPriority(status: String?, reason: String?): Int {
+        if (status == null) return -1
+        val lowerReason = reason?.lowercase(java.util.Locale.ROOT)
+        return when {
+            isGeoError(reason) || isDefinitivePermanentPlayabilityError(reason) -> 5
+            status in AGE_OR_CONTENT_CHECK_STATUSES ||
+                (lowerReason != null && lowerReason.contains("confirm your age")) -> 4
+            isBotDetectionError(reason) -> 3
+            isPermanentPlayabilityError(reason) -> 2
+            !reason.isNullOrBlank() -> 1
+            else -> 0
+        }
     }
 
     /**

@@ -391,7 +391,11 @@ fun Queue(
     var sleepTimerTimeLeft by remember { mutableLongStateOf(0L) }
     var showCommentSheet by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(sleepTimerEnabled) {
+    LaunchedEffect(
+        sleepTimerEnabled,
+        playerConnection.service.sleepTimer.triggerTime,
+        playerConnection.service.sleepTimer.pauseWhenSongEnd,
+    ) {
         if (sleepTimerEnabled) {
             while (isActive) {
                 sleepTimerTimeLeft = playerConnection.service.sleepTimer.displayRemainingMs(

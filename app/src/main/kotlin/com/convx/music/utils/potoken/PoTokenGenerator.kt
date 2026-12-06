@@ -125,10 +125,10 @@ class PoTokenGenerator {
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
-            } catch (throwable: Throwable) {
+            } catch (e: Exception) {
                 // Retry in-lock so queued callers never inherit the broken WebView and never
                 // clobber a concurrently recreated healthy generator.
-                Timber.tag(TAG).e(throwable, "Failed to obtain poToken on warm WebView, retrying with fresh WebView")
+                Timber.tag(TAG).e(e, "Failed to obtain poToken on warm WebView, retrying with fresh WebView")
                 return@withLock createAndGenerateLocked(videoId, sessionId)
             }
 

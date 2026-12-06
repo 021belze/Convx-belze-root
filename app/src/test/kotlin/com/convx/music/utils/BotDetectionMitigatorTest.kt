@@ -84,4 +84,23 @@ class BotDetectionMitigatorTest {
         assertFalse(BotDetectionMitigator.isPermanentPlayabilityError("Sign in to confirm you're not a bot"))
         assertFalse(BotDetectionMitigator.isPermanentPlayabilityError("HTTP 403 Forbidden"))
     }
+
+    @Test
+    fun `bot detection avoids age and device restriction false positives and respects playability priority`() {
+        assertFalse(BotDetectionMitigator.isBotDetectionError("Sign in to confirm your age"))
+        assertFalse(BotDetectionMitigator.isBotDetectionError("This content isn't available on this device"))
+
+        val geoPrio = BotDetectionMitigator.playabilityPriority("UNPLAYABLE", "This video is not available in your country")
+        val privatePrio = BotDetectionMitigator.playabilityPriority("LOGIN_REQUIRED", "This video is private")
+        val agePrio = BotDetectionMitigator.playabilityPriority("LOGIN_REQUIRED", "Sign in to confirm your age")
+        val botPrio = BotDetectionMitigator.playabilityPriority("LOGIN_REQUIRED", "Sign in to confirm you're not a bot")
+        val unavailablePrio = BotDetectionMitigator.playabilityPriority("ERROR", "Video unavailable")
+        val genericPrio = BotDetectionMitigator.playabilityPriority("UNPLAYABLE", "Something went wrong")
+
+        assertTrue(geoPrio == privatePrio)
+        assertTrue(geoPrio > agePrio)
+        assertTrue(agePrio > botPrio)
+        assertTrue(botPrio > unavailablePrio)
+        assertTrue(unavailablePrio > genericPrio)
+    }
 }
