@@ -164,6 +164,7 @@ object TidalService {
 
     @Volatile private var cachedLive: List<String> = emptyList()
     @Volatile private var cachedAt: Long = 0L
+    @Volatile private var lastWorkingBaseUrl: String? = null
     private const val LIVE_TTL_MS = 10 * 60 * 1000L
     private const val LIVE_RETRY_BACKOFF_MS = 2 * 60 * 1000L
     private const val CIRCUIT_OPEN_MS = 5 * 60 * 1000L
@@ -181,6 +182,7 @@ object TidalService {
     }
 
     internal fun resetCircuitBreaker() {
+        lastWorkingBaseUrl = null
         recordSuccess()
     }
 
@@ -276,10 +278,10 @@ object TidalService {
             }
             install(ContentNegotiation) { json(json) }
             install(HttpTimeout) {
-                // Short — a slow instance must fall back to YouTube without a stall.
-                requestTimeoutMillis = 4_000
-                connectTimeoutMillis = 2_500
-                socketTimeoutMillis  = 4_000
+                // Strictly shorter than YTPlayerUtils's 6s outer budget so instance 2 can still run.
+                requestTimeoutMillis = 2_200
+                connectTimeoutMillis = 1_500
+                socketTimeoutMillis  = 2_200
             }
             expectSuccess = false
         }
@@ -292,16 +294,18 @@ object TidalService {
         if (now - cachedAt < LIVE_RETRY_BACKOFF_MS && cachedLive.isEmpty()) return emptyList()
         for (worker in UPTIME_WORKERS) {
             val hosts = try {
-                val resp = client.get(worker) {
-                    headers.append(HttpHeaders.Accept, "application/json")
-                    headers.append(HttpHeaders.UserAgent, UA)
-                }
-                if (resp.status != HttpStatusCode.OK) {
-                    emptyList()
-                } else {
-                    val body = resp.body<UptimeResponse>()
-                    (body.api + body.streaming).map { it.url.trimEnd('/') }.filter { it.startsWith("http") }
-                }
+                kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                    val resp = client.get(worker) {
+                        headers.append(HttpHeaders.Accept, "application/json")
+                        headers.append(HttpHeaders.UserAgent, UA)
+                    }
+                    if (resp.status != HttpStatusCode.OK) {
+                        emptyList()
+                    } else {
+                        val body = resp.body<UptimeResponse>()
+                        (body.api + body.streaming).map { it.url.trimEnd('/') }.filter { it.startsWith("http") }
+                    }
+                } ?: emptyList()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -315,15 +319,25 @@ object TidalService {
                 return hosts
             }
         }
-        // Negative-cache miss briefly so dead uptime workers don't stall every song.
+        // Negative-cache miss briefly so dead/blocked uptime workers don't stall every song.
         cachedAt = now
         return emptyList()
     }
 
-    /** Ordered: user override first, then live-discovered, then bundled fallback. */
-    private suspend fun orderedInstances(customBaseUrl: String?): List<String> {
+    /** Priority hosts that require zero uptime-worker lookup (custom URL + last working host). */
+    private fun priorityInstances(customBaseUrl: String?): List<String> {
         val custom = customBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http") }
-        return (listOfNotNull(custom) + liveInstances() + BUNDLED_INSTANCES).distinct().take(3)
+        val working = lastWorkingBaseUrl?.takeIf { it.startsWith("http") }
+        return listOfNotNull(custom, working).distinct()
+    }
+
+    /** Remaining fallback hosts (live-discovered + bundled), excluding already-tried [tried]. */
+    private suspend fun fallbackInstances(tried: Set<String>, limit: Int): List<String> {
+        if (limit <= 0) return emptyList()
+        return (liveInstances() + BUNDLED_INSTANCES)
+            .distinct()
+            .filterNot { it in tried }
+            .take(limit)
     }
 
     /**
@@ -334,8 +348,11 @@ object TidalService {
         if (query.isBlank() || isCircuitOpen()) return emptyList()
         var hadHttpSuccessResponse = false
         var hadTransportOrServerError = false
-        for (base in orderedInstances(customBaseUrl)) {
-            val hits = try {
+        val tried = LinkedHashSet<String>()
+
+        suspend fun tryBase(base: String): List<TidalTrack> {
+            tried.add(base)
+            return try {
                 val resp = client.get("$base/search/") {
                     parameter("s", query)
                     headers.append(HttpHeaders.Accept, "application/json")
@@ -345,6 +362,7 @@ object TidalService {
                 if (resp.status != HttpStatusCode.OK) {
                     if (resp.status.value >= 500 || resp.status.value == 429) {
                         hadTransportOrServerError = true
+                        if (lastWorkingBaseUrl == base) lastWorkingBaseUrl = null
                     }
                     emptyList()
                 } else {
@@ -352,9 +370,11 @@ object TidalService {
                     val data = body.data
                     if (data == null) {
                         hadTransportOrServerError = true
+                        if (lastWorkingBaseUrl == base) lastWorkingBaseUrl = null
                         emptyList()
                     } else {
                         hadHttpSuccessResponse = true
+                        lastWorkingBaseUrl = base
                         data.items.ifEmpty { data.tracks?.items ?: emptyList() }
                             .filter { it.id != 0L && it.title.isNotBlank() }
                     }
@@ -363,9 +383,23 @@ object TidalService {
                 throw e
             } catch (e: Exception) {
                 hadTransportOrServerError = true
+                if (lastWorkingBaseUrl == base) lastWorkingBaseUrl = null
                 Timber.tag(TAG).d("search failed on $base: ${e.message}")
                 emptyList()
             }
+        }
+
+        // Try custom URL / last working host first without waiting on workers.dev.
+        for (base in priorityInstances(customBaseUrl).take(3)) {
+            val hits = tryBase(base)
+            if (hits.isNotEmpty()) {
+                Timber.tag(TAG).d("search \"$query\" -> ${hits.size} hits via $base")
+                recordSuccess()
+                return hits
+            }
+        }
+        for (base in fallbackInstances(tried, 3 - tried.size)) {
+            val hits = tryBase(base)
             if (hits.isNotEmpty()) {
                 Timber.tag(TAG).d("search \"$query\" -> ${hits.size} hits via $base")
                 recordSuccess()
@@ -395,8 +429,11 @@ object TidalService {
         if (isCircuitOpen()) return null
         var hadHttpSuccessResponse = false
         var hadTransportOrServerError = false
-        for (base in orderedInstances(customBaseUrl)) {
-            val info = try {
+        val tried = LinkedHashSet<String>()
+
+        suspend fun tryBase(base: String): TidalStreamInfo? {
+            tried.add(base)
+            return try {
                 val resp = client.get("$base/track/") {
                     parameter("id", trackId)
                     parameter("quality", quality)
@@ -407,6 +444,7 @@ object TidalService {
                 if (resp.status != HttpStatusCode.OK) {
                     if (resp.status.value >= 500 || resp.status.value == 429) {
                         hadTransportOrServerError = true
+                        if (lastWorkingBaseUrl == base) lastWorkingBaseUrl = null
                     }
                     Timber.tag(TAG).d("track HTTP ${resp.status.value} on $base id=$trackId body=${resp.bodyAsText().take(200)}")
                     null
@@ -414,14 +452,17 @@ object TidalService {
                     val data = resp.body<TidalTrackResponse>().data
                     if (data == null) {
                         hadTransportOrServerError = true
+                        if (lastWorkingBaseUrl == base) lastWorkingBaseUrl = null
                         Timber.tag(TAG).d("track empty data on $base id=$trackId")
                         null
                     } else if (data.manifest == null) {
                         hadHttpSuccessResponse = true
+                        lastWorkingBaseUrl = base
                         Timber.tag(TAG).d("track no manifest on $base id=$trackId mime=${data.manifestMimeType}")
                         null
                     } else {
                         hadHttpSuccessResponse = true
+                        lastWorkingBaseUrl = base
                         decodeManifestInfo(data.manifest, data.manifestMimeType)?.let { decoded ->
                             TidalStreamInfo(
                                 url = decoded.url,
@@ -440,9 +481,22 @@ object TidalService {
                 throw e
             } catch (e: Exception) {
                 hadTransportOrServerError = true
+                if (lastWorkingBaseUrl == base) lastWorkingBaseUrl = null
                 Timber.tag(TAG).d("streamUrl failed on $base: ${e.message}")
                 null
             }
+        }
+
+        for (base in priorityInstances(customBaseUrl).take(3)) {
+            val info = tryBase(base)
+            if (info != null && info.url.isNotBlank()) {
+                Timber.tag(TAG).d("streamUrl track=$trackId quality=$quality resolved via $base")
+                recordSuccess()
+                return info
+            }
+        }
+        for (base in fallbackInstances(tried, 3 - tried.size)) {
+            val info = tryBase(base)
             if (info != null && info.url.isNotBlank()) {
                 Timber.tag(TAG).d("streamUrl track=$trackId quality=$quality resolved via $base")
                 recordSuccess()

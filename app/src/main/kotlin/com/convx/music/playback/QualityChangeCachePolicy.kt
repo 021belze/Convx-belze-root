@@ -24,7 +24,8 @@ object QualityChangeCachePolicy {
     fun shouldReloadOnQualityChange(
         isDownloaded: Boolean,
         isOnline: Boolean = false,
-    ): Boolean = isOnline
+        isDataSaverEnabled: Boolean = false,
+    ): Boolean = isOnline && !(isDownloaded && isDataSaverEnabled)
 
     fun shouldServeFromDownloadCache(
         isDownloaded: Boolean,
@@ -87,8 +88,8 @@ object QualityChangeCachePolicy {
     ): String = when {
         isTidalStream -> "$mediaId#flac"
         (isDownloadCompleted && (isOnlineOverride || bypassDownloadCache)) || !isDownloadCompleted -> {
-            if (audioQualityName == "AUTO" && !formatDiscriminator.isNullOrBlank()) {
-                "$mediaId#stream_AUTO_$formatDiscriminator"
+            if (!formatDiscriminator.isNullOrBlank()) {
+                "$mediaId#stream_${audioQualityName}_$formatDiscriminator"
             } else {
                 "$mediaId#stream_$audioQualityName"
             }
@@ -121,6 +122,11 @@ object QualityChangeCachePolicy {
         }
         addUnique(preferredKey)
         addUnique("$mediaId#stream_HIGH")
+        extraExistingKeys
+            .asSequence()
+            .filter { it.startsWith("${mediaId}#stream_HIGH_") }
+            .sorted()
+            .forEach(::addUnique)
         addUnique("$mediaId#stream_AUTO")
         extraExistingKeys
             .asSequence()
@@ -128,6 +134,11 @@ object QualityChangeCachePolicy {
             .sorted()
             .forEach(::addUnique)
         addUnique("$mediaId#stream_LOW")
+        extraExistingKeys
+            .asSequence()
+            .filter { it.startsWith("${mediaId}#stream_LOW_") }
+            .sorted()
+            .forEach(::addUnique)
         addUnique("$mediaId#flac")
         if (allowLegacyPlainKey) {
             addUnique(mediaId)
@@ -157,12 +168,15 @@ object QualityChangeCachePolicy {
         }
         return if (isOnline) {
             if (contentLength <= 0L) return false
-            val required = requiredCacheLength(
-                position = position,
-                requestedLength = requestedLength,
-                contentLength = contentLength,
-                chunkLength = chunkLength,
-            )
+            val remaining = (contentLength - position).coerceAtLeast(0L)
+            val required = if (requestedLength > 0L) {
+                minOf(requestedLength, remaining)
+            } else {
+                // Online open-ended playback requires the full remaining track to skip HTTP
+                // URL resolution; otherwise resolve the URL upfront so CacheDataSource serves
+                // cached bytes first and seamlessly streams the uncached tail without stalling.
+                remaining
+            }
             required > 0L && isCachedAt(position, required)
         } else {
             isCachedAt(position, 1L)
@@ -190,7 +204,7 @@ object QualityChangeCachePolicy {
         if (isOnline) {
             val onlineKeys = buildList {
                 add(preferredKey)
-                if (preferredKey == "$mediaId#stream_AUTO") {
+                if (preferredKey.startsWith("$mediaId#stream_")) {
                     extraExistingKeys
                         .asSequence()
                         .filter { it.startsWith("${preferredKey}_") }

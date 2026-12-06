@@ -229,6 +229,24 @@ class DjEngine(
         publishState(newMediaId, nextMediaId = null)
     }
 
+    /** Synchronizes analyzer start position and probe lifecycle when Auto-DJ is toggled mid-song. */
+    fun onEnabledChanged(isEnabled: Boolean, activePlayer: Player?) {
+        enabled = isEnabled
+        val mediaId = activePlayer?.currentMediaItem?.mediaId
+        if (isEnabled && activePlayer != null) {
+            onTrackSeeked(activePlayer, activePlayer.currentPosition.coerceAtLeast(0L), mediaId)
+        } else if (!isEnabled) {
+            releaseProbe()
+            if (activePlayer != null) {
+                analyzers[activePlayer]?.resetForTrack(
+                    mediaId = mediaId,
+                    startPositionMs = activePlayer.currentPosition.coerceAtLeast(0L),
+                )
+            }
+        }
+        refreshState(mediaId)
+    }
+
     /** Updates analyzer anchor if the user seeks or restores mid-track before
      *  the initial analysis window has finished. */
     fun onTrackSeeked(player: Player, positionMs: Long, mediaId: String? = player.currentMediaItem?.mediaId) {

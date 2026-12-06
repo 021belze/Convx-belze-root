@@ -161,7 +161,7 @@ object EjsNTransformSolver {
 
         return solverMutex.withLock {
             try {
-                withTimeoutOrNull(SOLVER_TIMEOUT_MS) {
+                val transformedUrl = withTimeoutOrNull(SOLVER_TIMEOUT_MS) {
                     val solver = getOrCreateSolver() ?: return@withTimeoutOrNull url
                     if (!solver.nFunctionAvailable) {
                         Timber.tag(TAG).e("EJS n-solver not available")
@@ -173,11 +173,21 @@ object EjsNTransformSolver {
                         Regex("([?&])n=[^&]+"),
                         "$1n=${Uri.encode(transformed)}"
                     )
-                } ?: url
+                }
+                if (transformedUrl == null) {
+                    Timber.tag(TAG).w("EJS n-transform timed out after ${SOLVER_TIMEOUT_MS}ms; closing solver")
+                    closeCurrentSolverLocked()
+                    url
+                } else {
+                    transformedUrl
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Timber.tag(TAG).e(e, "SABR n-transform failed: ${e.message}")
+                if (e.message?.contains("no solutions", ignoreCase = true) == true) {
+                    closeCurrentSolverLocked()
+                }
                 url
             }
         }
@@ -200,22 +210,36 @@ object EjsNTransformSolver {
 
         return solverMutex.withLock {
             try {
-                withTimeoutOrNull(SOLVER_TIMEOUT_MS) {
-                    val solver = getOrCreateSolver() ?: return@withTimeoutOrNull null
+                var timedOut = true
+                val deobfuscatedUrl = withTimeoutOrNull(SOLVER_TIMEOUT_MS) {
+                    val solver = getOrCreateSolver() ?: run {
+                        timedOut = false
+                        return@withTimeoutOrNull null
+                    }
                     if (!solver.sigFunctionAvailable) {
                         Timber.tag(TAG).e("EJS sig-solver not available for $videoId")
+                        timedOut = false
                         return@withTimeoutOrNull null
                     }
                     val deobfuscatedSig = solver.deobfuscateSignature(obfuscatedSig)
+                    timedOut = false
                     val separator = if ("?" in baseUrl) "&" else "?"
                     val finalUrl = "$baseUrl${separator}${sigParam}=${Uri.encode(deobfuscatedSig)}"
                     Timber.tag(TAG).d("EJS AST signatureCipher deobfuscation succeeded for $videoId")
                     finalUrl
                 }
+                if (deobfuscatedUrl == null && timedOut) {
+                    Timber.tag(TAG).w("EJS sig-deobfuscation timed out after ${SOLVER_TIMEOUT_MS}ms; closing solver")
+                    closeCurrentSolverLocked()
+                }
+                deobfuscatedUrl
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Timber.tag(TAG).e(e, "EJS sig-deobfuscation failed for $videoId: ${e.message}")
+                if (e.message?.contains("no solutions", ignoreCase = true) == true) {
+                    closeCurrentSolverLocked()
+                }
                 null
             }
         }
@@ -567,10 +591,28 @@ function initSolver() {
 
                 _nSolver = resultObj.n;
                 _sigSolver = resultObj.sig;
-                EjsBridge.onSolverReady(
-                    (typeof _nSolver === 'function').toString(),
-                    (typeof _sigSolver === 'function').toString()
-                );
+                // Probe with real dummy inputs: yt.solver.core.min.js wraps even empty extractor
+                // lists in a function that throws "no solutions" at call time, so typeof alone
+                // would mask broken extractors and prevent OTA rollback/self-healing.
+                var nOk = false;
+                if (typeof _nSolver === 'function') {
+                    try {
+                        var nProbe = _nSolver('test_n_probe_0');
+                        nOk = (typeof nProbe === 'string' && nProbe.length > 0 && nProbe !== 'test_n_probe_0');
+                    } catch(e) {
+                        nOk = false;
+                    }
+                }
+                var sigOk = false;
+                if (typeof _sigSolver === 'function') {
+                    try {
+                        var sProbe = _sigSolver('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ');
+                        sigOk = (typeof sProbe === 'string' && sProbe.length > 0);
+                    } catch(e) {
+                        sigOk = false;
+                    }
+                }
+                EjsBridge.onSolverReady(nOk.toString(), sigOk.toString());
             } catch(e) {
                 EjsBridge.onSolverError(e.toString() + '\n' + (e.stack || ''));
             }

@@ -72,6 +72,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 
+private class PlayabilityPlaybackException(
+    val playabilityStatus: String,
+    reason: String,
+) : PlaybackException(reason, null, ERROR_CODE_REMOTE_ERROR)
+
 /** Higher first. Ranks Tidal search-result candidates so the matcher below tries
  *  the best-quality candidate first instead of Tidal's own (unordered w.r.t.
  *  quality) search result order. */
@@ -187,6 +192,7 @@ object YTPlayerUtils {
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nonWebRemixLoginRequiredCount = AtomicInteger(0)
     private val preferWebRemixSession = AtomicBoolean(false)
+    private val hasPremiumAudioInSession = AtomicBoolean(false)
     @Volatile
     private var lastObservedCookie: String? = null
 
@@ -296,7 +302,7 @@ object YTPlayerUtils {
             if (!forceSelectedQuality && context.dataStore.get(EnableTidalStreamingKey, false) && !TidalService.isCircuitOpen()) {
                 Timber.tag(TAG).d("Lossless enabled — trying TIDAL for videoId=$videoId")
                 var completedWithoutTimeout = false
-                val tidalResult = withTimeoutOrNull(4_000L) {
+                val tidalResult = withTimeoutOrNull(6_000L) {
                     try {
                         val trackMeta = resolveTrackPlaybackMeta(videoId, playlistId, knownTitle, knownArtist, knownDuration, knownAlbum)
                         val title = trackMeta.title
@@ -434,11 +440,13 @@ object YTPlayerUtils {
         // guest session or re-attempting as-is can't fix a region block, so
         // don't waste the one retry on it either way.
         val firstAttemptFailure = firstAttempt.exceptionOrNull()
+        val firstAttemptStatus = (firstAttemptFailure as? PlayabilityPlaybackException)?.playabilityStatus
         val isGeoRestricted = BotDetectionMitigator.isGeoError(firstAttemptFailure?.message)
         val isPermanentError = BotDetectionMitigator.isPermanentPlayabilityError(firstAttemptFailure?.message)
+        val isAgeOrContentRestricted = BotDetectionMitigator.isAgeOrContentCheckError(firstAttemptStatus, firstAttemptFailure?.message)
         val isNetworkOrTimeout = BotDetectionMitigator.isNetworkOrTimeoutError(firstAttemptFailure)
 
-        if (firstAttempt.isFailure && !isGeoRestricted && !isPermanentError && !isNetworkOrTimeout) {
+        if (firstAttempt.isFailure && !isGeoRestricted && !isPermanentError && !isAgeOrContentRestricted && !isNetworkOrTimeout) {
             // visitorData rides in every request's client context independent of
             // login — cookie/dataSyncId are separate fields — so a flagged
             // visitorData can trigger bot detection on a signed-in session just
@@ -475,6 +483,7 @@ object YTPlayerUtils {
             lastObservedCookie = YouTube.cookie
             nonWebRemixLoginRequiredCount.set(0)
             preferWebRemixSession.set(false)
+            hasPremiumAudioInSession.set(false)
         }
         Timber.tag(logTag).d("Session authentication status: ${if (isLoggedIn) "Logged in" else "Not logged in"}")
 
@@ -492,8 +501,10 @@ object YTPlayerUtils {
 
         // Generate PoToken ONLY if MAIN_CLIENT uses it
         var poToken: PoTokenResult? = null
+        var poTokenAttempted = false
         val sessionId = (if (isLoggedIn) YouTube.dataSyncId else null) ?: YouTube.visitorData
         if (MAIN_CLIENT.useWebPoTokens && sessionId != null) {
+            poTokenAttempted = true
             Timber.tag(logTag).d("Generating PoToken for MAIN_CLIENT with sessionId")
             try {
                 poToken = poTokenGenerator.getWebClientPoToken(videoId, sessionId)
@@ -554,11 +565,23 @@ object YTPlayerUtils {
                 }
             }
             val mainResp = mainDeferred.await()
-            val metaResp = withTimeoutOrNull(1500L) { metaDeferred.await() }
+            val metaResp = withTimeoutOrNull(2000L) { metaDeferred.await() }
             if (metaDeferred.isActive) {
                 metaDeferred.cancel()
             }
             mainResp to metaResp
+        }
+
+        // Fail fast when DNS / host is completely unreachable instead of hammering 12 more doomed clients.
+        if (mainPlayerResponse == null && metadataResponse == null) {
+            val transport = lastTransportError
+            val isUnreachableHost = transport != null && generateSequence(transport) { it.cause }.any {
+                it is java.net.UnknownHostException || it is java.net.ConnectException
+            }
+            if (isUnreachableHost && transport != null) {
+                Timber.tag(logTag).w(transport, "Host unreachable on MAIN_CLIENT; failing fast")
+                throw transport
+            }
         }
 
         var usedAgeRestrictedClient: YouTubeClient? = null
@@ -632,24 +655,53 @@ object YTPlayerUtils {
         // "index 1 = TVHTML5" while index 1 was actually WEB_REMIX -- the array had been
         // reordered and the magic number silently stopped meaning what it claimed. Any
         // future reordering now moves this with it.
+        if (isLoggedIn && metadataResponse?.streamingData?.adaptiveFormats?.any { isPremiumAudioFormatMetadata(it) } == true) {
+            hasPremiumAudioInSession.set(true)
+        }
+
+        val preferAuthenticatedPremium =
+            !isPrivateTrack && !isAgeRestricted && usedAgeRestrictedClient == null &&
+                shouldPreferAuthenticatedForPremium(
+                    isLoggedIn = isLoggedIn,
+                    audioQuality = audioQuality,
+                    isMetered = connectivityManager.isActiveNetworkMetered,
+                    mainPlayerResponse = mainPlayerResponse,
+                    metadataResponse = metadataResponse,
+                    sessionHasPremiumAudio = hasPremiumAudioInSession.get(),
+                )
+
         val prioritizeWebRemix =
             !isPrivateTrack && !isAgeRestricted && usedAgeRestrictedClient == null && isLoggedIn &&
                 (preferWebRemixSession.get() || nonWebRemixLoginRequiredCount.get() >= 2)
 
-        val fallbackClientsList = if (prioritizeWebRemix) {
-            listOf(WEB_REMIX) + STREAM_FALLBACK_CLIENTS.filterNot { it == WEB_REMIX }
-        } else {
-            STREAM_FALLBACK_CLIENTS.toList()
+        val fallbackClientsList = when {
+            preferAuthenticatedPremium ->
+                listOf(WEB_REMIX, MAIN_CLIENT) + STREAM_FALLBACK_CLIENTS.filterNot { it == WEB_REMIX || it == MAIN_CLIENT }
+            prioritizeWebRemix ->
+                listOf(WEB_REMIX) + STREAM_FALLBACK_CLIENTS.filterNot { it == WEB_REMIX }
+            else ->
+                STREAM_FALLBACK_CLIENTS.toList()
         }
 
+        val mainIsOk = mainPlayerResponse?.playabilityStatus?.status == "OK"
         val startIndex = when {
             isPrivateTrack -> fallbackClientsList.indexOf(TVHTML5).coerceAtLeast(0)
-            prioritizeWebRemix || isAgeRestricted || mainPlayerResponse == null -> 0
+            isAgeRestricted || mainPlayerResponse == null -> 0
+            preferAuthenticatedPremium -> 0
+            prioritizeWebRemix && !mainIsOk -> 0
             else -> -1
         }
 
         var lastPlayabilityStatus: String? = null
         var lastPlayabilityReason: String? = null
+        if (startIndex >= 0) {
+            val seedStatus = mainPlayerResponse?.playabilityStatus?.status
+            val seedReason = mainPlayerResponse?.playabilityStatus?.reason
+            if (seedStatus != null && seedStatus != "OK") {
+                lastPlayabilityStatus = seedStatus
+                lastPlayabilityReason = seedReason
+            }
+        }
         var lastStreamFailureReason: String? = null
         var resolvedSuccess = false
 
@@ -672,36 +724,44 @@ object YTPlayerUtils {
                 Timber.tag(logTag).d("Trying fallback client ${clientIndex + 1}/${fallbackClientsList.size}: ${client.clientName}")
                 PlaybackLogManager.log(PlaybackLogLevel.DEBUG, "Trying fallback [${clientIndex + 1}/${fallbackClientsList.size}]", client.clientName)
 
-                if (client.loginRequired && !isLoggedIn && YouTube.cookie == null) {
-                    // skip client if it requires login but user is not logged in
-                    Timber.tag(logTag).d("Skipping client ${client.clientName} - requires login but user is not logged in")
-                    continue
-                }
-
-                // Lazily generate PoToken for fallback web clients if we haven't already
-                if (client.useWebPoTokens && poToken == null && sessionId != null) {
-                    Timber.tag(logTag).d("Lazily generating PoToken for fallback web client: ${client.clientName}")
-                    try {
-                        poToken = poTokenGenerator.getWebClientPoToken(videoId, sessionId)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Timber.tag(logTag).e(e, "Lazy PoToken generation failed")
+                val cachedMainResponse = if (client == MAIN_CLIENT) (retryMainPlayerResponse ?: mainPlayerResponse) else null
+                if (cachedMainResponse != null) {
+                    Timber.tag(logTag).d("Reusing already-fetched MAIN_CLIENT response as fallback")
+                    streamPlayerResponse = cachedMainResponse
+                } else {
+                    if (client.loginRequired && !isLoggedIn && YouTube.cookie == null) {
+                        // skip client if it requires login but user is not logged in
+                        Timber.tag(logTag).d("Skipping client ${client.clientName} - requires login but user is not logged in")
+                        continue
                     }
-                }
 
-                Timber.tag(logTag).d("Fetching player response for fallback client: ${client.clientName}")
-                // Only pass poToken for clients that support it
-                val clientPoToken = if (client.useWebPoTokens) poToken?.playerRequestPoToken else null
-                // Skip signature timestamp for age-restricted (faster), use it for normal content
-                val clientSigTimestamp =
-                    if (wasOriginallyAgeRestricted) null else signatureTimestampFor(client)
-                val fallbackResult = YouTube.player(videoId, playlistId, client, clientSigTimestamp, clientPoToken)
-                fallbackResult.exceptionOrNull()?.let { err ->
-                    if (err is CancellationException) throw err
-                    lastTransportError = err
+                    // Lazily generate PoToken at most once per resolution so two web clients
+                    // (WEB_REMIX + TVHTML5) can never stall 2x15s > MusicService's 25s timeout.
+                    if (client.useWebPoTokens && poToken == null && !poTokenAttempted && sessionId != null) {
+                        poTokenAttempted = true
+                        Timber.tag(logTag).d("Lazily generating PoToken for fallback web client: ${client.clientName}")
+                        try {
+                            poToken = poTokenGenerator.getWebClientPoToken(videoId, sessionId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Timber.tag(logTag).e(e, "Lazy PoToken generation failed")
+                        }
+                    }
+
+                    Timber.tag(logTag).d("Fetching player response for fallback client: ${client.clientName}")
+                    // Only pass poToken for clients that support it
+                    val clientPoToken = if (client.useWebPoTokens) poToken?.playerRequestPoToken else null
+                    // Skip signature timestamp for age-restricted (faster), use it for normal content
+                    val clientSigTimestamp =
+                        if (wasOriginallyAgeRestricted) null else signatureTimestampFor(client)
+                    val fallbackResult = YouTube.player(videoId, playlistId, client, clientSigTimestamp, clientPoToken)
+                    fallbackResult.exceptionOrNull()?.let { err ->
+                        if (err is CancellationException) throw err
+                        lastTransportError = err
+                    }
+                    streamPlayerResponse = fallbackResult.getOrNull()
                 }
-                streamPlayerResponse = fallbackResult.getOrNull()
             }
 
             // process current client response
@@ -835,6 +895,9 @@ object YTPlayerUtils {
                         Timber.tag(logTag).d("Stream validated successfully with client: ${currentClient.clientName}")
                         PlaybackLogManager.log(PlaybackLogLevel.INFO, "Stream validated", currentClient.clientName)
                         Timber.tag(TAG).i("Playback: client=${currentClient.clientName}, videoId=$videoId")
+                        if (isLoggedIn && currentClient.loginSupported && format != null && isPremiumAudioFormatMetadata(format)) {
+                            hasPremiumAudioInSession.set(true)
+                        }
                         if (currentClient == WEB_REMIX) {
                             preferWebRemixSession.set(true)
                         } else {
@@ -873,6 +936,9 @@ object YTPlayerUtils {
                         }
 
                         if (nTransformWorked) {
+                            if (isLoggedIn && currentClient.loginSupported && format != null && isPremiumAudioFormatMetadata(format)) {
+                                hasPremiumAudioInSession.set(true)
+                            }
                             if (currentClient == WEB_REMIX) {
                                 preferWebRemixSession.set(true)
                             } else {
@@ -921,6 +987,17 @@ object YTPlayerUtils {
         }
 
         if (!resolvedSuccess) {
+            val hasDefinitivePlayability = lastPlayabilityStatus != null &&
+                lastPlayabilityStatus != "OK" &&
+                BotDetectionMitigator.playabilityPriority(lastPlayabilityStatus, lastPlayabilityReason) >= 4
+            if (hasDefinitivePlayability) {
+                val errorReason = lastPlayabilityReason ?: lastPlayabilityStatus!!
+                Timber.tag(logTag).e("Definitive playability status ($lastPlayabilityStatus): $errorReason")
+                throw PlayabilityPlaybackException(
+                    playabilityStatus = lastPlayabilityStatus!!,
+                    reason = errorReason,
+                )
+            }
             if (lastStreamFailureReason != null) {
                 Timber.tag(logTag).e("Stream resolution failed after OK response: $lastStreamFailureReason")
                 throw Exception(lastStreamFailureReason)
@@ -928,10 +1005,9 @@ object YTPlayerUtils {
             if (lastPlayabilityStatus != null && lastPlayabilityStatus != "OK") {
                 val errorReason = lastPlayabilityReason ?: lastPlayabilityStatus
                 Timber.tag(logTag).e("Playability status not OK ($lastPlayabilityStatus): $errorReason")
-                throw PlaybackException(
-                    errorReason,
-                    null,
-                    PlaybackException.ERROR_CODE_REMOTE_ERROR
+                throw PlayabilityPlaybackException(
+                    playabilityStatus = lastPlayabilityStatus,
+                    reason = errorReason,
                 )
             }
             if (streamPlayerResponse == null) {
@@ -987,16 +1063,71 @@ object YTPlayerUtils {
             .onFailure { Timber.tag(logTag).e(it, "Failed to fetch metadata") }
     }
 
+    private fun isSupportedAudioCodec(mimeType: String): Boolean {
+        val mime = mimeType.lowercase(java.util.Locale.ROOT)
+        val rejected = listOf("ec-3", "ac-3", "eac3", "iamf", "dtse", "ac-4")
+        if (rejected.any { mime.contains(it) }) return false
+        return mime.contains("opus") || mime.contains("mp4a")
+    }
+
     internal fun isSupportedAudioFormat(format: PlayerResponse.StreamingData.Format): Boolean {
         if (!format.isAudio) return false
         val hasLocation = !format.url.isNullOrBlank() ||
             !format.signatureCipher.isNullOrBlank() ||
             !format.cipher.isNullOrBlank()
         if (!hasLocation) return false
-        val mime = format.mimeType.lowercase(java.util.Locale.ROOT)
-        val rejected = listOf("ec-3", "ac-3", "eac3", "iamf", "dtse", "ac-4")
-        if (rejected.any { mime.contains(it) }) return false
-        return mime.contains("opus") || mime.contains("mp4a")
+        return isSupportedAudioCodec(format.mimeType)
+    }
+
+    /**
+     * Recognizes YouTube Music Premium high-bitrate audio formats (e.g. Opus 256k VBR itag 774
+     * reporting ~256-300kbps, or AAC 256k itag 141) from format metadata without requiring a
+     * decrypted stream URL, so parallel WEB_REMIX metadata responses can detect Premium eligibility.
+     */
+    internal fun isPremiumAudioFormatMetadata(format: PlayerResponse.StreamingData.Format): Boolean {
+        if (!format.isAudio) return false
+        if (!isSupportedAudioCodec(format.mimeType)) return false
+        return format.itag == 774 ||
+            format.itag == 141 ||
+            format.audioQuality.equals("AUDIO_QUALITY_HIGH", ignoreCase = true) ||
+            format.bitrate >= 200_000
+    }
+
+    internal fun shouldPreferAuthenticatedForPremium(
+        isLoggedIn: Boolean,
+        audioQuality: AudioQuality,
+        isMetered: Boolean,
+        mainPlayerResponse: PlayerResponse?,
+        metadataResponse: PlayerResponse?,
+        sessionHasPremiumAudio: Boolean,
+    ): Boolean {
+        if (!isLoggedIn) return false
+        val wantsHighBitrate = when (audioQuality) {
+            AudioQuality.HIGH -> true
+            AudioQuality.AUTO -> !isMetered
+            AudioQuality.LOW -> false
+        }
+        if (!wantsHighBitrate) return false
+
+        val mainAudioFormats = mainPlayerResponse?.streamingData?.adaptiveFormats
+            ?.filter { isSupportedAudioFormat(it) }
+            .orEmpty()
+        if (mainAudioFormats.any { isPremiumAudioFormatMetadata(it) }) return false
+        val mainMaxBitrate = mainAudioFormats.maxOfOrNull { it.bitrate } ?: 0
+
+        val metaAudioFormats = metadataResponse?.streamingData?.adaptiveFormats
+            ?.filter { it.isAudio && isSupportedAudioCodec(it.mimeType) }
+            .orEmpty()
+        val metaPremiumFormats = metaAudioFormats.filter { isPremiumAudioFormatMetadata(it) }
+        val metaMaxPremiumBitrate = metaPremiumFormats.maxOfOrNull { it.bitrate } ?: 0
+        if (metaPremiumFormats.isNotEmpty() && metaMaxPremiumBitrate > mainMaxBitrate + 40_000) {
+            return true
+        }
+        val metaProvedNoPremium =
+            metadataResponse?.playabilityStatus?.status == "OK" &&
+                metaAudioFormats.isNotEmpty() &&
+                metaPremiumFormats.isEmpty()
+        return sessionHasPremiumAudio && !metaProvedNoPremium
     }
 
     internal fun findCandidateFormats(

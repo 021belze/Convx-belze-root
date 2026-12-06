@@ -102,5 +102,10 @@ class BotDetectionMitigatorTest {
         assertTrue(agePrio > botPrio)
         assertTrue(botPrio > unavailablePrio)
         assertTrue(unavailablePrio > genericPrio)
+
+        assertTrue(BotDetectionMitigator.isAgeOrContentCheckError("AGE_CHECK_REQUIRED", "Login untuk mengonfirmasi usia Anda"))
+        assertTrue(BotDetectionMitigator.isAgeOrContentCheckError("CONTENT_CHECK_REQUIRED", "Offensive content"))
+        assertTrue(BotDetectionMitigator.isAgeOrContentCheckError(null, "Sign in to confirm your age"))
+        assertFalse(BotDetectionMitigator.isAgeOrContentCheckError("LOGIN_REQUIRED", "Sign in to confirm you're not a bot"))
     }
 }

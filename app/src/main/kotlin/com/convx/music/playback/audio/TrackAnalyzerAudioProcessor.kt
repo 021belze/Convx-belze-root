@@ -164,7 +164,16 @@ class TrackAnalyzerAudioProcessor(
     }
 
     private fun analyze(buffer: ByteBuffer) {
-        if (!analysisEnabled()) return
+        if (!analysisEnabled()) {
+            synchronized(lock) {
+                if (tracker != null || keyDetector != null) {
+                    tracker = null
+                    keyDetector = null
+                    reported = false
+                }
+            }
+            return
+        }
         var readySnapshot: AnalysisSnapshot? = null
         synchronized(lock) {
             if (tracker == null && configuredSampleRate > 0) {

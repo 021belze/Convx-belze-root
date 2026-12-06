@@ -237,6 +237,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -651,6 +652,11 @@ class MusicService :
     private val _playerFlow = MutableStateFlow<ExoPlayer?>(null)
     val playerFlow = _playerFlow.asStateFlow()
 
+    // Live resolved stream bitrate (mediaId -> bps) so UI badges reflect active Opus/online
+    // overrides even when MatroskaExtractor reports -1 and DB retains an offline download FormatEntity.
+    private val _activeResolvedBitrate = MutableStateFlow<Pair<String, Int>?>(null)
+    val activeResolvedBitrate = _activeResolvedBitrate.asStateFlow()
+
     private val playerSilenceProcessors = HashMap<Player, SilenceDetectorAudioProcessor>()
     private val playerStallWatchdogs = HashMap<Player, LosslessStallWatchdogAudioProcessor>()
     private val playerEqProcessors = HashMap<Player, CustomEqualizerAudioProcessor>()
@@ -697,6 +703,7 @@ class MusicService :
         val userAgent: String,
         val expiresAtMs: Long,
         val isTidalStream: Boolean = false,
+        val bitrate: Int = 0,
     )
 
     // URL cache for stream URLs - class-level so it can be invalidated on errors
@@ -705,8 +712,10 @@ class MusicService :
     // Pins active playback namespace per mediaId so mid-song download completion cannot swap containers
     private val activeStreamNamespaceByMediaId = ConcurrentHashMap<String, String>()
 
-    // Flag to bypass cache when quality changes - forces fresh stream fetch
-    private val bypassCacheForQualityChange: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    // Generation-stamped flag to bypass cache when quality changes - forces fresh stream fetch
+    // without an older in-flight resolution clearing a newer rapid quality tap's flag.
+    private val bypassCacheGenerationCounter = AtomicLong(0L)
+    private val bypassCacheForQualityChange = ConcurrentHashMap<String, Long>()
 
     // Prevents repeated offline fallback loops when a partially cached track reaches EOF of cached bytes
     private val offlineCacheFallbackAttemptedMediaIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -1147,7 +1156,7 @@ class MusicService :
                         val isOverrideOrLossless =
                             onlineQualityOverrideMediaIds.contains(activeId) ||
                                 losslessStreamMediaIds.contains(activeId) ||
-                                bypassCacheForQualityChange.contains(activeId)
+                                bypassCacheForQualityChange.containsKey(activeId)
                         val isOnlineOverride = onlineQualityOverrideMediaIds.contains(activeId)
                         val shouldCheckFallback = isOnlineOverride ||
                             waitingForNetworkConnection.value ||
@@ -1204,6 +1213,8 @@ class MusicService :
                 songUrlCache.clear()
                 offlineCacheFallbackAttemptedMediaIds.clear()
                 forcedOfflineFallbackKeyByMediaId.clear()
+                tidalFallbackToStandardMediaIds.clear()
+                com.convx.music.utils.tidal.TidalService.resetCircuitBreaker()
                 retryCount = 0
                 consecutivePlaybackErr = 0
                 currentMediaIdRetryCount.clear()
@@ -1254,10 +1265,12 @@ class MusicService :
                 }
         }
         var isFirstQualityEmit = true
+        var lastQualityComposite: List<String>? = null
         scope.launch {
             dataStore.data
                 .map { prefs ->
-                    val ytQuality = if (prefs[DataSaverEnabledKey] ?: false) {
+                    val dataSaverOn = prefs[DataSaverEnabledKey] ?: false
+                    val ytQuality = if (dataSaverOn) {
                         com.convx.music.constants.AudioQuality.LOW
                     } else {
                         prefs[AudioQualityKey]?.let { value ->
@@ -1268,10 +1281,19 @@ class MusicService :
                     val tidalQuality = prefs[TidalQualityKey].orEmpty()
                     val forceSelected = prefs[ForceSelectedQualityKey] ?: false
                     val tidalUrl = prefs[TidalInstanceUrlKey].orEmpty()
-                    listOf(ytQuality.name, tidalOn.toString(), tidalQuality, forceSelected.toString(), tidalUrl) to ytQuality
+                    listOf(
+                        ytQuality.name,
+                        tidalOn.toString(),
+                        tidalQuality,
+                        forceSelected.toString(),
+                        tidalUrl,
+                        dataSaverOn.toString(),
+                    ) to ytQuality
                 }
                 .distinctUntilChanged { old, new -> old.first == new.first }
-                .collect { (composite, newQuality) ->
+                .collectLatest { (composite, newQuality) ->
+                    val prevComposite = lastQualityComposite
+                    lastQualityComposite = composite
                     val oldQuality = audioQuality
                     audioQuality = newQuality
 
@@ -1279,16 +1301,22 @@ class MusicService :
                     if (isFirstQualityEmit) {
                         isFirstQualityEmit = false
                         Timber.tag("MusicService").i("QUALITY INIT: $newQuality")
-                        return@collect
+                        return@collectLatest
                     }
+
+                    val tidalOn = composite[1].toBoolean()
+                    val forceSelected = composite[3].toBoolean()
+                    val dataSaverOn = composite[5].toBoolean()
+                    val qualityChanged = prevComposite == null || prevComposite[0] != composite[0]
 
                     Timber.tag("MusicService").i("QUALITY/SOURCE CHANGED: $oldQuality -> $newQuality (settings=$composite)")
                     tidalFallbackToStandardMediaIds.clear()
+                    com.convx.music.utils.tidal.TidalService.resetCircuitBreaker()
 
                     // Never evict or reload downloaded or local tracks when changing streaming quality;
                     // the new setting will automatically apply to subsequent online streams.
-                    val mediaId = player.currentMediaItem?.mediaId ?: return@collect
-                    if (isLocalMediaId(mediaId)) return@collect
+                    val mediaId = player.currentMediaItem?.mediaId ?: return@collectLatest
+                    if (isLocalMediaId(mediaId)) return@collectLatest
 
                     val isOnline = isNetworkConnected.value
                     val isDownloaded = withContext(Dispatchers.IO) {
@@ -1298,17 +1326,38 @@ class MusicService :
                             completed && downloadCache.isCached(mediaId, 0, 1)
                         }.getOrDefault(false)
                     }
-                    if (!QualityChangeCachePolicy.shouldReloadOnQualityChange(isDownloaded, isOnline)) {
-                        onlineQualityOverrideMediaIds.remove(mediaId)
-                        Timber.tag("MusicService").i("SKIP QUALITY RELOAD: $mediaId is already downloaded offline")
-                        return@collect
-                    }
+                    if (!playerInitialized.value || player.currentMediaItem?.mediaId != mediaId) return@collectLatest
 
-                    if (!playerInitialized.value || player.currentMediaItem?.mediaId != mediaId) return@collect
-
-                    if (isDownloaded && isOnline) {
-                        onlineQualityOverrideMediaIds.add(mediaId)
+                    if (isDownloaded) {
+                        val wasOnlineOverride = onlineQualityOverrideMediaIds.contains(mediaId)
+                        if (!isOnline) {
+                            onlineQualityOverrideMediaIds.remove(mediaId)
+                            Timber.tag("MusicService").i("SKIP QUALITY RELOAD: $mediaId is already downloaded offline")
+                            return@collectLatest
+                        }
+                        if (dataSaverOn || (!qualityChanged && !tidalOn)) {
+                            // Never re-stream a downloaded track over mobile data when Data Saver
+                            // is enabled or Tidal is turned off; only reload if returning from an
+                            // active online override back to the local downloadCache.
+                            onlineQualityOverrideMediaIds.remove(mediaId)
+                            if (!wasOnlineOverride) {
+                                Timber.tag("MusicService").i("SKIP QUALITY RELOAD: $mediaId stays on local download (dataSaver=$dataSaverOn, tidal=$tidalOn)")
+                                return@collectLatest
+                            }
+                        } else if (qualityChanged || (tidalOn && !forceSelected)) {
+                            onlineQualityOverrideMediaIds.add(mediaId)
+                        } else {
+                            onlineQualityOverrideMediaIds.remove(mediaId)
+                            if (!wasOnlineOverride) {
+                                Timber.tag("MusicService").i("SKIP QUALITY RELOAD: $mediaId stays on local download")
+                                return@collectLatest
+                            }
+                        }
                     } else {
+                        if (!QualityChangeCachePolicy.shouldReloadOnQualityChange(isDownloaded = false, isOnline = isOnline)) {
+                            onlineQualityOverrideMediaIds.remove(mediaId)
+                            return@collectLatest
+                        }
                         onlineQualityOverrideMediaIds.remove(mediaId)
                     }
 
@@ -1322,17 +1371,23 @@ class MusicService :
                         djEngine.releaseProbe()
                     }
 
-                    // Clear only streaming player cache (never delete offline downloadCache).
+                    // Clear only streaming player cache & cached URLs (never delete offline downloadCache).
                     clearPlayerCacheForMedia(mediaId)
+                    songUrlCache.keys.removeAll { it == mediaId || it.startsWith("$mediaId#") }
 
                     // Re-verify active item after IO suspension before seeking/preparing.
-                    if (!playerInitialized.value || isServiceDestroyed || player.currentMediaItem?.mediaId != mediaId) return@collect
+                    if (!playerInitialized.value || isServiceDestroyed || player.currentMediaItem?.mediaId != mediaId) return@collectLatest
 
                     Timber.tag("MusicService").i("RELOADING STREAM: $mediaId at position ${currentPosition}ms")
 
-                    // Set bypass flag so resolver skips cache checks
-                    bypassCacheForQualityChange.add(mediaId)
-                    Timber.tag("MusicService").d("Set bypass cache flag for $mediaId")
+                    // Set generation-stamped bypass flag only when resolving a streaming override
+                    // (never leave stale bypass when returning a downloaded track back to local downloadCache).
+                    if (!isDownloaded || onlineQualityOverrideMediaIds.contains(mediaId)) {
+                        bypassCacheForQualityChange[mediaId] = bypassCacheGenerationCounter.incrementAndGet()
+                        Timber.tag("MusicService").d("Set bypass cache flag for $mediaId")
+                    } else {
+                        bypassCacheForQualityChange.remove(mediaId)
+                    }
 
                     val liveIndex = player.currentMediaItemIndex
                     stopAndPrepareAt(liveIndex, currentPosition, wasPlaying)
@@ -1650,11 +1705,13 @@ class MusicService :
             .distinctUntilChanged()
             .collect(scope) {
                 cachedAutoDjEnabled = it
-                djEngine.enabled = it
-                // The readout hides itself when DJ mixing is off, so the flow
-                // has to be republished on the toggle, not only on a transition.
-                djEngine.refreshState(player.currentMediaItem?.mediaId)
+                // Sync analyzer position (preventing bogus 0ms BeatGrid on mid-song ON) and
+                // release any active 4x probe when toggled OFF.
+                djEngine.onEnabledChanged(it, if (playerInitialized.value) player else null)
                 syncAudioOffloadState()
+                if (it && playerInitialized.value && player.isPlaying && !isCrossfading) {
+                    scheduleCrossfade()
+                }
             }
 
         dataStore.data
@@ -1701,6 +1758,7 @@ class MusicService :
                             playWhenReady = shouldPlay,
                             initialMediaItemIndexOverride = targetIndex,
                             initialPositionOverride = targetPos,
+                            preserveShuffle = true,
                         )
                     }.onFailure { error ->
                         pendingPlayOnQueueRestore = false
@@ -1879,6 +1937,10 @@ class MusicService :
                 isDucked = false
                 duckVolumeRestoreJob?.cancel()
                 duckVolumeRestoreJob = null
+                retryJob?.cancel()
+                retryJob = null
+                shouldResumeAfterNetworkRecovery = false
+                waitingForNetworkConnection.value = false
                 wasPlayingBeforeAudioFocusLoss = false
                 if (player.playWhenReady || player.isPlaying) {
                     pauseInternally()
@@ -2407,6 +2469,7 @@ class MusicService :
         playWhenReady: Boolean = true,
         initialMediaItemIndexOverride: Int? = null,
         initialPositionOverride: Long? = null,
+        preserveShuffle: Boolean = false,
     ) {
         if (isServiceDestroyed) return
         if (!scope.isActive) scope = CoroutineScope(Dispatchers.Main) + SupervisorJob()
@@ -2418,20 +2481,24 @@ class MusicService :
             playQueueJob = scope.launch {
                 playerInitialized.first { it }
                 if (!isServiceDestroyed) {
-                    playQueue(queue, playWhenReady, initialMediaItemIndexOverride, initialPositionOverride)
+                    playQueue(queue, playWhenReady, initialMediaItemIndexOverride, initialPositionOverride, preserveShuffle)
                 }
             }
             return
         }
 
         cancelActiveCrossfade(restoreVolume = true)
+        retryJob?.cancel()
+        retryJob = null
+        shouldResumeAfterNetworkRecovery = false
+        waitingForNetworkConnection.value = false
         startupQueueRestoreJob?.cancel()
         startupQueueRestoreJob = null
         playQueueJob?.cancel()
         currentQueue = queue
         queueTitle = null
         val persistShuffleAcrossQueues = dataStore.get(PersistentShuffleAcrossQueuesKey, false)
-        if (!persistShuffleAcrossQueues) {
+        if (!preserveShuffle && !persistShuffleAcrossQueues) {
             player.shuffleModeEnabled = false
         }
         // Reset original queue size when starting a new queue
@@ -2461,11 +2528,11 @@ class MusicService :
             val targetPos = (initialPositionOverride ?: initialStatus.position).coerceAtLeast(0L)
 
             if (queue.preloadItem != null) {
-                val completeItem = initialStatus.items.getOrNull(clampedIndex)
-                if (completeItem == null ||
-                    player.mediaItemCount == 0 ||
-                    completeItem.mediaId != player.getMediaItemAt(0).mediaId
-                ) {
+                val preloadedId = if (player.mediaItemCount > 0) player.getMediaItemAt(0).mediaId else null
+                val shouldResetWithOverride = player.mediaItemCount == 0 ||
+                    (initialMediaItemIndexOverride != null &&
+                        initialStatus.items.getOrNull(clampedIndex)?.mediaId != preloadedId)
+                if (shouldResetWithOverride) {
                     val effectivePlay = playWhenReady || pendingPlayOnQueueRestore
                     pendingPlayOnQueueRestore = false
                     player.setMediaItems(
@@ -2479,20 +2546,37 @@ class MusicService :
                         djEngine.onTrackSeeked(player, targetPos, initialStatus.items[clampedIndex].mediaId)
                     }
                 } else {
-                    if (queue.preloadItem?.title.isNullOrBlank()) {
-                        player.replaceMediaItem(0, completeItem)
+                    // Never throw away the user's tapped preloadItem if YouTube /next omitted it,
+                    // returned a counterpart ID, or filters shifted indices.
+                    val matchedIndex = if (initialStatus.items.getOrNull(clampedIndex)?.mediaId == preloadedId) {
+                        clampedIndex
+                    } else {
+                        initialStatus.items.indexOfFirst { it.mediaId == preloadedId }
                     }
-                    if (clampedIndex > 0) {
-                        player.addMediaItems(0, initialStatus.items.subList(0, clampedIndex))
-                    }
-                    if (clampedIndex + 1 < initialStatus.items.size) {
-                        player.addMediaItems(
-                            initialStatus.items.subList(clampedIndex + 1, initialStatus.items.size)
-                        )
-                    }
-                    if (targetPos > 0L) {
-                        player.seekTo(clampedIndex, targetPos)
-                        djEngine.onTrackSeeked(player, targetPos, initialStatus.items[clampedIndex].mediaId)
+                    if (matchedIndex >= 0) {
+                        if (queue.preloadItem?.title.isNullOrBlank()) {
+                            player.replaceMediaItem(0, initialStatus.items[matchedIndex])
+                        }
+                        if (matchedIndex > 0) {
+                            player.addMediaItems(0, initialStatus.items.subList(0, matchedIndex))
+                        }
+                        if (matchedIndex + 1 < initialStatus.items.size) {
+                            player.addMediaItems(
+                                initialStatus.items.subList(matchedIndex + 1, initialStatus.items.size)
+                            )
+                        }
+                        originalQueueSize = player.mediaItemCount
+                        if (targetPos > 0L) {
+                            player.seekTo(matchedIndex, targetPos)
+                            djEngine.onTrackSeeked(player, targetPos, initialStatus.items[matchedIndex].mediaId)
+                        }
+                    } else {
+                        player.addMediaItems(initialStatus.items)
+                        originalQueueSize = player.mediaItemCount
+                        if (targetPos > 0L) {
+                            player.seekTo(0, targetPos)
+                            djEngine.onTrackSeeked(player, targetPos, preloadedId)
+                        }
                     }
                     if (pendingPlayOnQueueRestore) {
                         pendingPlayOnQueueRestore = false
@@ -3039,7 +3123,7 @@ class MusicService :
         onlineQualityOverrideMediaIds.retainAll { it == transitionMediaId }
         offlineCacheFallbackAttemptedMediaIds.retainAll { it == transitionMediaId }
         forceNetworkResolveOnceMediaIds.retainAll { it == transitionMediaId }
-        bypassCacheForQualityChange.retainAll { it == transitionMediaId }
+        bypassCacheForQualityChange.keys.retainAll { it == transitionMediaId }
         forcedOfflineFallbackKeyByMediaId.keys.retainAll { it == transitionMediaId }
         val protectedIds = liveProtectedMediaIds()
         activeStreamNamespaceByMediaId.keys.retainAll { it in protectedIds }
@@ -3278,6 +3362,9 @@ class MusicService :
             } else if (pendingInternalPauses > 0) {
                 pendingInternalPauses--
             } else {
+                retryJob?.cancel()
+                retryJob = null
+                waitingForNetworkConnection.value = false
                 shouldResumeAfterNetworkRecovery = false
                 wasPlayingBeforeAudioFocusLoss = false
                 if (!isPausedByVolumeMute) {
@@ -3698,6 +3785,42 @@ class MusicService :
                     Timber.tag(TAG).i("Partial/unknown-length cache reached EOF offline for $mediaId")
                     if (mediaId != null) {
                         forceNetworkResolveOnceMediaIds.remove(mediaId)
+                        val pos = player.currentPosition.coerceAtLeast(0L)
+                        val dur = player.duration.coerceAtLeast(0L)
+                        val isOverrideOrLossless =
+                            onlineQualityOverrideMediaIds.contains(mediaId) ||
+                                losslessStreamMediaIds.contains(mediaId) ||
+                                bypassCacheForQualityChange.containsKey(mediaId)
+                        scope.launch {
+                            val fallbackResult = checkOfflineFallbackSource(mediaId, isOverrideOrLossless, pos, dur)
+                            if (!playerInitialized.value || isServiceDestroyed || player.currentMediaItem?.mediaId != mediaId) {
+                                return@launch
+                            }
+                            val (hasOfflineSource, isDownloadFallback, fallbackCacheKey) = fallbackResult
+                            if (hasOfflineSource) {
+                                Timber.tag(TAG).i("Offline partial-cache EOF for $mediaId; falling back to fuller local source (download=$isDownloadFallback)")
+                                if (!isDownloadFallback) {
+                                    offlineCacheFallbackAttemptedMediaIds.add(mediaId)
+                                    if (fallbackCacheKey != null) {
+                                        forcedOfflineFallbackKeyByMediaId[mediaId] = fallbackCacheKey
+                                    }
+                                }
+                                onlineQualityOverrideMediaIds.remove(mediaId)
+                                bypassCacheForQualityChange.remove(mediaId)
+                                losslessStreamMediaIds.remove(mediaId)
+                                waitingForNetworkConnection.value = false
+                                val idx = player.currentMediaItemIndex
+                                if (stopAndPrepareAt(idx, pos, wasPlaying)) {
+                                    return@launch
+                                }
+                            }
+                            if (dataStore.get(AutoSkipNextOnErrorKey, false)) {
+                                skipOnError()
+                            } else {
+                                waitOnNetworkError()
+                            }
+                        }
+                        return
                     }
                     if (dataStore.get(AutoSkipNextOnErrorKey, false)) {
                         skipOnError()
@@ -3768,7 +3891,7 @@ class MusicService :
                     val isOverrideOrLossless =
                         onlineQualityOverrideMediaIds.contains(mediaId) ||
                             losslessStreamMediaIds.contains(mediaId) ||
-                            bypassCacheForQualityChange.contains(mediaId)
+                            bypassCacheForQualityChange.containsKey(mediaId)
                     scope.launch {
                         val fallbackResult = checkOfflineFallbackSource(mediaId, isOverrideOrLossless, pos, dur)
                         if (!playerInitialized.value || isServiceDestroyed || player.currentMediaItem?.mediaId != mediaId) {
@@ -3958,7 +4081,7 @@ class MusicService :
             djEngine.releaseProbe()
 
             // Mark the song to bypass cache on next resolution
-            bypassCacheForQualityChange.add(mediaId)
+            bypassCacheForQualityChange[mediaId] = bypassCacheGenerationCounter.incrementAndGet()
             clearPlayerCacheForMedia(mediaId)
 
             delay(RETRY_DELAY_MS)
@@ -4516,7 +4639,7 @@ class MusicService :
 
         forceStandardAudioMediaIds.add(mediaId)
         tidalFallbackToStandardMediaIds.add(mediaId)
-        bypassCacheForQualityChange.add(mediaId)
+        bypassCacheForQualityChange[mediaId] = bypassCacheGenerationCounter.incrementAndGet()
         losslessStreamMediaIds.remove(mediaId)
         losslessStallCount.remove(mediaId)
         playerStallWatchdogs[player]?.armed = false
@@ -4635,7 +4758,8 @@ class MusicService :
                         false
                     }
                     val effectiveForceNetworkResolve = forceNetworkResolve && !hasResolvedInThisPeriod
-                    val bypassQualityCache = bypassCacheForQualityChange.contains(mediaId)
+                    val capturedBypassGen = bypassCacheForQualityChange[mediaId]
+                    val bypassQualityCache = capturedBypassGen != null
                     if (bypassQualityCache || effectiveForceNetworkResolve) {
                         pinnedKey = null
                         pinnedIsDownload = false
@@ -4654,6 +4778,10 @@ class MusicService :
                         (isDownloaded || isDownloadEofProbe) &&
                         QualityChangeCachePolicy.shouldServeFromDownloadCache(true, shouldBypassCache, isOnline)
                     ) {
+                        bypassCacheForQualityChange.remove(mediaId)
+                        if (_activeResolvedBitrate.value?.first == mediaId) {
+                            _activeResolvedBitrate.value = null
+                        }
                         pinnedKey = mediaId
                         pinnedIsDownload = true
                         activeStreamNamespaceByMediaId[mediaId] = mediaId
@@ -4748,6 +4876,12 @@ class MusicService :
                             } else {
                                 losslessStreamMediaIds.remove(mediaId)
                             }
+                            val cachedBitrate = songUrlCache[matchedCacheKey]?.bitrate?.takeIf { it > 0 }
+                            if (cachedBitrate != null) {
+                                _activeResolvedBitrate.value = mediaId to cachedBitrate
+                            } else if (_activeResolvedBitrate.value?.first == mediaId) {
+                                _activeResolvedBitrate.value = null
+                            }
                             scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
                             scope.launch { syncAudioOffloadState() }
                             return@Resolver if (matchedCacheKey == dataSpec.key) {
@@ -4771,7 +4905,7 @@ class MusicService :
                             val direct = songUrlCache[effKey]?.takeIf { it.expiresAtMs > nowMs }
                             if (direct != null) {
                                 effKey to direct
-                            } else if (effKey == "$mediaId#stream_AUTO") {
+                            } else if (effKey.startsWith("$mediaId#stream_")) {
                                 songUrlCache.entries
                                     .firstOrNull { (k, v) -> k.startsWith("${effKey}_") && v.expiresAtMs > nowMs }
                                     ?.let { it.key to it.value }
@@ -4789,6 +4923,9 @@ class MusicService :
                             } else {
                                 losslessStreamMediaIds.remove(mediaId)
                             }
+                            if (cached.bitrate > 0) {
+                                _activeResolvedBitrate.value = mediaId to cached.bitrate
+                            }
                             pinnedKey = hitKey
                             pinnedIsDownload = false
                             activeStreamNamespaceByMediaId[mediaId] = hitKey
@@ -4805,6 +4942,7 @@ class MusicService :
 
                     Timber.tag("MusicService").i("FETCHING STREAM: $mediaId | quality=$audioQuality")
                     val fetchStart = SystemClock.elapsedRealtime()
+                    val resolveGen = bypassCacheGenerationCounter.get()
 
                     val playbackData = try {
                         runBlocking(Dispatchers.IO) {
@@ -4866,7 +5004,7 @@ class MusicService :
                             }
                         }
                     } finally {
-                        if (bypassCacheForQualityChange.remove(mediaId)) {
+                        if (capturedBypassGen != null && bypassCacheForQualityChange.remove(mediaId, capturedBypassGen)) {
                             Timber.tag("MusicService").d("Cleared bypass cache flag for $mediaId after resolve attempt")
                         }
                         Timber.tag(TAG).i("Stream fetch for $mediaId took ${SystemClock.elapsedRealtime() - fetchStart}ms")
@@ -4877,6 +5015,13 @@ class MusicService :
                         IllegalStateException("playerResponseForPlayback returned null for $mediaId"),
                         PlaybackException.ERROR_CODE_IO_UNSPECIFIED
                     )
+                    if (bypassCacheGenerationCounter.get() != resolveGen) {
+                        Timber.tag(TAG).d("Superseded stream resolve for $mediaId (gen=$resolveGen); skipping shared state mutation")
+                        return@Resolver dataSpec.buildUpon()
+                            .setUri(nonNullPlayback.streamUrl.toUri())
+                            .setHttpRequestHeaders(mapOf("User-Agent" to nonNullPlayback.clientUserAgent))
+                            .build()
+                    }
                     run {
                         val format = nonNullPlayback.format
                         val loudnessDb = nonNullPlayback.audioConfig?.loudnessDb
@@ -4958,7 +5103,11 @@ class MusicService :
                             userAgent = clientUa,
                             expiresAtMs = System.currentTimeMillis() + (nonNullPlayback.streamExpiresInSeconds * 1000L),
                             isTidalStream = nonNullPlayback.isTidalStream,
+                            bitrate = format.bitrate,
                         )
+                        if (format.bitrate > 0) {
+                            _activeResolvedBitrate.value = mediaId to format.bitrate
+                        }
                         trimBoundedCollections()
                         scope.launch { syncAudioOffloadState() }
 
@@ -5332,6 +5481,7 @@ class MusicService :
         isServiceDestroyed = true
         isRunning = false
         playerInitialized.value = false
+        _activeResolvedBitrate.value = null
         flushActiveSongHistory()
         val finalSaveJob = if (dataStore.get(PersistentQueueKey, true)) {
             saveQueueToDisk(syncToDisk = true)
@@ -6078,6 +6228,7 @@ class MusicService :
         fadingPlayer?.let { fading ->
             runCatching {
                 fading.repeatMode = REPEAT_MODE_OFF
+                fading.shuffleModeEnabled = false
                 val fadingIdx = fading.currentMediaItemIndex
                 if (fadingIdx != C.INDEX_UNSET && fadingIdx + 1 < fading.mediaItemCount) {
                     fading.removeMediaItems(fadingIdx + 1, fading.mediaItemCount)

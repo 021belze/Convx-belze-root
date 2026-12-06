@@ -1195,9 +1195,9 @@ object YouTube {
             ?.watchNextTabbedResultsRenderer?.tabs?.get(0)?.tabRenderer?.content?.musicQueueRenderer
             ?.header?.musicQueueHeaderRenderer?.subtitle?.runs?.firstOrNull()?.text
         val items = playlistPanelRenderer.contents.mapNotNull { content ->
-            content.playlistPanelVideoRenderer
-                ?.let(NextPage::fromPlaylistPanelVideoRenderer)
-                ?.let { it to content.playlistPanelVideoRenderer.selected }
+            content.videoRenderer()?.let { renderer ->
+                NextPage.fromPlaylistPanelVideoRenderer(renderer)?.let { it to renderer.selected }
+            }
         }
         val songs = items.map { it.first }
         val currentIndex = items.indexOfFirst { it.second }.takeIf { it != -1 }
@@ -1294,7 +1294,7 @@ object YouTube {
         }
         innerTube.getQueue(WEB_REMIX, videoIds, playlistId).body<GetQueueResponse>().queueDatas
             .mapNotNull {
-                it.content.playlistPanelVideoRenderer?.let { renderer ->
+                it.content.videoRenderer()?.let { renderer ->
                     NextPage.fromPlaylistPanelVideoRenderer(renderer)
                 }
             }

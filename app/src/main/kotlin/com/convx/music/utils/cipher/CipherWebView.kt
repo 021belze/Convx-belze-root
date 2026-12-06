@@ -35,6 +35,9 @@ class CipherWebView private constructor(
     var nFunctionAvailable: Boolean = false
         private set
 
+    val sigFunctionAvailable: Boolean
+        get() = sigInfo != null
+
     @Volatile
     var discoveredNFuncName: String? = null
         private set

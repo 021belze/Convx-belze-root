@@ -24,24 +24,40 @@ interface Queue {
         val mediaItemIndex: Int,
         val position: Long = 0L,
     ) {
-        fun filterExplicit(enabled: Boolean = true) =
-            if (enabled) {
-                copy(
-                    items = items.filterExplicit(),
-                )
-            } else {
-                this
+        fun filterExplicit(enabled: Boolean = true): Status {
+            if (!enabled) return this
+            val (kept, adjustedIndex) = filterPreservingIndex(items, mediaItemIndex) {
+                it.metadata?.explicit == true
             }
+            return copy(items = kept, mediaItemIndex = adjustedIndex)
+        }
 
-        fun filterVideoSongs(disableVideos: Boolean = false) =
-            if (disableVideos) {
-                copy(
-                    items = items.filterVideoSongs(true),
-                )
-            } else {
-                this
+        fun filterVideoSongs(disableVideos: Boolean = false): Status {
+            if (!disableVideos) return this
+            val (kept, adjustedIndex) = filterPreservingIndex(items, mediaItemIndex) {
+                it.metadata?.isVideoSong == true
             }
+            return copy(items = kept, mediaItemIndex = adjustedIndex)
+        }
     }
+}
+
+internal fun <T> filterPreservingIndex(
+    items: List<T>,
+    currentIndex: Int,
+    shouldRemove: (T) -> Boolean,
+): Pair<List<T>, Int> {
+    val kept = ArrayList<T>(items.size)
+    var adjustedIndex = currentIndex
+    items.forEachIndexed { idx, item ->
+        if (shouldRemove(item)) {
+            if (idx < currentIndex) adjustedIndex--
+        } else {
+            kept.add(item)
+        }
+    }
+    val clampedIndex = if (kept.isEmpty()) 0 else adjustedIndex.coerceIn(0, kept.lastIndex)
+    return kept to clampedIndex
 }
 
 fun List<MediaItem>.filterExplicit(enabled: Boolean = true) =

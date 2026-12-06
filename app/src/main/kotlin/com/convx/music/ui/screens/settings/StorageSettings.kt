@@ -63,13 +63,14 @@ import com.convx.music.ui.component.Material3SettingsGroup
 import com.convx.music.ui.component.Material3SettingsItem
 import com.convx.music.ui.utils.backToMain
 import com.convx.music.ui.utils.formatFileSize
+import com.convx.music.ui.utils.fullResArtworkDiskCacheKey
+import com.convx.music.ui.utils.resize
 import com.convx.music.utils.rememberPreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import okio.ByteString.Companion.encodeUtf8
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalCoilApi::class, ExperimentalMaterial3Api::class)
@@ -238,10 +239,27 @@ fun StorageSettings(
             onDismiss = { clearImageCacheDialog = false },
             onConfirm = {
                 val app = context.applicationContext as? com.convx.music.App
+                val density = context.resources.displayMetrics.density
+                val listThumbPx = (48f * density).roundToInt().coerceAtLeast(1)
                 if (app != null) {
-                    app.clearImageCache { updatedSize ->
-                        imageCacheSize = updatedSize
-                    }
+                    app.clearImageCache(
+                        protectedKeysProvider = {
+                            database.downloadedSongsByNameAsc().first()
+                                .mapNotNull { it.song.thumbnailUrl?.takeIf(String::isNotBlank) }
+                                .flatMap { url ->
+                                    listOfNotNull(
+                                        fullResArtworkDiskCacheKey(url.resize(1200, 1200)),
+                                        url.resize(544, 544),
+                                        url.resize(listThumbPx, listThumbPx),
+                                        url,
+                                    )
+                                }
+                                .toSet()
+                        },
+                        onCleared = { updatedSize ->
+                            imageCacheSize = updatedSize
+                        },
+                    )
                 } else {
                     coroutineScope.launch(Dispatchers.IO) {
                         if (imageDiskCache != null) {

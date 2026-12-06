@@ -50,6 +50,8 @@ fun AudioQualityBadge(
 ) {
     val currentFormat by playerConnection.currentFormat.collectAsState(initial = null)
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState(initial = null)
+    val activeResolvedBitrate by playerConnection.service.activeResolvedBitrate.collectAsState()
+    val liveResolvedBitrate = activeResolvedBitrate?.takeIf { it.first == mediaMetadata?.id }?.second
 
     val activePlayer by playerConnection.service.playerFlow.collectAsState()
     val playerFormat by produceState(
@@ -114,7 +116,7 @@ fun AudioQualityBadge(
         )
     }
 
-    val badgeLabel = remember(playerFormat, currentFormat, isLosslessStream) {
+    val badgeLabel = remember(playerFormat, currentFormat, isLosslessStream, liveResolvedBitrate) {
         val format = playerFormat ?: currentFormat?.let {
             androidx.media3.common.Format.Builder()
                 .setSampleMimeType(it.mimeType)
@@ -138,7 +140,7 @@ fun AudioQualityBadge(
             }
         }
 
-        val bitrate = format?.bitrate?.takeIf { it > 0 } ?: format?.averageBitrate?.takeIf { it > 0 }
+        val bitrate = resolveEffectiveBitrate(playerFormat, currentFormat, liveResolvedBitrate)
         val bitrateLabel = bitrate?.let { "${it / 1000}kbps" }
 
         val sampleRate = format?.sampleRate?.takeIf { it > 0 }
@@ -183,4 +185,34 @@ fun AudioQualityBadge(
             maxLines = 1,
         )
     }
+}
+
+/**
+ * Resolves display bitrate from live [playerFormat], preferring [liveResolvedBitrate] from
+ * MusicService (for live Opus/online overrides where MatroskaExtractor reports -1 and DB retains
+ * an offline download FormatEntity), then falling back to DB [currentFormat] when codec family matches.
+ */
+internal fun resolveEffectiveBitrate(
+    playerFormat: Format?,
+    currentFormat: com.convx.music.db.entities.FormatEntity?,
+    liveResolvedBitrate: Int? = null,
+): Int? {
+    val liveBitrate = playerFormat?.bitrate?.takeIf { it > 0 }
+        ?: playerFormat?.averageBitrate?.takeIf { it > 0 }
+    if (liveBitrate != null) return liveBitrate
+    val liveFlac = playerFormat?.let {
+        it.sampleMimeType?.contains("flac", ignoreCase = true) == true ||
+            it.codecs?.contains("flac", ignoreCase = true) == true
+    }
+    val resolvedBitrate = liveResolvedBitrate?.takeIf { it > 0 }
+    if (resolvedBitrate != null) {
+        if (liveFlac == null || liveFlac == (resolvedBitrate >= 500_000)) {
+            return resolvedBitrate
+        }
+    }
+    val dbBitrate = currentFormat?.bitrate?.takeIf { it > 0 } ?: return null
+    if (liveFlac == null) return dbBitrate
+    val dbFlac = currentFormat.mimeType.contains("flac", ignoreCase = true) ||
+        currentFormat.codecs.contains("flac", ignoreCase = true)
+    return if (liveFlac == dbFlac) dbBitrate else null
 }

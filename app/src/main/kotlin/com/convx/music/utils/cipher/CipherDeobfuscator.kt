@@ -56,20 +56,36 @@ object CipherDeobfuscator {
         Timber.tag(TAG).w("EJS AST deobfuscation returned null for $videoId; trying legacy CipherWebView fallback")
         return webViewMutex.withLock {
             try {
-                withTimeoutOrNull(8_000L) {
-                    deobfuscateInternal(signatureCipher, videoId, isRetry = false)
+                var timedOut = true
+                val result = withTimeoutOrNull(8_000L) {
+                    val out = deobfuscateInternal(signatureCipher, videoId, isRetry = false)
+                    timedOut = false
+                    out
                 }
+                if (result == null && timedOut) {
+                    Timber.tag(TAG).w("Cipher deobfuscation timed out after 8000ms; closing WebView")
+                    closeWebView()
+                }
+                result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Timber.tag(TAG).e(e, "Cipher deobfuscation failed, retrying with fresh JS: ${e.message}")
                 // Invalidate cache and retry once with fresh player JS
                 try {
-                    withTimeoutOrNull(8_000L) {
+                    var retryTimedOut = true
+                    val retryResult = withTimeoutOrNull(8_000L) {
                         PlayerJsFetcher.invalidateCache()
                         closeWebView()
-                        deobfuscateInternal(signatureCipher, videoId, isRetry = true)
+                        val out = deobfuscateInternal(signatureCipher, videoId, isRetry = true)
+                        retryTimedOut = false
+                        out
                     }
+                    if (retryResult == null && retryTimedOut) {
+                        Timber.tag(TAG).w("Cipher deobfuscation retry timed out after 8000ms; closing WebView")
+                        closeWebView()
+                    }
+                    retryResult
                 } catch (retryE: CancellationException) {
                     throw retryE
                 } catch (retryE: Exception) {
@@ -116,9 +132,16 @@ object CipherDeobfuscator {
     suspend fun transformNParamInUrl(url: String): String {
         return webViewMutex.withLock {
             try {
-                withTimeoutOrNull(8_000L) {
+                val transformed = withTimeoutOrNull(8_000L) {
                     transformNInternal(url)
-                } ?: url
+                }
+                if (transformed == null) {
+                    Timber.tag(TAG).w("Cipher n-transform timed out after 8000ms; closing WebView")
+                    closeWebView()
+                    url
+                } else {
+                    transformed
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -138,7 +161,7 @@ object CipherDeobfuscator {
         val nValue = Uri.decode(nMatch.groupValues[1])
         Timber.tag(TAG).d("N-param found: $nValue")
 
-        val webView = getOrCreateWebView(forceRefresh = false) ?: return url
+        val webView = getOrCreateWebView(forceRefresh = false, requireSigInfo = false) ?: return url
 
         if (!webView.nFunctionAvailable) {
             Timber.tag(TAG).e("N-transform function was not discovered at init time")
@@ -155,9 +178,16 @@ object CipherDeobfuscator {
         )
     }
 
-    private suspend fun getOrCreateWebView(forceRefresh: Boolean): CipherWebView? {
-        if (!forceRefresh && cipherWebView != null) {
-            return cipherWebView
+    private suspend fun getOrCreateWebView(
+        forceRefresh: Boolean,
+        requireSigInfo: Boolean = true,
+    ): CipherWebView? {
+        val existing = cipherWebView
+        if (!forceRefresh && existing != null) {
+            if (requireSigInfo && !existing.sigFunctionAvailable) {
+                return null
+            }
+            return existing
         }
 
         // Close existing WebView if any
@@ -175,8 +205,7 @@ object CipherDeobfuscator {
 
         // Extract signature function info
         val sigInfo = FunctionNameExtractor.extractSigFunctionInfo(playerJs)
-
-        if (sigInfo == null) {
+        if (requireSigInfo && sigInfo == null) {
             Timber.tag(TAG).e("Could not extract signature function info from player JS")
             return null
         }
@@ -187,7 +216,7 @@ object CipherDeobfuscator {
             Timber.tag(TAG).e("Could not extract n-function info from player JS (will try brute-force)")
         }
 
-        Timber.tag(TAG).d("Creating CipherWebView with sig=${sigInfo.name}, constantArg=${sigInfo.constantArg}, nFunc=${nFuncInfo?.name}[${nFuncInfo?.arrayIndex}]")
+        Timber.tag(TAG).d("Creating CipherWebView with sig=${sigInfo?.name}, constantArg=${sigInfo?.constantArg}, nFunc=${nFuncInfo?.name}[${nFuncInfo?.arrayIndex}]")
 
         // Create WebView — n-function is exported to window if found, with brute-force fallback
         val webView = CipherWebView.create(

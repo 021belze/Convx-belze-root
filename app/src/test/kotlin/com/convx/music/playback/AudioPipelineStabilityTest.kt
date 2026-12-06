@@ -284,4 +284,36 @@ class AudioPipelineStabilityTest {
         watchdog.queueInput(zeroBuf150ms)
         assertEquals(2, stallHits)
     }
+
+    @Test
+    fun trackAnalyzerClearsPartialTrackerWhenDisabledAndRespectsUpdatedStartPosition() {
+        var enabled = true
+        val analyzer = TrackAnalyzerAudioProcessor(
+            onAnalysisReady = {},
+            analysisEnabled = { enabled },
+        )
+        analyzer.configure(AudioProcessor.AudioFormat(44_100, 1, C.ENCODING_PCM_16BIT))
+        analyzer.resetForTrack(mediaId = "trackA", startPositionMs = 0L)
+        // Feed 1.2s of PCM while enabled -> energyProfile starts populating at 0ms.
+        val pcmChunk = ByteBuffer.allocateDirect(44_100 * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            repeat(44_100) { putShort(5_000) }
+            flip()
+        }
+        analyzer.queueInput(pcmChunk)
+        assertTrue(analyzer.energyProfile.isNotEmpty())
+
+        // Toggle Auto-DJ OFF mid-song -> next queueInput must clear partial tracker state.
+        enabled = false
+        pcmChunk.position(0)
+        analyzer.queueInput(pcmChunk)
+        assertEquals(0, analyzer.energyProfile.size)
+
+        // Toggle Auto-DJ back ON at 90s -> BeatTracker must honor startPositionMs=90_000L
+        // (so energyProfile remains empty instead of writing a corrupt 0ms profile to DB).
+        analyzer.resetForTrack(mediaId = "trackA", startPositionMs = 90_000L)
+        enabled = true
+        pcmChunk.position(0)
+        analyzer.queueInput(pcmChunk)
+        assertEquals(0, analyzer.energyProfile.size)
+    }
 }

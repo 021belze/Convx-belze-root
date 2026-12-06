@@ -540,6 +540,7 @@ fun BottomSheetPlayer(
         defaultValue = AudioQuality.AUTO
     )
     val currentFormat by playerConnection.currentFormat.collectAsStateWithLifecycle(initialValue =null)
+    val activeResolvedBitrate by playerConnection.service.activeResolvedBitrate.collectAsStateWithLifecycle()
     
     // Crossfade swaps playerConnection.player to a different ExoPlayer instance
     // mid-session — collecting the underlying flow (rather than reading
@@ -2842,7 +2843,10 @@ fun BottomSheetPlayer(
                                                 }
                                             }
                                             
-                                            val bitrate = format?.bitrate?.takeIf { it > 0 } ?: format?.averageBitrate?.takeIf { it > 0 }
+                                            val liveResolvedBitrate = activeResolvedBitrate
+                                                ?.takeIf { it.first == mediaMetadata.id }
+                                                ?.second
+                                            val bitrate = resolveEffectiveBitrate(playerFormat, currentFormat, liveResolvedBitrate)
                                             val bitrateLabel = bitrate?.let { "${it / 1000}kbps" }
                                             
                                             val sampleRate = format?.sampleRate?.takeIf { it > 0 }

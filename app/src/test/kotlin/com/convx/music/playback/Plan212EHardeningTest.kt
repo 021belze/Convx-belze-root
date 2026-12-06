@@ -206,4 +206,257 @@ class Plan212EHardeningTest {
             Locale.setDefault(previous)
         }
     }
+
+    @Test
+    fun queueStatusFilterExplicitAndFilterVideoSongsAdjustMediaItemIndex() {
+        fun meta(id: String, explicit: Boolean = false, isVideo: Boolean = false) =
+            com.convx.music.models.MediaMetadata(
+                id = id,
+                title = id,
+                artists = emptyList(),
+                duration = 180,
+                explicit = explicit,
+                musicVideoType = if (isVideo) "MUSIC_VIDEO_TYPE_OMV" else null,
+            )
+
+        val items = listOf(
+            meta("s0", explicit = true),
+            meta("s1", isVideo = true),
+            meta("s2"),
+            meta("s3", explicit = true),
+            meta("s4"),
+        )
+        val (afterExplicit, idxAfterExplicit) =
+            com.convx.music.playback.queues.filterPreservingIndex(items, currentIndex = 4) { it.explicit }
+        val (afterVideos, finalIdx) =
+            com.convx.music.playback.queues.filterPreservingIndex(afterExplicit, currentIndex = idxAfterExplicit) {
+                it.isVideoSong
+            }
+        assertEquals(listOf("s2", "s4"), afterVideos.map { it.id })
+        assertEquals(1, finalIdx)
+        assertEquals("s4", afterVideos[finalIdx].id)
+    }
+
+    @Test
+    fun ytPremiumAudioFormatDetectionAndAuthenticatedClientPreference() {
+        fun fmt(
+            itag: Int,
+            mimeType: String,
+            bitrate: Int,
+            audioQuality: String?,
+            url: String? = "https://rr1.googlevideo.com/videoplayback",
+        ) = com.music.innertube.models.response.PlayerResponse.StreamingData.Format(
+            itag = itag,
+            url = url,
+            mimeType = mimeType,
+            bitrate = bitrate,
+            width = null,
+            height = null,
+            contentLength = 5_000_000L,
+            quality = "tiny",
+            fps = null,
+            qualityLabel = null,
+            averageBitrate = bitrate,
+            audioQuality = audioQuality,
+            approxDurationMs = "200000",
+            audioSampleRate = 48_000,
+            audioChannels = 2,
+            loudnessDb = null,
+            lastModified = null,
+            signatureCipher = null,
+            cipher = null,
+            audioTrack = null,
+        )
+
+        fun response(
+            status: String = "OK",
+            formats: List<com.music.innertube.models.response.PlayerResponse.StreamingData.Format>,
+        ) = com.music.innertube.models.response.PlayerResponse(
+            responseContext = com.music.innertube.models.ResponseContext(
+                visitorData = null,
+                serviceTrackingParams = null,
+            ),
+            playabilityStatus = com.music.innertube.models.response.PlayerResponse.PlayabilityStatus(
+                status = status,
+                reason = null,
+            ),
+            playerConfig = null,
+            streamingData = com.music.innertube.models.response.PlayerResponse.StreamingData(
+                formats = null,
+                adaptiveFormats = formats,
+                expiresInSeconds = 21_600,
+            ),
+            videoDetails = null,
+            playbackTracking = null,
+        )
+
+        val opus774 = fmt(774, "audio/webm; codecs=\"opus\"", 285_000, "AUDIO_QUALITY_HIGH")
+        val opus774MetaOnly = fmt(774, "audio/webm; codecs=\"opus\"", 285_000, "AUDIO_QUALITY_HIGH", url = null)
+        val aac141 = fmt(141, "audio/mp4; codecs=\"mp4a.40.2\"", 256_000, "AUDIO_QUALITY_HIGH")
+        val freeOpus251 = fmt(251, "audio/webm; codecs=\"opus\"", 140_000, "AUDIO_QUALITY_MEDIUM")
+        val freeAac140 = fmt(140, "audio/mp4; codecs=\"mp4a.40.2\"", 129_000, "AUDIO_QUALITY_MEDIUM")
+        val unsupportedEc3 = fmt(328, "audio/mp4; codecs=\"ec-3\"", 384_000, "AUDIO_QUALITY_HIGH")
+
+        assertTrue(com.convx.music.utils.YTPlayerUtils.isPremiumAudioFormatMetadata(opus774))
+        assertTrue(com.convx.music.utils.YTPlayerUtils.isPremiumAudioFormatMetadata(opus774MetaOnly))
+        assertTrue(com.convx.music.utils.YTPlayerUtils.isPremiumAudioFormatMetadata(aac141))
+        assertFalse(com.convx.music.utils.YTPlayerUtils.isPremiumAudioFormatMetadata(freeOpus251))
+        assertFalse(com.convx.music.utils.YTPlayerUtils.isPremiumAudioFormatMetadata(freeAac140))
+        assertFalse(com.convx.music.utils.YTPlayerUtils.isPremiumAudioFormatMetadata(unsupportedEc3))
+
+        val mainFreeResp = response(formats = listOf(freeOpus251, freeAac140))
+        val metaPremiumResp = response(formats = listOf(opus774MetaOnly, freeOpus251))
+        val metaFreeOnlyResp = response(formats = listOf(freeOpus251, freeAac140))
+        val mainAlreadyPremiumResp = response(formats = listOf(opus774, freeOpus251))
+
+        // Logged-in YT Premium: HIGH and unmetered AUTO prefer authenticated WEB_REMIX.
+        assertTrue(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = true,
+                audioQuality = com.convx.music.constants.AudioQuality.HIGH,
+                isMetered = true,
+                mainPlayerResponse = mainFreeResp,
+                metadataResponse = metaPremiumResp,
+                sessionHasPremiumAudio = false,
+            )
+        )
+        assertTrue(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = true,
+                audioQuality = com.convx.music.constants.AudioQuality.AUTO,
+                isMetered = false,
+                mainPlayerResponse = mainFreeResp,
+                metadataResponse = metaPremiumResp,
+                sessionHasPremiumAudio = false,
+            )
+        )
+        // Metered AUTO and LOW stay on fast MAIN_CLIENT.
+        assertFalse(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = true,
+                audioQuality = com.convx.music.constants.AudioQuality.AUTO,
+                isMetered = true,
+                mainPlayerResponse = mainFreeResp,
+                metadataResponse = metaPremiumResp,
+                sessionHasPremiumAudio = true,
+            )
+        )
+        assertFalse(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = true,
+                audioQuality = com.convx.music.constants.AudioQuality.LOW,
+                isMetered = false,
+                mainPlayerResponse = mainFreeResp,
+                metadataResponse = metaPremiumResp,
+                sessionHasPremiumAudio = true,
+            )
+        )
+        // Free account or guest never pays WEB_REMIX overhead.
+        assertFalse(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = true,
+                audioQuality = com.convx.music.constants.AudioQuality.HIGH,
+                isMetered = false,
+                mainPlayerResponse = mainFreeResp,
+                metadataResponse = metaFreeOnlyResp,
+                sessionHasPremiumAudio = false,
+            )
+        )
+        assertFalse(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = false,
+                audioQuality = com.convx.music.constants.AudioQuality.HIGH,
+                isMetered = false,
+                mainPlayerResponse = mainFreeResp,
+                metadataResponse = metaPremiumResp,
+                sessionHasPremiumAudio = true,
+            )
+        )
+        // Session Premium falls back to session flag if metadata timed out (null),
+        // but respects track-level proof when metadata OK has only free formats.
+        assertTrue(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = true,
+                audioQuality = com.convx.music.constants.AudioQuality.HIGH,
+                isMetered = false,
+                mainPlayerResponse = mainFreeResp,
+                metadataResponse = null,
+                sessionHasPremiumAudio = true,
+            )
+        )
+        assertFalse(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = true,
+                audioQuality = com.convx.music.constants.AudioQuality.HIGH,
+                isMetered = false,
+                mainPlayerResponse = mainFreeResp,
+                metadataResponse = metaFreeOnlyResp,
+                sessionHasPremiumAudio = true,
+            )
+        )
+        // If MAIN_CLIENT already has a Premium format, no need to detour to WEB_REMIX.
+        assertFalse(
+            com.convx.music.utils.YTPlayerUtils.shouldPreferAuthenticatedForPremium(
+                isLoggedIn = true,
+                audioQuality = com.convx.music.constants.AudioQuality.HIGH,
+                isMetered = false,
+                mainPlayerResponse = mainAlreadyPremiumResp,
+                metadataResponse = metaPremiumResp,
+                sessionHasPremiumAudio = true,
+            )
+        )
+    }
+
+    @Test
+    fun resolveEffectiveBitratePrefersLiveResolvedBitrateOverStaleDbDownloadForOpus() {
+        val opusNoBitrate = androidx.media3.common.Format.Builder()
+            .setSampleMimeType("audio/opus")
+            .setCodecs("opus")
+            .setAverageBitrate(androidx.media3.common.Format.NO_VALUE)
+            .build()
+        val staleDbFreeOpus = com.convx.music.db.entities.FormatEntity(
+            id = "track1",
+            itag = 251,
+            mimeType = "audio/webm",
+            codecs = "opus",
+            bitrate = 135_000,
+            sampleRate = 48_000,
+            contentLength = 4_000_000L,
+            loudnessDb = null,
+            playbackUrl = null,
+        )
+        assertEquals(
+            285_000,
+            com.convx.music.ui.player.resolveEffectiveBitrate(
+                playerFormat = opusNoBitrate,
+                currentFormat = staleDbFreeOpus,
+                liveResolvedBitrate = 285_000,
+            )
+        )
+        // Codec mismatch guard: live FLAC ignores a low-bitrate Opus liveResolvedBitrate.
+        val liveFlac = androidx.media3.common.Format.Builder()
+            .setSampleMimeType("audio/flac")
+            .setCodecs("flac")
+            .setAverageBitrate(androidx.media3.common.Format.NO_VALUE)
+            .build()
+        val dbFlac = com.convx.music.db.entities.FormatEntity(
+            id = "track1",
+            itag = 9999,
+            mimeType = "audio/flac",
+            codecs = "flac",
+            bitrate = 1_411_000,
+            sampleRate = 44_100,
+            contentLength = 25_000_000L,
+            loudnessDb = null,
+            playbackUrl = null,
+        )
+        assertEquals(
+            1_411_000,
+            com.convx.music.ui.player.resolveEffectiveBitrate(
+                playerFormat = liveFlac,
+                currentFormat = dbFlac,
+                liveResolvedBitrate = 135_000,
+            )
+        )
+    }
 }

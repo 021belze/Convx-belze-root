@@ -143,6 +143,15 @@ object BotDetectionMitigator {
         return DEFINITIVE_PERMANENT_SIGNATURES.any { lower.contains(it) }
     }
 
+    fun isAgeOrContentCheckError(status: String?, message: String?): Boolean {
+        if (status != null && status in AGE_OR_CONTENT_CHECK_STATUSES) return true
+        if (message == null) return false
+        val lower = message.lowercase(java.util.Locale.ROOT)
+        return lower.contains("confirm your age") ||
+            lower.contains("age-restricted") ||
+            status == null && AGE_OR_CONTENT_CHECK_STATUSES.any { lower.contains(it.lowercase(java.util.Locale.ROOT)) }
+    }
+
     fun isPermanentPlayabilityError(message: String?): Boolean {
         if (message == null) return false
         val lower = message.lowercase(java.util.Locale.ROOT)

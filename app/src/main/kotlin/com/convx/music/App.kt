@@ -148,9 +148,16 @@ class App : Application(), SingletonImageLoader.Factory {
         }
 
         // Load the coil cache size on a background thread so the first image
-        // render never blocks on a DataStore read.
+        // render never blocks on a DataStore read. Mirror into lightweight
+        // SharedPreferences and rebuild if newImageLoader() already ran with a
+        // different fallback size.
         applicationScope.launch(Dispatchers.IO) {
-            cachedCoilCacheSize = dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
+            val resolved = dataStore.data.map { it[MaxImageCacheSizeKey] ?: 512 }.first()
+            writePersistedCoilCacheSizeMb(resolved)
+            cachedCoilCacheSize = resolved
+            if (appliedCoilCacheSize != null && appliedCoilCacheSize != resolved) {
+                applyImageCacheSize(resolved)
+            }
         }
 
         // تهيئة إعدادات التطبيق عند الإقلاع
@@ -381,24 +388,48 @@ class App : Application(), SingletonImageLoader.Factory {
         CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val coilResetGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
+    private fun readPersistedCoilCacheSizeMb(): Int {
+        val prefs = getSharedPreferences("coil_cache_prefs", MODE_PRIVATE)
+        return if (prefs.contains("max_image_cache_mb")) {
+            prefs.getInt("max_image_cache_mb", 512)
+        } else {
+            512
+        }
+    }
+
+    private fun writePersistedCoilCacheSizeMb(sizeMb: Int) {
+        getSharedPreferences("coil_cache_prefs", MODE_PRIVATE)
+            .edit()
+            .putInt("max_image_cache_mb", sizeMb)
+            .apply()
+    }
+
     @OptIn(coil3.annotation.DelicateCoilApi::class, coil3.annotation.ExperimentalCoilApi::class)
     fun applyImageCacheSize(newSizeMb: Int, onRebuilt: () -> Unit = {}) {
         cachedCoilCacheSize = newSizeMb
+        writePersistedCoilCacheSizeMb(newSizeMb)
         val gen = coilResetGeneration.incrementAndGet()
         coilResetScope.launch {
             if (coilResetGeneration.get() != gen) return@launch
             val oldLoader = runCatching { SingletonImageLoader.get(this@App) }.getOrNull()
             if (newSizeMb == 0) {
+                // New loader uses diskCache(null), so reset the singleton first: live image loads
+                // immediately get a healthy loader while oldLoader + filesDir/coil are cleaned up.
+                SingletonImageLoader.reset()
                 runCatching { oldLoader?.diskCache?.clear() }
+                runCatching { oldLoader?.shutdown() }
+                runCatching { oldLoader?.diskCache?.shutdown() }
+                if (coilResetGeneration.get() == gen) {
+                    runCatching { filesDir.resolve("coil").deleteRecursively() }
+                }
+            } else {
+                // Release old DiskCache journal before the replacement loader opens filesDir/coil,
+                // then swap the singleton before shutting down oldLoader's coroutine scope so no
+                // concurrent load receives a shut-down loader.
+                runCatching { oldLoader?.diskCache?.shutdown() }
+                SingletonImageLoader.reset()
+                runCatching { oldLoader?.shutdown() }
             }
-            runCatching { oldLoader?.shutdown() }
-            runCatching { oldLoader?.diskCache?.shutdown() }
-            // Once oldLoader/diskCache has been shut down, always reset the singleton so no caller
-            // (e.g. an interleaved clearImageCache) ever retrieves a closed DiskCache instance.
-            if (coilResetGeneration.get() == gen && newSizeMb == 0) {
-                runCatching { filesDir.resolve("coil").deleteRecursively() }
-            }
-            SingletonImageLoader.reset()
             if (coilResetGeneration.get() == gen) {
                 withContext(Dispatchers.Main) {
                     onRebuilt()
@@ -408,12 +439,58 @@ class App : Application(), SingletonImageLoader.Factory {
     }
 
     @OptIn(coil3.annotation.ExperimentalCoilApi::class)
-    fun clearImageCache(onCleared: (Long) -> Unit = {}) {
+    fun clearImageCache(
+        protectedKeysProvider: suspend () -> Set<String> = { emptySet() },
+        onCleared: (Long) -> Unit = {},
+    ) {
         coilResetScope.launch {
+            val protectedKeys = try {
+                protectedKeysProvider()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptySet()
+            }
             val loader = runCatching { SingletonImageLoader.get(this@App) }.getOrNull()
             val diskCache = loader?.diskCache
             if (diskCache != null) {
-                runCatching { diskCache.clear() }
+                if (protectedKeys.isEmpty()) {
+                    runCatching { diskCache.clear() }
+                } else {
+                    val tempDir = cacheDir.resolve("coil_preserve_tmp")
+                    runCatching {
+                        tempDir.deleteRecursively()
+                        tempDir.mkdirs()
+                        val preserved = mutableListOf<Triple<String, java.io.File, java.io.File>>()
+                        protectedKeys.forEachIndexed { idx, key ->
+                            runCatching {
+                                diskCache.openSnapshot(key)?.use { snap ->
+                                    val metaTmp = tempDir.resolve("${idx}.meta")
+                                    val dataTmp = tempDir.resolve("${idx}.data")
+                                    snap.metadata.toFile().copyTo(metaTmp, overwrite = true)
+                                    snap.data.toFile().copyTo(dataTmp, overwrite = true)
+                                    preserved.add(Triple(key, metaTmp, dataTmp))
+                                }
+                            }
+                        }
+                        diskCache.clear()
+                        preserved.forEach { (key, metaTmp, dataTmp) ->
+                            runCatching {
+                                val editor = diskCache.openEditor(key) ?: return@runCatching
+                                try {
+                                    metaTmp.copyTo(editor.metadata.toFile(), overwrite = true)
+                                    dataTmp.copyTo(editor.data.toFile(), overwrite = true)
+                                    editor.commit()
+                                } catch (e: Exception) {
+                                    runCatching { editor.abort() }
+                                }
+                            }
+                        }
+                    }.onFailure {
+                        runCatching { diskCache.clear() }
+                    }
+                    runCatching { tempDir.deleteRecursively() }
+                }
             } else {
                 runCatching { filesDir.resolve("coil").deleteRecursively() }
             }
@@ -427,8 +504,12 @@ class App : Application(), SingletonImageLoader.Factory {
     @Volatile
     private var cachedCoilCacheSize: Int? = null
 
+    @Volatile
+    private var appliedCoilCacheSize: Int? = null
+
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val cacheSize = cachedCoilCacheSize ?: 512
+        val cacheSize = cachedCoilCacheSize ?: readPersistedCoilCacheSizeMb()
+        appliedCoilCacheSize = cacheSize
         return ImageLoader.Builder(this).apply {
             crossfade(false)
             // Use HARDWARE bitmap configuration for direct zero-copy GPU texture uploads

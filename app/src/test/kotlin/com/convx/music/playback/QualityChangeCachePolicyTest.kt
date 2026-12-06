@@ -371,4 +371,69 @@ class QualityChangeCachePolicyTest {
             )
         )
     }
+
+    @Test
+    fun dataSaverSkipsDownloadedReloadNonAutoUsesDiscriminatorAndOnlinePartialLargeTrackRequiresFullRemaining() {
+        // Enabling Data Saver while playing a downloaded song online must NOT re-stream over cellular.
+        assertFalse(
+            QualityChangeCachePolicy.shouldReloadOnQualityChange(
+                isDownloaded = true,
+                isOnline = true,
+                isDataSaverEnabled = true,
+            )
+        )
+        assertTrue(
+            QualityChangeCachePolicy.shouldReloadOnQualityChange(
+                isDownloaded = false,
+                isOnline = true,
+                isDataSaverEnabled = true,
+            )
+        )
+
+        // HIGH/LOW qualities isolate containers via formatDiscriminator to prevent WebM/M4A collisions.
+        val highWebm = QualityChangeCachePolicy.resolveActualStreamCacheKey(
+            mediaId = "vid2",
+            isDownloadCompleted = false,
+            isOnlineOverride = false,
+            isTidalStream = false,
+            audioQualityName = "HIGH",
+            formatDiscriminator = "itag_251",
+            bypassDownloadCache = true,
+        )
+        val highM4a = QualityChangeCachePolicy.resolveActualStreamCacheKey(
+            mediaId = "vid2",
+            isDownloadCompleted = false,
+            isOnlineOverride = false,
+            isTidalStream = false,
+            audioQualityName = "HIGH",
+            formatDiscriminator = "itag_140",
+            bypassDownloadCache = true,
+        )
+        assertEquals("vid2#stream_HIGH_itag_251", highWebm)
+        assertEquals("vid2#stream_HIGH_itag_140", highM4a)
+
+        // Online open-ended read of a 30MB FLAC with only 12MB cached must return false so HTTP URL
+        // is resolved upfront (avoiding a mid-song stop+prepare dropout at 12MB).
+        assertFalse(
+            QualityChangeCachePolicy.canServeFromPlayerCache(
+                isOnline = true,
+                position = 0L,
+                requestedLength = -1L,
+                contentLength = 30_000_000L,
+                chunkLength = 10_000_000L,
+                isCachedAt = { pos, len -> pos >= 0L && (pos + len) <= 12_000_000L },
+            )
+        )
+        // Once all 30MB are cached, online open-ended read succeeds directly from cache.
+        assertTrue(
+            QualityChangeCachePolicy.canServeFromPlayerCache(
+                isOnline = true,
+                position = 0L,
+                requestedLength = -1L,
+                contentLength = 30_000_000L,
+                chunkLength = 10_000_000L,
+                isCachedAt = { pos, len -> pos >= 0L && (pos + len) <= 30_000_000L },
+            )
+        )
+    }
 }
