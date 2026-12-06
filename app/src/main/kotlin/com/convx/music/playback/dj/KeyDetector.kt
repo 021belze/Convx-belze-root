@@ -54,22 +54,25 @@ data class MusicalKey(
         /**
          * Semitone shift that would put [incoming] in a compatible key with
          * [outgoing], limited to ±1 — beyond that, pitch-shifting is more
-         * audible than the key clash it fixes. 0 when already compatible or
-         * when no small shift helps.
+         * audible than the key clash it fixes. Requires higher key confidence
+         * ([MIN_PITCH_SHIFT_CONFIDENCE]), prefers shifting down (-1) before up (+1)
+         * on ties, and requires an exact [camelotNumber] match so minor near-misses
+         * do not unnecessarily bend vocals.
          */
         fun matchingShift(outgoing: MusicalKey?, incoming: MusicalKey?): Int {
             if (outgoing == null || incoming == null) return 0
-            if (outgoing.confidence < MIN_USABLE_CONFIDENCE || incoming.confidence < MIN_USABLE_CONFIDENCE) return 0
+            if (outgoing.confidence < MIN_PITCH_SHIFT_CONFIDENCE || incoming.confidence < MIN_PITCH_SHIFT_CONFIDENCE) return 0
             if (compatible(outgoing, incoming)) return 0
 
-            for (shift in intArrayOf(1, -1)) {
+            for (shift in intArrayOf(-1, 1)) {
                 val shifted = incoming.copy(pitchClass = Math.floorMod(incoming.pitchClass + shift, 12))
-                if (compatible(outgoing, shifted)) return shift
+                if (outgoing.camelotNumber == shifted.camelotNumber) return shift
             }
             return 0
         }
 
         const val MIN_USABLE_CONFIDENCE = 0.55f
+        const val MIN_PITCH_SHIFT_CONFIDENCE = 0.75f
         val NONE = MusicalKey(-1, false, 0f)
     }
 }

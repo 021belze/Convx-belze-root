@@ -108,10 +108,10 @@ object DjMixPlanner {
                 DjMixPlan(DjMixTier.FULL_DJ, bestSpeed, shift)
 
             // Beats line up but the keys fight: drop to the tier with no EQ or
-            // effects holding the two together, so a dissonant overlap is brief
-            // rather than sustained under a long filtered blend.
+            // effects holding the two together, and disable pitch shifting so
+            // vocals never sound suddenly off-key without full EQ camouflage.
             bestStretch <= MAX_SMART_STRETCH_PERCENT ->
-                DjMixPlan(DjMixTier.SMART_CROSSFADE, bestSpeed, shift)
+                DjMixPlan(DjMixTier.SMART_CROSSFADE, bestSpeed, 0)
 
             else -> DjMixPlan(DjMixTier.PLAIN_CROSSFADE)
         }

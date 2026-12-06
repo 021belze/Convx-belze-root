@@ -175,20 +175,19 @@ class DjEngine(
      * than jumped; the processor glides between the steps.
      */
     fun driveFilterSweep(outgoing: Player?, incoming: Player?, progress: Float) {
+        if (!enabled) return
         val plan = activePlan ?: return
         if (plan.tier != DjMixTier.FULL_DJ) return
-        val eased = progress.coerceIn(0f, 1f)
+        val (outHighPassHz, inHighPassHz) = computeBassSwapCutoffs(progress)
 
-        filterFor(outgoing)?.lowPassHz = logLerp(
-            DjFilterAudioProcessor.OPEN_LOW_PASS_HZ,
-            DjFilterAudioProcessor.BASS_KILL_LOW_PASS_HZ,
-            eased,
-        )
-        filterFor(incoming)?.highPassHz = logLerp(
-            DjFilterAudioProcessor.BASS_KILL_HIGH_PASS_HZ,
-            DjFilterAudioProcessor.OPEN_HIGH_PASS_HZ,
-            eased,
-        )
+        filterFor(outgoing)?.let {
+            it.lowPassHz = DjFilterAudioProcessor.OPEN_LOW_PASS_HZ
+            it.highPassHz = outHighPassHz
+        }
+        filterFor(incoming)?.let {
+            it.lowPassHz = DjFilterAudioProcessor.OPEN_LOW_PASS_HZ
+            it.highPassHz = inHighPassHz
+        }
     }
 
     /** Puts the incoming player's filter where the sweep starts, before it
@@ -211,11 +210,6 @@ class DjEngine(
         players.forEach { filterFor(it)?.open() }
     }
 
-    private fun logLerp(from: Float, to: Float, t: Float): Float =
-        Math.exp(
-            Math.log(from.toDouble()) + (Math.log(to.toDouble()) - Math.log(from.toDouble())) * t
-        ).toFloat()
-
     /** A player moved to a new track: flush whatever the old one accumulated
      *  first, then restart analysis. */
     fun onTrackChanged(player: Player, newMediaId: String?, startPositionMs: Long = 0L) {
@@ -229,7 +223,7 @@ class DjEngine(
         publishState(newMediaId, nextMediaId = null)
     }
 
-    /** Synchronizes analyzer start position and probe lifecycle when Auto-DJ is toggled mid-song. */
+    /** Synchronizes analyzer start position, active transition effects, and probe lifecycle when Auto-DJ is toggled mid-song. */
     fun onEnabledChanged(isEnabled: Boolean, activePlayer: Player?) {
         enabled = isEnabled
         val mediaId = activePlayer?.currentMediaItem?.mediaId
@@ -237,6 +231,9 @@ class DjEngine(
             onTrackSeeked(activePlayer, activePlayer.currentPosition.coerceAtLeast(0L), mediaId)
         } else if (!isEnabled) {
             releaseProbe()
+            stopTailEffects(*(tails.keys + delays.keys).toTypedArray())
+            openFilters(*filters.keys.toTypedArray())
+            activeStyle = TransitionStyle.TRANSPARENT
             if (activePlayer != null) {
                 analyzers[activePlayer]?.resetForTrack(
                     mediaId = mediaId,
@@ -287,8 +284,8 @@ class DjEngine(
             currentKey = current?.key?.takeIf { it.confidence >= MusicalKey.MIN_USABLE_CONFIDENCE }?.camelot,
             nextBpm = next?.grid?.bpm ?: 0f,
             nextKey = next?.key?.takeIf { it.confidence >= MusicalKey.MIN_USABLE_CONFIDENCE }?.camelot,
-            tier = activePlan?.tier,
-            style = activePlan?.let { activeStyle },
+            tier = if (enabled) activePlan?.tier else null,
+            style = if (enabled) activePlan?.let { activeStyle } else null,
         )
     }
 
@@ -425,6 +422,8 @@ class DjEngine(
         guardMediaId: String?,
         currentMediaId: () -> String?,
     ) {
+        if (!enabled) return
+        if (probePlayer != null && analyzingMediaId[probePlayer] == item.mediaId) return
         releaseProbe()
         if (hasAnalysis(item.mediaId)) return
         val delayMs = afterMs.coerceAtLeast(0L)
@@ -558,7 +557,7 @@ class DjEngine(
 
             TransitionStyle.TAPE_STOP -> {
                 tailJob = scope.launch {
-                    awaitIncomingReady(incoming)
+                    if (!awaitIncomingReady(incoming)) return@launch
                     if (!isActive || outgoing !== fadingOrNull(outgoing)) return@launch
                     Timber.tag(TAG).d("Tape stop over ${(beatMs * TAPE_STOP_BEATS).toLong()}ms")
                     tails[outgoing]?.startTapeStop((beatMs * TAPE_STOP_BEATS).toLong())
@@ -569,18 +568,20 @@ class DjEngine(
                 val echo = delays[outgoing] ?: return
                 val targetMs = (crossfadeMs * ECHO_FREEZE_AT).toLong().coerceAtLeast(beatMs.toLong())
                 Timber.tag(TAG).d("Echo freeze scheduled at ${targetMs}ms active playback into fade")
-                echo.frozen = false
-                echo.wetMix = ECHO_WET_MIX
                 tailJob = scope.launch {
-                    awaitIncomingReady(incoming)
+                    if (!awaitIncomingReady(incoming)) return@launch
+                    if (!isActive || outgoing !== fadingOrNull(outgoing)) return@launch
+                    echo.frozen = false
+                    echo.wetMix = ECHO_WET_MIX
                     var elapsedActiveMs = 0L
                     while (isActive && elapsedActiveMs < targetMs) {
                         delay(50L)
+                        if (outgoing !== fadingOrNull(outgoing)) return@launch
                         if (runCatching { outgoing.isPlaying }.getOrDefault(false)) {
                             elapsedActiveMs += 50L
                         }
                     }
-                    if (isActive) {
+                    if (isActive && outgoing === fadingOrNull(outgoing)) {
                         echo.frozen = true
                     }
                 }
@@ -588,12 +589,14 @@ class DjEngine(
         }
     }
 
-    private suspend fun awaitIncomingReady(incoming: Player?, maxWaitMs: Long = 3_000L) {
-        if (incoming == null) return
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < maxWaitMs) {
-            val state = runCatching { incoming.playbackState }.getOrNull() ?: return
-            if (state == Player.STATE_READY || state == Player.STATE_ENDED) return
+    internal suspend fun awaitIncomingReady(incoming: Player?, maxWaitMs: Long = 8_000L): Boolean {
+        if (incoming == null) return false
+        val deadlineNs = System.nanoTime() + maxWaitMs.coerceAtLeast(0L) * 1_000_000L
+        while (true) {
+            val state = runCatching { incoming.playbackState }.getOrNull() ?: return false
+            if (state == Player.STATE_READY) return true
+            if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) return false
+            if (System.nanoTime() - deadlineNs >= 0L) return false
             delay(40L)
         }
     }
@@ -737,9 +740,36 @@ class DjEngine(
          *  CPU audio decoding overhead low. */
         const val PROBE_SPEED = 4f
 
-        /** How far ahead of the crossfade to start pre-analysing. 40 s of track
-         *  at 6x is ~7 s of wall clock; the rest is slack for buffering. */
+        /** How far ahead of the crossfade to start pre-analysing. 25 s of track
+         *  at 4x is ~6.25 s of wall clock; the rest is slack for buffering. */
         const val PROBE_LEAD_MS = 20_000L
+
+        /**
+         * Staggered asymmetric high-pass bass-swap cutoffs for outgoing & incoming tracks.
+         * Outgoing bass cuts early (`t / 0.65`) while incoming bass stays cut until `t = 0.35`,
+         * so at midpoint (`t = 0.5`) both sit above ~150 Hz instead of overlapping kick/bass.
+         */
+        internal fun computeBassSwapCutoffs(progress: Float): Pair<Float, Float> {
+            val eased = progress.coerceIn(0f, 1f)
+            val outT = (eased / 0.65f).coerceIn(0f, 1f)
+            val inT = ((eased - 0.35f) / 0.65f).coerceIn(0f, 1f)
+            val outHighPassHz = logLerp(
+                DjFilterAudioProcessor.OPEN_HIGH_PASS_HZ,
+                DjFilterAudioProcessor.BASS_KILL_OUTGOING_HIGH_PASS_HZ,
+                outT,
+            )
+            val inHighPassHz = logLerp(
+                DjFilterAudioProcessor.BASS_KILL_HIGH_PASS_HZ,
+                DjFilterAudioProcessor.OPEN_HIGH_PASS_HZ,
+                inT,
+            )
+            return outHighPassHz to inHighPassHz
+        }
+
+        private fun logLerp(from: Float, to: Float, t: Float): Float =
+            Math.exp(
+                Math.log(from.toDouble()) + (Math.log(to.toDouble()) - Math.log(from.toDouble())) * t
+            ).toFloat()
 
         /** How far earlier than the flat point an outro drop may pull the mix. */
         private const val MAX_OUTRO_PULL_MS = 25_000L
