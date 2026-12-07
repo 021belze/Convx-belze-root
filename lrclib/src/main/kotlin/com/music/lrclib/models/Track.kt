@@ -7,12 +7,12 @@ import kotlin.math.roundToInt
 
 @Serializable
 data class Track(
-    val id: Int,
-    val trackName: String,
-    val artistName: String,
-    val duration: Double,
-    val plainLyrics: String?,
-    val syncedLyrics: String?,
+    val id: Int = 0,
+    val trackName: String = "",
+    val artistName: String = "",
+    val duration: Double = 0.0,
+    val plainLyrics: String? = null,
+    val syncedLyrics: String? = null,
     val hasWordSync: Boolean = false,
     val lyricsfile: String? = null,
     val albumName: String? = null,
@@ -30,7 +30,7 @@ fun Track.resolveLyrics(duration: Int): String? {
         ?.takeIf { isValidLrcForDuration(it, duration) }
     if (wordSynced != null) return wordSynced
 
-    val lineSynced = syncedLyrics?.takeIf { isValidLrcForDuration(it, duration) }
+    val lineSynced = syncedLyrics?.takeIf { it.isNotBlank() && isValidLrcForDuration(it, duration) }
     if (lineSynced != null) return lineSynced
 
     return plainLyrics?.takeIf { it.isNotBlank() }
@@ -41,6 +41,14 @@ private data class YamlWordToken(
     val startMs: Long,
     val hasTrailingSpace: Boolean,
 )
+
+private data class ParsedRichLine(
+    val text: String,
+    val startMs: Long,
+    val endMs: Long?,
+)
+
+private const val INSTRUMENTAL_BREAK_GAP_MS = 5_000L
 
 /**
  * Lightweight parser for lrclib.net's YAML `lyricsfile` field (`lines:` / `words:` / `start_ms:`),
@@ -57,13 +65,14 @@ fun parseLyricsFileToRichLrc(lyricsfile: String?): String? {
 
     var curLineText: String? = null
     var curLineStartMs: Long? = null
+    var curLineEndMs: Long? = null
     val curWords = mutableListOf<YamlWordToken>()
 
     var pendingWordText: String? = null
     var pendingWordTrailingSpace = true
     var pendingWordStartMs: Long? = null
 
-    val outputLines = mutableListOf<String>()
+    val parsedLines = mutableListOf<ParsedRichLine>()
 
     fun flushPendingWord() {
         val rawText = pendingWordText ?: return
@@ -97,16 +106,17 @@ fun parseLyricsFileToRichLrc(lyricsfile: String?): String? {
                     if (idx > 0) sb.append(' ')
                     sb.append('<').append(formatLrcMs(w.startMs)).append('>').append(w.text)
                 }
-                outputLines.add(sb.toString())
+                parsedLines.add(ParsedRichLine(sb.toString(), lineMs, curLineEndMs))
             } else {
                 val lineText = curLineText?.trim()
                 if (!lineText.isNullOrEmpty()) {
-                    outputLines.add("[${formatLrcMs(lineMs)}] $lineText")
+                    parsedLines.add(ParsedRichLine("[${formatLrcMs(lineMs)}] $lineText", lineMs, curLineEndMs))
                 }
             }
         }
         curLineText = null
         curLineStartMs = null
+        curLineEndMs = null
         curWords.clear()
         inWords = false
         wordsKeyIndent = -1
@@ -153,6 +163,9 @@ fun parseLyricsFileToRichLrc(lyricsfile: String?): String? {
                     rest.startsWith("start_ms:") -> {
                         curLineStartMs = rest.removePrefix("start_ms:").trim().toLongOrNull()
                     }
+                    rest.startsWith("end_ms:") -> {
+                        curLineEndMs = rest.removePrefix("end_ms:").trim().toLongOrNull()
+                    }
                 }
             }
             trimmed == "words:" -> {
@@ -190,18 +203,35 @@ fun parseLyricsFileToRichLrc(lyricsfile: String?): String? {
                 }
             }
             else -> {
-                if (trimmed.startsWith("text:")) {
-                    curLineText = unescapeYamlScalar(trimmed.removePrefix("text:"))
-                } else if (trimmed.startsWith("start_ms:")) {
-                    curLineStartMs = trimmed.removePrefix("start_ms:").trim().toLongOrNull()
+                val isLineLevel = !inWords || (wordsKeyIndent >= 0 && indent <= wordsKeyIndent)
+                if (isLineLevel) {
+                    if (trimmed.startsWith("text:")) {
+                        curLineText = unescapeYamlScalar(trimmed.removePrefix("text:"))
+                    } else if (trimmed.startsWith("start_ms:")) {
+                        curLineStartMs = trimmed.removePrefix("start_ms:").trim().toLongOrNull()
+                    } else if (trimmed.startsWith("end_ms:")) {
+                        curLineEndMs = trimmed.removePrefix("end_ms:").trim().toLongOrNull()
+                    }
                 }
             }
         }
     }
     flushLine()
 
-    val hasAnyWordTag = outputLines.any { it.contains("<") }
-    return if (hasAnyWordTag) outputLines.joinToString("\n") else null
+    val hasAnyWordTag = parsedLines.any { it.text.contains("<") }
+    if (!hasAnyWordTag) return null
+
+    val outputLines = ArrayList<String>(parsedLines.size + 4)
+    for (i in parsedLines.indices) {
+        val cur = parsedLines[i]
+        outputLines.add(cur.text)
+        val next = parsedLines.getOrNull(i + 1)
+        val endMs = cur.endMs
+        if (next != null && endMs != null && endMs > cur.startMs && next.startMs - endMs >= INSTRUMENTAL_BREAK_GAP_MS) {
+            outputLines.add("[${formatLrcMs(endMs)}]")
+        }
+    }
+    return outputLines.joinToString("\n")
 }
 
 private fun unescapeYamlScalar(raw: String): String {
@@ -258,31 +288,43 @@ internal fun List<Track>.bestMatchingFor(
     trackName: String? = null,
     artistName: String? = null,
     albumName: String? = null,
-): Track? {
+): Track? = bestMatchingResolvedFor(duration, trackName, artistName, albumName)?.first
+
+internal fun List<Track>.bestMatchingResolvedFor(
+    duration: Int,
+    trackName: String? = null,
+    artistName: String? = null,
+    albumName: String? = null,
+): Pair<Track, String>? {
     if (isEmpty()) return null
 
     if (trackName != null && artistName != null) {
-        return findBestMatch(trackName, artistName, duration, albumName)
+        return findBestMatchResolved(trackName, artistName, duration, albumName)
     }
 
     if (duration == -1) {
-        return firstOrNull { it.syncedLyrics != null } ?: firstOrNull()
+        val track = firstOrNull { it.syncedLyrics != null } ?: firstOrNull() ?: return null
+        val text = track.resolveLyrics(duration) ?: return null
+        return track to text
     }
 
     return null
 }
 
 private val LRC_TAG_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]""")
+private val LRC_OFFSET_REGEX = Regex("""\[offset:\s*([+-]?\d+)\s*\]""", RegexOption.IGNORE_CASE)
+private val LEADING_LRC_TAGS_REGEX = Regex("""^(?:\[\d{1,3}:\d{2}(?:\.\d{1,3})?\]\s*)+""")
 
 /**
  * Fast sanity check for synced lyrics against target duration.
- * Validates that timestamps fit within song bounds without heavy parsing.
+ * Validates bounds, [offset:], compressed-LRC, and tail-crushed anomalies.
  */
 fun isValidLrcForDuration(syncedLyrics: String?, duration: Int): Boolean {
     if (syncedLyrics.isNullOrBlank() || duration <= 0) return true
 
-    var minTime: Double? = null
-    var maxTime: Double? = null
+    val offsetMs = LRC_OFFSET_REGEX.find(syncedLyrics)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+    val offsetSec = offsetMs / 1000.0
+    val timestamps = mutableListOf<Double>()
 
     for (line in syncedLyrics.lineSequence()) {
         val trimmed = line.trim()
@@ -297,14 +339,17 @@ fun isValidLrcForDuration(syncedLyrics: String?, duration: Int): Boolean {
                 3 -> (fracStr.toIntOrNull() ?: 0) / 1000.0
                 else -> 0.0
             }
-            val parsed = mins * 60.0 + secs + frac
-            if (minTime == null || parsed < minTime) minTime = parsed
-            if (maxTime == null || parsed > maxTime) maxTime = parsed
+            val rawSec = mins * 60.0 + secs + frac
+            val effectiveSec = (rawSec - offsetSec).coerceAtLeast(0.0)
+            timestamps.add(effectiveSec)
         }
     }
 
-    val firstTime = minTime ?: return true
-    val lastTime = maxTime ?: return true
+    if (timestamps.isEmpty()) return true
+    timestamps.sort()
+
+    val firstTime = timestamps.first()
+    val lastTime = timestamps.last()
 
     // 1. Last timestamp cannot exceed song duration by more than 8 seconds
     // (Prevents extended club mix 290s lyrics matching a 165s radio edit)
@@ -315,6 +360,29 @@ fun isValidLrcForDuration(syncedLyrics: String?, duration: Int): Boolean {
     // 2. Allow songs with long instrumental intros (up to 75% of duration)
     if (firstTime > (duration * 0.75)) {
         return false
+    }
+
+    val lineCount = timestamps.size
+    val span = lastTime - firstTime
+
+    // 3. Composite compressed-LRC gate (blocks compressed uploads without rejecting EDM/long-outro songs)
+    if (duration >= 90 && lineCount >= 12) {
+        val avgLineGap = span / (lineCount - 1)
+        if (span < duration * 0.40 && lastTime < duration * 0.50 && avgLineGap < 2.8) {
+            return false
+        }
+    }
+
+    // 4. Tail-crushed LRC gate (blocks uploads where the final >=25% of lines are jammed into <=3.5s)
+    if (lineCount >= 12) {
+        val tailCount = maxOf(4, lineCount / 4)
+        val tailSpan = lastTime - timestamps[lineCount - tailCount]
+        val gaps = DoubleArray(lineCount - 1) { i -> timestamps[i + 1] - timestamps[i] }
+        gaps.sort()
+        val medianGap = gaps[gaps.size / 2]
+        if (tailSpan <= 3.5 && medianGap >= 1.0) {
+            return false
+        }
     }
 
     return true
@@ -342,15 +410,28 @@ private val CREDIT_LINE_PREFIX_REGEX = Regex(
 )
 
 private fun stripWordTagsAndCheckLyric(rawLine: String, timeSec: Double): String? {
-    val closeBracket = rawLine.lastIndexOf(']')
-    if (closeBracket < 0 || closeBracket >= rawLine.length - 1) return null
-    val content = RICH_WORD_TAG_REGEX.replace(rawLine.substring(closeBracket + 1), "").trim()
+    val leadingMatch = LEADING_LRC_TAGS_REGEX.find(rawLine) ?: return null
+    val body = rawLine.substring(leadingMatch.range.last + 1)
+    val content = RICH_WORD_TAG_REGEX.replace(body, "").trim()
     if (content.isBlank()) return null
     if (CREDIT_LINE_PREFIX_REGEX.containsMatchIn(content)) return null
     if (content.all { !it.isLetterOrDigit() }) return null
     // Skip common "Artist - Title" intro header lines placed at 0..2s
     if (timeSec < 2.5 && content.contains(" - ") && content.length <= 60) return null
     return content
+}
+
+internal fun extractVocalLines(syncedLyrics: String?): List<Pair<Double, String>> {
+    if (syncedLyrics.isNullOrBlank()) return emptyList()
+    val result = mutableListOf<Pair<Double, String>>()
+    for (line in syncedLyrics.lineSequence()) {
+        val trimmed = line.trim()
+        if (!trimmed.startsWith("[")) continue
+        val parsedTime = parseLrcTimestampSeconds(trimmed) ?: continue
+        val cleanVocal = stripWordTagsAndCheckLyric(trimmed, parsedTime) ?: continue
+        result.add(parsedTime to cleanVocal)
+    }
+    return result
 }
 
 fun firstVocalStartSeconds(syncedLyrics: String?): Double? {
@@ -403,19 +484,34 @@ internal fun Track.isCompatibleForAutoMatch(
     } else {
         null
     }
-    if (durationDiff != null && durationDiff > 20) {
+    if (durationDiff != null && durationDiff > 12) {
         return false
     }
 
     if (duration > 0) {
-        val synced = parseLyricsFileToRichLrc(lyricsfile) ?: syncedLyrics
-        if (synced != null && !isValidLrcForDuration(synced, duration)) {
-            return false
+        val parsedWord = parseLyricsFileToRichLrc(lyricsfile)
+        val hasAnySynced = parsedWord != null || !syncedLyrics.isNullOrBlank()
+        if (hasAnySynced) {
+            val wordValid = parsedWord != null && isValidLrcForDuration(parsedWord, duration)
+            val lineValid = !syncedLyrics.isNullOrBlank() && isValidLrcForDuration(syncedLyrics, duration)
+            if (!wordValid && !lineValid) {
+                return false
+            }
         }
     }
 
-    val targetTitle = parseTrackTitle(targetTrackName)
-    val candTitle = parseTrackTitle(trackName)
+    val rawTargetTitle = parseTrackTitle(targetTrackName)
+    val rawCandTitle = parseTrackTitle(trackName)
+    val targetTitle = if (isLiveAlbum(targetAlbumName)) {
+        rawTargetTitle.copy(variants = rawTargetTitle.variants + VariantKind.LIVE)
+    } else {
+        rawTargetTitle
+    }
+    val candTitle = if (isLiveAlbum(this.albumName)) {
+        rawCandTitle.copy(variants = rawCandTitle.variants + VariantKind.LIVE)
+    } else {
+        rawCandTitle
+    }
     val variantCheck = evaluateVariantCompatibility(targetTitle, candTitle, this.instrumental, durationDiff)
     if (!variantCheck.compatible) return false
 
@@ -431,61 +527,77 @@ internal fun Track.isCompatibleForAutoMatch(
     return artistScore >= 0.72
 }
 
-private fun List<Track>.findBestMatch(
+private fun List<Track>.findBestMatchResolved(
     trackName: String,
     artistName: String,
     duration: Int = -1,
     albumName: String? = null,
-): Track? {
-    val targetTitle = parseTrackTitle(trackName)
+): Pair<Track, String>? {
+    val rawTargetTitle = parseTrackTitle(trackName)
+    val targetTitle = if (isLiveAlbum(albumName)) {
+        rawTargetTitle.copy(variants = rawTargetTitle.variants + VariantKind.LIVE)
+    } else {
+        rawTargetTitle
+    }
     val targetArtists = parseArtists(artistName)
 
-    val compatible = filter { it.isCompatibleForAutoMatch(trackName, artistName, duration, albumName) }
-    if (compatible.isEmpty()) return null
+    val candidates = filter { it.isCompatibleForAutoMatch(trackName, artistName, duration, albumName) }
+    if (candidates.isEmpty()) return null
 
-    // Prefer tracks within 12s first when available, falling back only up to the hard 20s compatibility bound.
-    val candidates = if (duration > 0) {
-        val closeTracks = compatible.filter { it.duration <= 0.0 || abs(it.duration.roundToInt() - duration) <= 12 }
-        if (closeTracks.isNotEmpty()) closeTracks else compatible
-    } else {
-        compatible
-    }
-
-    val resolvedSyncMap = HashMap<Int, String?>(candidates.size)
     val wordSyncMap = HashMap<Int, String?>(candidates.size)
+    val lineSyncMap = HashMap<Int, String?>(candidates.size)
     for (track in candidates) {
         val ws = if (track.hasWordSync || !track.lyricsfile.isNullOrBlank()) {
             parseLyricsFileToRichLrc(track.lyricsfile)?.takeIf { isValidLrcForDuration(it, duration) }
         } else null
         wordSyncMap[track.id] = ws
-        resolvedSyncMap[track.id] = ws ?: track.syncedLyrics?.takeIf { isValidLrcForDuration(it, duration) }
+        lineSyncMap[track.id] = track.syncedLyrics?.takeIf { it.isNotBlank() && isValidLrcForDuration(it, duration) }
     }
 
-    val clusters = candidates
-        .mapNotNull { track ->
-            val sync = resolvedSyncMap[track.id] ?: return@mapNotNull null
-            val fp = timingFingerprint(sync)
-            if (fp.isEmpty()) null else fp to track
+    val clusters = LinkedHashMap<String, MutableList<Pair<Track, String>>>()
+    for (track in candidates) {
+        val lineSync = lineSyncMap[track.id]
+        val wordSync = wordSyncMap[track.id]
+        val lineFp = lineSync?.let(::timingFingerprint).orEmpty()
+        val wordFp = wordSync?.let(::timingFingerprint).orEmpty()
+        if (lineFp.isNotEmpty() && lineSync != null) {
+            clusters.getOrPut(lineFp) { mutableListOf() }.add(track to lineSync)
         }
-        .groupBy({ it.first }, { it.second })
+        if (wordFp.isNotEmpty() && wordSync != null && wordFp != lineFp) {
+            clusters.getOrPut(wordFp) { mutableListOf() }.add(track to wordSync)
+        }
+    }
 
     val closeConsensusStarts = clusters.values
         .map { group ->
-            group.filter { duration <= 0 || it.duration <= 0.0 || abs(it.duration.roundToInt() - duration) <= 3 }
+            group.filter { (t, _) -> duration <= 0 || t.duration <= 0.0 || abs(t.duration.roundToInt() - duration) <= 3 }
         }
         .filter { it.size >= 2 }
         .maxByOrNull { it.size }
-        ?.mapNotNull { firstVocalStartSeconds(resolvedSyncMap[it.id]) }
+        ?.mapNotNull { (_, syncText) -> firstVocalStartSeconds(syncText) }
         ?.sorted()
     val dominantVocalStartSec = closeConsensusStarts?.takeIf { it.isNotEmpty() }?.let { it[it.size / 2] }
 
-    return candidates.maxByOrNull { track ->
-        val candTitle = parseTrackTitle(track.trackName)
+    var bestPair: Pair<Track, String>? = null
+    var bestScore = Double.NEGATIVE_INFINITY
+
+    for (track in candidates) {
+        val rawCandTitle = parseTrackTitle(track.trackName)
+        val candTitle = if (isLiveAlbum(track.albumName)) {
+            rawCandTitle.copy(variants = rawCandTitle.variants + VariantKind.LIVE)
+        } else {
+            rawCandTitle
+        }
         val candArtists = parseArtists(track.artistName)
         val titleScore = titleMatchScore(targetTitle, candTitle)
         val artistScore = artistMatchScore(targetArtists, candArtists)
 
         var score = (titleScore * 2.0 + artistScore) / 3.0
+
+        val extraGuests = countUnmatchedCandidateArtists(targetArtists, candArtists)
+        if (extraGuests > 0) {
+            score -= minOf(extraGuests * 1.4, 2.8)
+        }
 
         val durationDiff = if (duration > 0 && track.duration > 0.0) abs(track.duration.roundToInt() - duration) else null
         score += evaluateVariantCompatibility(targetTitle, candTitle, track.instrumental, durationDiff).scoreAdjustment
@@ -494,22 +606,36 @@ private fun List<Track>.findBestMatch(
             score += 1.5
         }
 
-        val resolvedWordSynced = wordSyncMap[track.id]
-        val syncText = resolvedSyncMap[track.id]
-        if (syncText != null) {
+        val candidateWordSync = wordSyncMap[track.id]
+        val candidateLineSync = lineSyncMap[track.id]
+
+        val wordStart = candidateWordSync?.let(::firstVocalStartSeconds)
+        val lineStart = candidateLineSync?.let(::firstVocalStartSeconds)
+        val wordDisagreesWithConsensus = dominantVocalStartSec != null &&
+            wordStart != null &&
+            abs(wordStart - dominantVocalStartSec) > 2.5
+        val lineAgreesWithConsensus = dominantVocalStartSec != null &&
+            lineStart != null &&
+            abs(lineStart - dominantVocalStartSec) <= 2.0
+
+        val useWordSync = candidateWordSync != null && !(wordDisagreesWithConsensus && lineAgreesWithConsensus)
+        val chosenSync = if (useWordSync) candidateWordSync else (candidateLineSync ?: candidateWordSync)
+        val chosenText = chosenSync ?: track.plainLyrics?.takeIf { it.isNotBlank() } ?: continue
+
+        if (chosenSync != null) {
             score += 3.5
 
-            val lineCount = syncText.lineSequence().count { it.startsWith("[") }
+            val lineCount = chosenSync.lineSequence().count { it.startsWith("[") }
             if (lineCount >= 10) score += 0.5
             if (lineCount >= 20) score += 0.5
 
-            val fp = timingFingerprint(syncText)
+            val fp = timingFingerprint(chosenSync)
             val clusterSize = if (fp.isNotEmpty()) clusters[fp]?.size ?: 1 else 1
             if (clusterSize > 1) {
                 score += minOf((clusterSize - 1) * 0.5, 1.5)
             }
 
-            val vocalStart = firstVocalStartSeconds(syncText)
+            val vocalStart = firstVocalStartSeconds(chosenSync)
             val agreesWithConsensus = dominantVocalStartSec == null ||
                 vocalStart == null ||
                 abs(vocalStart - dominantVocalStartSec) <= 2.0
@@ -517,13 +643,13 @@ private fun List<Track>.findBestMatch(
                 score -= 1.5
             }
 
-            if (resolvedWordSynced != null) {
+            if (useWordSync) {
                 val closeDur = durationDiff == null || durationDiff <= 2
                 if (closeDur && titleScore >= 0.80 && artistScore >= 0.72 && agreesWithConsensus) {
                     score += 3.0
                 }
             }
-        } else if (track.plainLyrics != null) {
+        } else {
             score += 0.3
         }
 
@@ -538,8 +664,13 @@ private fun List<Track>.findBestMatch(
             }
         }
 
-        score
+        if (score > bestScore) {
+            bestScore = score
+            bestPair = track to chosenText
+        }
     }
+
+    return bestPair
 }
 
 internal fun calculateSimilarity(str1: String, str2: String): Double {

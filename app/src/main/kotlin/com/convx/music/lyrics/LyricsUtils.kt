@@ -24,7 +24,9 @@ object LyricsUtils {
     // Regex for agent and background markers
     private val AGENT_REGEX = "\\{agent:([^}]+)\\}".toRegex()
     private val BACKGROUND_REGEX = "^\\{bg\\}".toRegex()
-    private val OFFSET_REGEX = "\\[offset:\\s*([+-]?\\d+)\\]".toRegex(RegexOption.IGNORE_CASE)
+    private val OFFSET_REGEX = "\\[offset:\\s*([+-]?\\d+)\\s*\\]".toRegex(RegexOption.IGNORE_CASE)
+
+    const val MAX_LYRICS_OFFSET_MS = 15_000
 
     private val KANA_ROMAJI_MAP: Map<String, String> = mapOf(
         // Digraphs (Yōon - combinations like kya, sho)
@@ -523,6 +525,8 @@ object LyricsUtils {
                 
                 if (plainText.isNotBlank()) {
                     result.add(LyricsEntry(lineTimeMs, plainText, wordTimings, agent = agent, isBackground = isBackground))
+                } else if (content.isBlank()) {
+                    result.add(LyricsEntry(lineTimeMs, "", null, agent = agent, isBackground = isBackground))
                 }
             }
         }
@@ -1369,50 +1373,10 @@ object LyricsUtils {
         return "АаЕеЄєИиІіЇїОоУуЮюЯяЫыЭэ".contains(char)
     }
 
-    private val LRC_TAG_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]""")
-
     /**
      * Fast sanity check for synced lyrics against target duration.
-     * Prevents displaying or caching mismatched/corrupted lyrics (e.g. 290s club mix on 165s edit).
+     * Delegates to `:lrclib`'s composite validator (bounds, [offset:], compressed-LRC, and tail-crushed checks).
      */
-    fun isValidLrcForDuration(syncedLyrics: String?, duration: Int): Boolean {
-        if (syncedLyrics.isNullOrBlank() || duration <= 0) return true
-
-        var minTime: Double? = null
-        var maxTime: Double? = null
-
-        for (line in syncedLyrics.lineSequence()) {
-            val trimmed = line.trim()
-            if (!trimmed.startsWith("[")) continue
-            for (match in LRC_TAG_REGEX.findAll(trimmed)) {
-                val mins = match.groupValues[1].toIntOrNull() ?: continue
-                val secs = match.groupValues[2].toIntOrNull() ?: continue
-                val fracStr = match.groupValues[3]
-                val frac = when (fracStr.length) {
-                    1 -> (fracStr.toIntOrNull() ?: 0) / 10.0
-                    2 -> (fracStr.toIntOrNull() ?: 0) / 100.0
-                    3 -> (fracStr.toIntOrNull() ?: 0) / 1000.0
-                    else -> 0.0
-                }
-                val parsed = mins * 60.0 + secs + frac
-                if (minTime == null || parsed < minTime) minTime = parsed
-                if (maxTime == null || parsed > maxTime) maxTime = parsed
-            }
-        }
-
-        val firstTime = minTime ?: return true
-        val lastTime = maxTime ?: return true
-
-        // 1. Last timestamp cannot exceed song duration by more than 8 seconds
-        if (lastTime > (duration + 8.0)) {
-            return false
-        }
-
-        // 2. Allow songs with long instrumental intros (up to 75% of duration)
-        if (firstTime > (duration * 0.75)) {
-            return false
-        }
-
-        return true
-    }
+    fun isValidLrcForDuration(syncedLyrics: String?, duration: Int): Boolean =
+        com.music.lrclib.models.isValidLrcForDuration(syncedLyrics, duration)
 }

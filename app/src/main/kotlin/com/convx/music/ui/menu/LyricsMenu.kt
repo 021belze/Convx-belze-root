@@ -91,6 +91,8 @@ import androidx.compose.runtime.collectAsState
 
 private val WORD_SYNC_LYRICS_REGEX =
     Regex("""<\d{1,2}:\d{2}\.\d{2,3}>|<[^:>]+:\d+(?:\.\d+)?:\d+(?:\.\d+)?>""")
+private val PREVIEW_STRIP_TAGS_REGEX =
+    Regex("""<\d{1,3}:\d{2}(?:\.\d{1,3})?>\s*|\{agent:[^}]+\}|\{bg\}""")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -415,6 +417,7 @@ fun LyricsEditDialog(
     initialLyrics: String,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val database = LocalDatabase.current
     TextFieldDialog(
         onDismiss = onDismiss,
@@ -423,6 +426,13 @@ fun LyricsEditDialog(
         initialTextFieldValue = TextFieldValue(initialLyrics),
         singleLine = false,
         onDone = { edited ->
+            runCatching {
+                val entryPoint = dagger.hilt.android.EntryPointAccessors.fromApplication(
+                    context.applicationContext,
+                    com.convx.music.di.LyricsHelperEntryPoint::class.java,
+                )
+                entryPoint.lyricsHelper().evictCache(mediaMetadata.id)
+            }
             database.query {
                 upsert(
                     LyricsEntity(
@@ -497,7 +507,15 @@ fun LyricsSearchDialogs(
             Spacer(Modifier.width(8.dp))
 
             TextButton(
+                enabled = titleField.text.isNotBlank() || artistField.text.isNotBlank(),
                 onClick = {
+                    val trimmedTitle = titleField.text.trim()
+                    val trimmedArtist = artistField.text.trim()
+                    if (trimmedTitle.isEmpty() && trimmedArtist.isEmpty()) return@TextButton
+                    val originalArtists = mediaMetadata.artists.joinToString { it.name }.trim()
+                    val userEditedQuery = !trimmedTitle.equals(mediaMetadata.title.trim(), ignoreCase = true) ||
+                        !trimmedArtist.equals(originalArtists, ignoreCase = true)
+                    val searchAlbum = if (userEditedQuery) null else mediaMetadata.album?.title
                     val effectiveDuration = mediaMetadata.duration.takeIf { it > 0 }
                         ?: playerConnection?.player?.duration
                             ?.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L }
@@ -506,10 +524,10 @@ fun LyricsSearchDialogs(
                     // Try search regardless of network status indicator as it might be a false negative.
                     viewModel.search(
                         mediaMetadata.id,
-                        titleField.text,
-                        artistField.text,
+                        trimmedTitle,
+                        trimmedArtist,
                         effectiveDuration,
-                        mediaMetadata.album?.title,
+                        searchAlbum,
                     )
                     showSearchResultDialog = true
                     if (!isNetworkAvailable) {
@@ -546,16 +564,38 @@ fun LyricsSearchDialogs(
         val results by viewModel.results.collectAsState()
         val isLoading by viewModel.isLoading.collectAsState()
         var expandedItemIndex by rememberSaveable { mutableIntStateOf(-1) }
-        val activeDurationSec = remember(mediaMetadata.id, mediaMetadata.duration, playerConnection) {
-            mediaMetadata.duration.takeIf { it > 0 }
-                ?: playerConnection?.player?.duration
+        val activeDurationSec by androidx.compose.runtime.produceState(
+            initialValue = mediaMetadata.duration.takeIf { it > 0 } ?: -1,
+            key1 = mediaMetadata.id,
+            key2 = mediaMetadata.duration,
+            key3 = playerConnection,
+        ) {
+            if (mediaMetadata.duration > 0) {
+                value = mediaMetadata.duration
+                return@produceState
+            }
+            repeat(15) {
+                val liveMs = playerConnection?.player?.duration
                     ?.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L }
-                    ?.let { (it / 1000L).toInt().coerceAtLeast(1) }
-                ?: -1
+                if (liveMs != null) {
+                    value = (liveMs / 1000L).toInt().coerceAtLeast(1)
+                    return@produceState
+                }
+                kotlinx.coroutines.delay(200L)
+            }
+        }
+
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose {
+                viewModel.cancelSearch()
+            }
         }
 
         ListDialog(
-            onDismiss = { showSearchResultDialog = false },
+            onDismiss = {
+                viewModel.cancelSearch()
+                showSearchResultDialog = false
+            },
         ) {
             itemsIndexed(results) { index, result ->
                 Row(
@@ -563,6 +603,11 @@ fun LyricsSearchDialogs(
                         .fillMaxWidth()
                         .clickable {
                             viewModel.cancelSearch()
+                            viewModel.evictCache(
+                                mediaMetadata.id,
+                                mediaMetadata.title,
+                                mediaMetadata.artists.joinToString { it.name },
+                            )
                             database.query {
                                 upsert(
                                     LyricsEntity(
@@ -605,8 +650,19 @@ fun LyricsSearchDialogs(
                             )
                         }
 
+                        val previewText = remember(result.lyrics, index == expandedItemIndex) {
+                            if (index == expandedItemIndex) {
+                                PREVIEW_STRIP_TAGS_REGEX.replace(result.lyrics, "")
+                            } else {
+                                PREVIEW_STRIP_TAGS_REGEX.replace(result.lyrics, "")
+                                    .lineSequence()
+                                    .filter { it.isNotBlank() }
+                                    .take(2)
+                                    .joinToString("\n")
+                            }
+                        }
                         Text(
-                            text = result.lyrics,
+                            text = previewText,
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = if (index == expandedItemIndex) Int.MAX_VALUE else 2,
                             overflow = TextOverflow.Ellipsis,
@@ -634,7 +690,7 @@ fun LyricsSearchDialogs(
                                 LyricsMetaBadge(text = variant)
                             }
 
-                            if (result.isAutoTempo) {
+                            if (result.isAutoTempo && !result.providerName.contains("Auto-Tempo", ignoreCase = true)) {
                                 LyricsMetaBadge(
                                     text = stringResource(R.string.lyrics_badge_auto_tempo),
                                     highlighted = true,
@@ -664,9 +720,8 @@ fun LyricsSearchDialogs(
 
                             if (result.isSynced) {
                                 val vocalText = result.firstVocalSeconds?.let { formatDurationShort(it.toInt()) }
-                                    ?: result.lyrics.lineSequence()
-                                        .firstOrNull { it.startsWith("[") && it.indexOf(']') > 1 }
-                                        ?.let { line -> line.substring(1, line.indexOf(']')).substringBefore('.') }
+                                    ?: com.convx.music.lyrics.LyricsUtils.TIME_REGEX.find(result.lyrics)
+                                        ?.let { match -> "${match.groupValues[1]}:${match.groupValues[2]}" }
                                 if (!vocalText.isNullOrBlank()) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.secondaryContainer,

@@ -28,7 +28,12 @@ interface LyricsProvider {
         album: String? = null,
         callback: (String) -> Unit,
     ) {
-        getLyrics(id, title, artist, duration, album).onSuccess(callback)
+        getLyrics(id, title, artist, duration, album)
+            .onSuccess(callback)
+            .onFailure { error ->
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                if (LyricsHelper.isTransientLyricsError(error)) throw error
+            }
     }
 
     suspend fun getAllLyricsResults(
@@ -45,7 +50,7 @@ interface LyricsProvider {
                     providerName = name,
                     lyrics = lyrics,
                     isWordSynced = lyrics.contains("<"),
-                    isSynced = lyrics.startsWith("["),
+                    isSynced = LyricsUtils.TIME_REGEX.containsMatchIn(lyrics),
                 )
             )
         }

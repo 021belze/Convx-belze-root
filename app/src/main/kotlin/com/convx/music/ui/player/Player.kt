@@ -3701,46 +3701,112 @@ fun InlineLyricsView(
     val lyrics = remember(currentLyrics) { currentLyrics?.lyrics?.trim() }
     val context = LocalContext.current
     val database = LocalDatabase.current
+    val isNetworkConnected by playerConnection.isNetworkConnected.collectAsStateWithLifecycle()
 
-    var isFetchTimedOut by remember(mediaMetadata?.id) { mutableStateOf(false) }
+    var isFetchTimedOut by remember(mediaMetadata?.id, isNetworkConnected) { mutableStateOf(false) }
+    var transientNotFound by remember(mediaMetadata?.id, isNetworkConnected) { mutableStateOf(false) }
 
-    LaunchedEffect(mediaMetadata?.id, showLyrics) {
+    LaunchedEffect(mediaMetadata?.id, showLyrics, isNetworkConnected) {
         if (!showLyrics) return@LaunchedEffect
         isFetchTimedOut = false
-        // Safety timeout: if lyrics remain null after 8.5 seconds, stop spinning and show not found
-        kotlinx.coroutines.delay(8500)
-        if (rawLyrics == null) {
+        transientNotFound = false
+        if (!isNetworkConnected) {
+            if (currentLyrics == null) {
+                transientNotFound = true
+            }
+            return@LaunchedEffect
+        }
+        // Safety timeout aligned with total provider budget (10s + 6s + 6s = 22s + margin)
+        kotlinx.coroutines.delay(23_000L)
+        if (currentLyrics == null) {
             isFetchTimedOut = true
         }
     }
 
-    LaunchedEffect(mediaMetadata?.id, rawLyrics, showLyrics) {
+    LaunchedEffect(mediaMetadata?.id, rawLyrics, showLyrics, isNetworkConnected) {
         if (showLyrics && mediaMetadata != null) {
             val raw = rawLyrics
             if (com.convx.music.lyrics.LyricsProviderRegistry.isManualProvider(raw?.provider)) return@LaunchedEffect
+            val isNotFound = raw?.lyrics == LyricsEntity.LYRICS_NOT_FOUND
             val isInvalid = raw != null && raw.provider !in allowedProviders
-            if (raw == null || isInvalid) {
-                withContext(Dispatchers.IO) {
-                    try {
-                        val entryPoint = EntryPointAccessors.fromApplication(
-                            context.applicationContext,
-                            com.convx.music.di.LyricsHelperEntryPoint::class.java
-                        )
-                        val lyricsHelper = entryPoint.lyricsHelper()
-                        val fetchedLyricsWithProvider = lyricsHelper.getLyrics(mediaMetadata)
-                        if (fetchedLyricsWithProvider.lyrics.isNotBlank() && fetchedLyricsWithProvider.lyrics != LyricsEntity.LYRICS_NOT_FOUND) {
-                            database.query {
-                                upsert(LyricsEntity(mediaMetadata.id, fetchedLyricsWithProvider.lyrics, fetchedLyricsWithProvider.provider))
-                            }
-                        } else if (raw == null && fetchedLyricsWithProvider.lyrics == LyricsEntity.LYRICS_NOT_FOUND) {
-                            database.query {
-                                upsert(LyricsEntity(mediaMetadata.id, LyricsEntity.LYRICS_NOT_FOUND, "Unknown"))
+            val isSynced = raw?.lyrics?.let { com.convx.music.lyrics.LyricsUtils.TIME_REGEX.containsMatchIn(it) } == true
+            val isCorrupted = raw != null && isSynced && mediaMetadata.duration > 0 &&
+                !com.convx.music.lyrics.LyricsUtils.isValidLrcForDuration(raw.lyrics, mediaMetadata.duration)
+
+            if (raw != null && !isInvalid && !(isCorrupted && !isNotFound)) {
+                transientNotFound = false
+                return@LaunchedEffect
+            }
+
+            if (!isNetworkConnected) {
+                if (raw == null) {
+                    transientNotFound = true
+                }
+                return@LaunchedEffect
+            }
+
+            var resolvedDurationSec = mediaMetadata.duration
+            if (resolvedDurationSec <= 0) {
+                var waitedMs = 0L
+                while (waitedMs < 1500L && playerConnection.player.currentMediaItem?.mediaId == mediaMetadata.id) {
+                    val liveMs = playerConnection.player.duration
+                        .takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L }
+                    if (liveMs != null && liveMs > 0L) {
+                        resolvedDurationSec = (liveMs / 1000L).toInt().coerceAtLeast(1)
+                        break
+                    }
+                    kotlinx.coroutines.delay(150L)
+                    waitedMs += 150L
+                }
+            }
+            val effectiveMeta = if (resolvedDurationSec > 0 && resolvedDurationSec != mediaMetadata.duration) {
+                mediaMetadata.copy(duration = resolvedDurationSec)
+            } else {
+                mediaMetadata
+            }
+
+            val shouldMarkTransient = withContext(Dispatchers.IO) {
+                try {
+                    val entryPoint = EntryPointAccessors.fromApplication(
+                        context.applicationContext,
+                        com.convx.music.di.LyricsHelperEntryPoint::class.java
+                    )
+                    val lyricsHelper = entryPoint.lyricsHelper()
+                    val fetchedLyricsWithProvider = lyricsHelper.getLyrics(effectiveMeta)
+                    val latestBeforeWrite = database.lyrics(mediaMetadata.id).first()
+                    if (com.convx.music.lyrics.LyricsProviderRegistry.isManualProvider(latestBeforeWrite?.provider)) {
+                        false
+                    } else if (fetchedLyricsWithProvider.lyrics.isNotBlank() &&
+                        fetchedLyricsWithProvider.lyrics != LyricsEntity.LYRICS_NOT_FOUND
+                    ) {
+                        database.query {
+                            upsert(LyricsEntity(mediaMetadata.id, fetchedLyricsWithProvider.lyrics, fetchedLyricsWithProvider.provider))
+                            if (isCorrupted) {
+                                updateLyricsOffset(mediaMetadata.id, 0)
                             }
                         }
-                    } catch (e: Exception) {
-                        timber.log.Timber.tag("InlineLyricsView").e(e, "Error fetching lyrics for ${mediaMetadata.id}")
+                        false
+                    } else if (latestBeforeWrite == null &&
+                        fetchedLyricsWithProvider.lyrics == LyricsEntity.LYRICS_NOT_FOUND &&
+                        fetchedLyricsWithProvider.shouldPersistNotFound &&
+                        effectiveMeta.duration > 0
+                    ) {
+                        database.query {
+                            upsert(LyricsEntity(mediaMetadata.id, LyricsEntity.LYRICS_NOT_FOUND, "Unknown"))
+                        }
+                        false
+                    } else {
+                        latestBeforeWrite == null && fetchedLyricsWithProvider.lyrics == LyricsEntity.LYRICS_NOT_FOUND
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    timber.log.Timber.tag("InlineLyricsView").e(e, "Error fetching lyrics for ${mediaMetadata.id}")
+                    raw == null
                 }
+            }
+            if (shouldMarkTransient) {
+                transientNotFound = true
             }
         }
     }
@@ -3752,10 +3818,10 @@ fun InlineLyricsView(
         contentAlignment = Alignment.Center
     ) {
         when {
-            lyrics == null && !isFetchTimedOut -> {
+            lyrics == null && !isFetchTimedOut && !transientNotFound -> {
                 ContainedLoadingIndicator()
             }
-            lyrics == LyricsEntity.LYRICS_NOT_FOUND || (lyrics == null && isFetchTimedOut) -> {
+            lyrics == LyricsEntity.LYRICS_NOT_FOUND || (lyrics == null && (isFetchTimedOut || transientNotFound)) -> {
                 val resolvedEmptyColor = if (contentColor != Color.Unspecified) {
                     contentColor
                 } else {

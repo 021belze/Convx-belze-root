@@ -40,8 +40,17 @@ data class VariantCheck(
 
 private val COMBINING_MARKS_REGEX = Regex("\\p{InCombiningDiacriticalMarks}+")
 private val MULTI_SPACE_REGEX = Regex("\\s+")
-private val NON_ALNUM_SPACE_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
+private val NON_ALNUM_SPACE_REGEX = Regex("[^\\p{L}\\p{N}\\p{M}\\s]")
+private val N_CONJUNCTION_REGEX = Regex("""(?<=\p{L})'n'(?=\p{L})|(?<=\s)'?n'?(?=\s)""")
 private val PART_ABBREV_REGEX = Regex("\\bpt\\.?\\b", RegexOption.IGNORE_CASE)
+private val NOISE_FEATURE_PREFIX_REGEX = Regex(
+    """^(?:feat\.?|ft\.?|featuring|with)\s+""",
+    RegexOption.IGNORE_CASE,
+)
+private val EXPLICIT_LIVE_ALBUM_REGEX = Regex(
+    """\b(?:live\s+(?:at|from|in|on|session|performance|version)|unplugged|tiny\s+desk|in\s+concert)\b""",
+    RegexOption.IGNORE_CASE,
+)
 
 private val BRACKETED_QUALIFIER_REGEX = Regex("""\s*(?:\(([^()]*)\)|\[([^\[\]]*)\]|【([^【】]*)】)""")
 private val TRAILING_PIPE_REGEX = Regex("""\s*\|.*$""")
@@ -59,8 +68,14 @@ private val YOUTUBE_CHANNEL_SUFFIX_REGEX = Regex(
 private val VEVO_SUFFIX_REGEX = Regex("""(?<=[\p{Ll}\d])VEVO$""")
 private val COMMA_THE_PLACEHOLDER = "__COMMA_ARTICLE__"
 private val COMMA_ARTICLE_REGEX = Regex(""",\s+(the|a|an)\b""", RegexOption.IGNORE_CASE)
+private val PROTECTED_ARTIST_PATTERNS = listOf(
+    Regex("""\bAC/DC\b""", RegexOption.IGNORE_CASE),
+    Regex("""\bK/DA\b""", RegexOption.IGNORE_CASE),
+    Regex("""\bLil\s+Nas\s+X\b""", RegexOption.IGNORE_CASE),
+    Regex("""\bX\s+Ambassadors\b""", RegexOption.IGNORE_CASE),
+)
 private val COLLAB_SPLIT_REGEX = Regex(
-    """\s*(?:,|&|\band\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\bx\b|×|;|/)\s*""",
+    """(?:\s*(?:,|&|\band\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|×|;)\s*|\s+/\s+|(?<=[\p{L}\p{N}]{3})/(?=[\p{L}\p{N}]{3})|(?<=\S)\s+x\s+(?!&|,|;|\band\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b)(?=\S))""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -95,11 +110,13 @@ fun normalizeMatchText(raw: String): String {
     if (raw.isBlank()) return ""
     val decomposed = Normalizer.normalize(raw, Normalizer.Form.NFKD)
     val stripped = COMBINING_MARKS_REGEX.replace(decomposed, "")
-    val unified = stripped
+    val recomposed = Normalizer.normalize(stripped, Normalizer.Form.NFC)
+    val unified = recomposed
         .lowercase(Locale.ROOT)
         .replace('’', '\'')
         .replace('‘', '\'')
         .replace('`', '\'')
+        .let { N_CONJUNCTION_REGEX.replace(it, " and ") }
         .replace("'", "")
         .replace("&", " and ")
         .let { PART_ABBREV_REGEX.replace(it, "part") }
@@ -133,15 +150,18 @@ private fun isPureNoiseQualifier(text: String): Boolean {
     if (classifyQualifier(text).isNotEmpty()) return false
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return true
-    if (trimmed.startsWith("feat.", ignoreCase = true) ||
-        trimmed.startsWith("ft.", ignoreCase = true) ||
-        trimmed.startsWith("featuring ", ignoreCase = true)
-    ) {
+    if (NOISE_FEATURE_PREFIX_REGEX.containsMatchIn(trimmed)) {
         return true
     }
     val remaining = NOISE_ONLY_REGEX.replace(trimmed, "")
         .replace(Regex("[\\s\\d\\-/.,:;+&|]+"), "")
     return remaining.isEmpty()
+}
+
+fun isLiveAlbum(albumName: String?): Boolean {
+    if (albumName.isNullOrBlank()) return false
+    if (VariantKind.LIVE in parseTrackTitle(albumName).variants) return true
+    return EXPLICIT_LIVE_ALBUM_REGEX.containsMatchIn(albumName)
 }
 
 fun parseTrackTitle(rawTitle: String): ParsedTitle {
@@ -230,11 +250,25 @@ fun parseArtists(rawArtist: String): ParsedArtists {
     cleaned = YOUTUBE_CHANNEL_SUFFIX_REGEX.replace(cleaned, "").trim()
     cleaned = VEVO_SUFFIX_REGEX.replace(cleaned, "").trim()
 
-    val protected = COMMA_ARTICLE_REGEX.replace(cleaned) { mr ->
+    val restores = mutableListOf<Pair<String, String>>()
+    var protected = COMMA_ARTICLE_REGEX.replace(cleaned) { mr ->
         "$COMMA_THE_PLACEHOLDER ${mr.groupValues[1]}"
     }
+    PROTECTED_ARTIST_PATTERNS.forEachIndexed { idx, regex ->
+        protected = regex.replace(protected) { mr ->
+            val token = "__PROTECTED_ARTIST_${idx}_${restores.size}__"
+            restores += token to mr.value
+            token
+        }
+    }
     val rawParts = protected.split(COLLAB_SPLIT_REGEX)
-        .map { it.replace(COMMA_THE_PLACEHOLDER, ",").trim() }
+        .map { part ->
+            var restored = part.replace(COMMA_THE_PLACEHOLDER, ",")
+            for ((token, original) in restores) {
+                restored = restored.replace(token, original)
+            }
+            restored.trim()
+        }
         .map { YOUTUBE_CHANNEL_SUFFIX_REGEX.replace(it, "").trim() }
         .map { VEVO_SUFFIX_REGEX.replace(it, "").trim() }
         .filter { it.isNotEmpty() }
@@ -324,6 +358,13 @@ private fun singleArtistTokenScore(req: String, res: String): Double {
     return 0.0
 }
 
+fun countUnmatchedCandidateArtists(target: ParsedArtists, candidate: ParsedArtists): Int {
+    if (target.normalizedTokens.isEmpty() || candidate.normalizedTokens.isEmpty()) return 0
+    return candidate.normalizedTokens.count { cand ->
+        target.normalizedTokens.none { req -> singleArtistTokenScore(req, cand) > 0.0 }
+    }
+}
+
 fun artistMatchScore(target: ParsedArtists, candidate: ParsedArtists): Double {
     if (target.normalizedFull.isEmpty()) return 1.0
     if (candidate.normalizedFull.isEmpty()) return 0.0
@@ -344,7 +385,9 @@ fun artistMatchScore(target: ParsedArtists, candidate: ParsedArtists): Double {
         }
         if (matchedReq > 0) {
             val coverageBonus = if (matchedReq > 1) 0.04 else 0.0
-            best = maxOf(best, (maxTokenScore + coverageBonus).coerceAtMost(0.99))
+            val extraCand = countUnmatchedCandidateArtists(target, candidate)
+            val extraPenalty = minOf(extraCand * 0.08, 0.16)
+            best = maxOf(best, (maxTokenScore + coverageBonus - extraPenalty).coerceIn(0.0, 0.99))
         }
     }
     return best
@@ -410,6 +453,8 @@ fun evaluateVariantCompatibility(
             target.remixers.intersect(candidate.remixers).isNotEmpty()
         ) 1.0 else 0.0
         VariantCheck(compatible = true, scoreAdjustment = 3.0 + remixerBonus)
+    } else if (VariantKind.SLOWED in target.variants || VariantKind.SPED_UP in target.variants) {
+        VariantCheck(compatible = false, scoreAdjustment = -10.0)
     } else {
         VariantCheck(compatible = true, scoreAdjustment = 0.0)
     }

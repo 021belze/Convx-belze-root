@@ -112,7 +112,15 @@ import com.convx.music.utils.PlaybackLogManager
 import com.convx.music.utils.YTPlayerUtils
 import com.convx.music.utils.YouTubeClientProbe
 import com.music.innertube.YouTube
+import androidx.datastore.preferences.core.edit
+import com.convx.music.LocalDatabase
 import com.convx.music.LocalPlayerConnection
+import com.convx.music.utils.dataStore
+import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.rememberScrollState
@@ -130,6 +138,36 @@ fun ContentSettings(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val database = LocalDatabase.current
+    val playerConnection = LocalPlayerConnection.current
+
+    fun invalidateAndApplyLyricsSetting(
+        editPrefs: (androidx.datastore.preferences.core.MutablePreferences) -> Unit,
+    ) {
+        scope.launch {
+            withContext(NonCancellable + Dispatchers.IO) {
+                val entryPoint = EntryPointAccessors.fromApplication(
+                    context.applicationContext,
+                    com.convx.music.di.LyricsHelperEntryPoint::class.java,
+                )
+                val lyricsHelper = entryPoint.lyricsHelper()
+                lyricsHelper.cancelSearch()
+                lyricsHelper.evictCache()
+                val isOnline = playerConnection?.isNetworkConnected?.value
+                    ?: runCatching {
+                        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+                        caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    }.getOrDefault(false)
+                if (isOnline) {
+                    database.deleteNonManualLyrics()
+                } else {
+                    database.deleteNotFoundLyrics()
+                }
+                context.dataStore.edit { prefs -> editPrefs(prefs) }
+            }
+        }
+    }
 
     // Used only before Android 13
     val (appLanguage, onAppLanguageChange) = rememberPreference(key = AppLanguageKey, defaultValue = SYSTEM_DEFAULT)
@@ -517,9 +555,13 @@ fun ContentSettings(
                                 val enabledOrder = reordered.map { it.id }
                                 // Disabled user providers + YouTube providers go to the end
                                 val rest = normalizedOrder.filter { it !in enabledProviders }
-                                onLyricsProviderOrderChange(
-                                    LyricsProviderRegistry.serializeProviderOrder(enabledOrder + rest)
-                                )
+                                val newOrder = LyricsProviderRegistry.serializeProviderOrder(enabledOrder + rest)
+                                val currentSerialized = LyricsProviderRegistry.serializeProviderOrder(normalizedOrder)
+                                if (newOrder != currentSerialized && newOrder != lyricsProviderOrder) {
+                                    invalidateAndApplyLyricsSetting { prefs ->
+                                        prefs[LyricsProviderOrderKey] = newOrder
+                                    }
+                                }
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1044,7 +1086,13 @@ fun ContentSettings(
                     trailingContent = {
                         Switch(
                             checked = enableLrclib,
-                            onCheckedChange = onEnableLrclibChange,
+                            onCheckedChange = { checked ->
+                                if (checked != enableLrclib) {
+                                    invalidateAndApplyLyricsSetting { prefs ->
+                                        prefs[EnableLrcLibKey] = checked
+                                    }
+                                }
+                            },
                             thumbContent = {
                                 Icon(
                                     painter = painterResource(
@@ -1056,7 +1104,12 @@ fun ContentSettings(
                             }
                         )
                     },
-                    onClick = { onEnableLrclibChange(!enableLrclib) }
+                    onClick = {
+                        val nextValue = !enableLrclib
+                        invalidateAndApplyLyricsSetting { prefs ->
+                            prefs[EnableLrcLibKey] = nextValue
+                        }
+                    }
                 ),
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.lyrics),

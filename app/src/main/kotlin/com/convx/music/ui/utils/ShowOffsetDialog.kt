@@ -19,10 +19,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,33 +40,83 @@ import androidx.compose.ui.unit.dp
 import com.convx.music.LocalDatabase
 import com.convx.music.R
 import com.convx.music.db.entities.SongEntity
+import com.convx.music.lyrics.LyricsUtils
 import kotlinx.coroutines.FlowPreview
+import kotlin.math.roundToInt
 
 @OptIn(FlowPreview::class)
 @Composable
 fun ShowOffsetDialog(songProvider: () -> SongEntity?) {
     val database = LocalDatabase.current
-    val song = songProvider()
-    var lyricsOffset by rememberSaveable { mutableIntStateOf(song?.lyricsOffset ?: 0) }
-    var textFieldValue by rememberSaveable { mutableStateOf(lyricsOffset.toString()) }
+    val maxOffset = LyricsUtils.MAX_LYRICS_OFFSET_MS
+    val activeSong = songProvider()
+    val activeSongId = activeSong?.id
+    var isDragging by remember(activeSongId) { mutableStateOf(false) }
+    var hasPendingEdit by remember(activeSongId) { mutableStateOf(false) }
+    var awaitingDbOffset by remember(activeSongId) { mutableStateOf<Int?>(null) }
+    var lyricsOffset by rememberSaveable(activeSongId) {
+        mutableIntStateOf((activeSong?.lyricsOffset ?: 0).coerceIn(-maxOffset, maxOffset))
+    }
+    var textFieldValue by rememberSaveable(activeSongId) {
+        mutableStateOf(lyricsOffset.toString())
+    }
+    val offsetFlushHolder = remember(activeSongId) {
+        object {
+            var offset: Int = lyricsOffset
+            var dbOffset: Int? = activeSong?.lyricsOffset
+            var pending: Boolean = false
+        }
+    }
+    offsetFlushHolder.offset = lyricsOffset
+    offsetFlushHolder.dbOffset = activeSong?.lyricsOffset
+    offsetFlushHolder.pending = hasPendingEdit
 
-    LaunchedEffect(song?.id) {
-        song?.let {
-            lyricsOffset = it.lyricsOffset
+    LaunchedEffect(activeSongId, activeSong?.lyricsOffset) {
+        val dbOffset = activeSong?.lyricsOffset ?: return@LaunchedEffect
+        if (awaitingDbOffset != null && dbOffset == awaitingDbOffset) {
+            awaitingDbOffset = null
+        }
+        if (dbOffset == lyricsOffset) {
+            hasPendingEdit = false
+        } else if (!isDragging && !hasPendingEdit && awaitingDbOffset == null) {
+            lyricsOffset = dbOffset.coerceIn(-maxOffset, maxOffset)
             textFieldValue = lyricsOffset.toString()
         }
     }
 
-    LaunchedEffect(lyricsOffset) {
-        songProvider()?.let { song ->
-            database.query {
-                upsert(
-                    song.copy(
-                        lyricsOffset = lyricsOffset
-                    )
-                )
+    LaunchedEffect(activeSongId, lyricsOffset, hasPendingEdit) {
+        val songId = activeSongId ?: return@LaunchedEffect
+        if (!hasPendingEdit) return@LaunchedEffect
+        if (lyricsOffset == activeSong?.lyricsOffset) {
+            hasPendingEdit = false
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(200L)
+        val targetOffset = lyricsOffset
+        awaitingDbOffset = targetOffset
+        hasPendingEdit = false
+        database.query {
+            updateLyricsOffset(songId, targetOffset)
+        }
+    }
+
+    DisposableEffect(activeSongId) {
+        onDispose {
+            val dbOffset = offsetFlushHolder.dbOffset
+            if (activeSongId != null && offsetFlushHolder.pending && dbOffset != null && offsetFlushHolder.offset != dbOffset) {
+                val targetOffset = offsetFlushHolder.offset
+                database.query {
+                    updateLyricsOffset(activeSongId, targetOffset)
+                }
             }
         }
+    }
+
+    fun applyOffset(newOffset: Int) {
+        val clamped = newOffset.coerceIn(-maxOffset, maxOffset)
+        hasPendingEdit = true
+        lyricsOffset = clamped
+        textFieldValue = clamped.toString()
     }
 
     Column(
@@ -112,6 +164,7 @@ fun ShowOffsetDialog(songProvider: () -> SongEntity?) {
 
                     when {
                         limited.isEmpty() -> {
+                            hasPendingEdit = true
                             lyricsOffset = 0
                             textFieldValue = "0"
                         }
@@ -121,7 +174,8 @@ fun ShowOffsetDialog(songProvider: () -> SongEntity?) {
 
                         else -> {
                             limited.toIntOrNull()?.let { parsedValue ->
-                                val clampedValue = parsedValue.coerceIn(-9999, 9999)
+                                val clampedValue = parsedValue.coerceIn(-maxOffset, maxOffset)
+                                hasPendingEdit = true
                                 lyricsOffset = clampedValue
 
                                 if (parsedValue != clampedValue) {
@@ -170,8 +224,7 @@ fun ShowOffsetDialog(songProvider: () -> SongEntity?) {
 
                 IconButton(
                     onClick = {
-                        lyricsOffset = 0
-                        textFieldValue = "0"
+                        applyOffset(0)
                     }
                 ) {
                     Icon(
@@ -191,8 +244,7 @@ fun ShowOffsetDialog(songProvider: () -> SongEntity?) {
         ) {
             IconButton(
                 onClick = {
-                    lyricsOffset = (lyricsOffset - 50).coerceIn(-3000, 3000)
-                    textFieldValue = lyricsOffset.toString()
+                    applyOffset(lyricsOffset - 50)
                 }
             ) {
                 Icon(
@@ -202,21 +254,33 @@ fun ShowOffsetDialog(songProvider: () -> SongEntity?) {
             }
 
             Slider(
-                value = lyricsOffset.toFloat(),
+                value = lyricsOffset.toFloat().coerceIn(-maxOffset.toFloat(), maxOffset.toFloat()),
                 onValueChange = { newValue ->
-                    val rounded = (newValue / 100).toInt() * 100
-                    lyricsOffset = rounded
-                    textFieldValue = rounded.toString()
+                    isDragging = true
+                    val rounded = ((newValue / 50f).roundToInt() * 50).coerceIn(-maxOffset, maxOffset)
+                    applyOffset(rounded)
                 },
-                valueRange = -3000f..3000f,
-                steps = 59,
+                onValueChangeFinished = {
+                    isDragging = false
+                    activeSongId?.let { songId ->
+                        if (lyricsOffset != activeSong?.lyricsOffset) {
+                            val targetOffset = lyricsOffset
+                            awaitingDbOffset = targetOffset
+                            database.query {
+                                updateLyricsOffset(songId, targetOffset)
+                            }
+                        }
+                    }
+                    hasPendingEdit = false
+                },
+                valueRange = -maxOffset.toFloat()..maxOffset.toFloat(),
+                steps = 0,
                 modifier = Modifier.weight(1f)
             )
 
             IconButton(
                 onClick = {
-                    lyricsOffset = (lyricsOffset + 50).coerceIn(-3000, 3000)
-                    textFieldValue = lyricsOffset.toString()
+                    applyOffset(lyricsOffset + 50)
                 }
             ) {
                 Icon(
@@ -235,12 +299,12 @@ fun ShowOffsetDialog(songProvider: () -> SongEntity?) {
                 .padding(horizontal = 48.dp)
         ) {
             Text(
-                text = "-3000ms",
+                text = "-${maxOffset}ms",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "+3000ms",
+                text = "+${maxOffset}ms",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

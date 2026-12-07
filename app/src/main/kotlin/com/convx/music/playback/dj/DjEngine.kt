@@ -423,7 +423,8 @@ class DjEngine(
         currentMediaId: () -> String?,
     ) {
         if (!enabled) return
-        if (probePlayer != null && analyzingMediaId[probePlayer] == item.mediaId) return
+        val activeProbe = probePlayer
+        if (activeProbe != null && analyzingMediaId[activeProbe] == item.mediaId) return
         releaseProbe()
         if (hasAnalysis(item.mediaId)) return
         val delayMs = afterMs.coerceAtLeast(0L)

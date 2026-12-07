@@ -93,6 +93,10 @@ import com.music.innertube.models.WatchEndpoint
 import com.music.lastfm.LastFM
 import com.convx.music.MainActivity
 import com.convx.music.R
+import com.convx.music.constants.CURRENT_LYRICS_CACHE_EPOCH
+import com.convx.music.constants.EnableLrcLibKey
+import com.convx.music.constants.LyricsCacheEpochKey
+import com.convx.music.constants.LyricsProviderOrderKey
 import com.convx.music.constants.AudioNormalizationKey
 import com.convx.music.constants.AudioOffload
 import com.convx.music.constants.AudioQualityKey
@@ -1130,6 +1134,20 @@ class MusicService :
             deleteStaleLyrics()
         }
 
+        scope.launch(Dispatchers.IO) {
+            val savedEpoch = dataStore.data.map { it[LyricsCacheEpochKey] ?: 0 }.first()
+            if (savedEpoch < CURRENT_LYRICS_CACHE_EPOCH) {
+                // Defer non-manual lyrics purge until online so offline downloaded tracks retain cached lyrics.
+                isNetworkConnected.first { it }
+                val stillNeeded = dataStore.data.map { it[LyricsCacheEpochKey] ?: 0 }.first() < CURRENT_LYRICS_CACHE_EPOCH
+                if (stillNeeded) {
+                    database.deleteNonManualLyrics()
+                    lyricsHelper.evictCache()
+                    dataStore.edit { it[LyricsCacheEpochKey] = CURRENT_LYRICS_CACHE_EPOCH }
+                }
+            }
+        }
+
         val screenStateFilter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -1494,20 +1512,28 @@ class MusicService :
 
         combine(
             currentMediaMetadata.distinctUntilChangedBy { it?.id },
-            dataStore.data.map { (it[ShowLyricsKey] ?: true) && (it[DataSaverEnabledKey] != true) }.distinctUntilChanged(),
-        ) { mediaMetadata, showLyrics ->
-            mediaMetadata to showLyrics
-        }.collectLatest(scope) { (mediaMetadata, showLyrics) ->
+            isNetworkConnected,
+            dataStore.data.map { prefs ->
+                Triple(
+                    (prefs[ShowLyricsKey] ?: true) && (prefs[DataSaverEnabledKey] != true),
+                    (prefs[LyricsProviderOrderKey].orEmpty()) to (prefs[EnableLrcLibKey] ?: true),
+                    prefs[LyricsCacheEpochKey] ?: 0,
+                )
+            }.distinctUntilChanged(),
+        ) { mediaMetadata, isOnline, lyricsPrefs ->
+            Triple(mediaMetadata, isOnline, lyricsPrefs.first)
+        }.collectLatest(scope) { (mediaMetadata, isOnline, showLyrics) ->
             if (showLyrics && mediaMetadata != null) {
                 val existing = database.lyrics(mediaMetadata.id).first()
                 if (com.convx.music.lyrics.LyricsProviderRegistry.isManualProvider(existing?.provider)) return@collectLatest // Never overwrite manual lyrics
 
                 val isNotFound = existing?.lyrics == LyricsEntity.LYRICS_NOT_FOUND
                 val allowedProviders = com.convx.music.lyrics.LyricsProviderRegistry.allKnownProviders
-                val isSynced = existing?.lyrics?.startsWith("[") == true
+                val isSynced = existing?.lyrics?.let { LyricsUtils.TIME_REGEX.containsMatchIn(it) } == true
                 val isCorrupted = existing != null && isSynced && mediaMetadata.duration > 0 && !LyricsUtils.isValidLrcForDuration(existing.lyrics, mediaMetadata.duration)
 
                 if (existing == null || existing.provider !in allowedProviders || (isCorrupted && !isNotFound)) {
+                    if (!isOnline) return@collectLatest
                     // Short yield so initial audio stream buffer gets network bandwidth priority
                     kotlinx.coroutines.delay(250L)
                     var resolvedDurationSec = mediaMetadata.duration
@@ -1530,6 +1556,8 @@ class MusicService :
                         mediaMetadata
                     }
                     val lyricsWithProvider = lyricsHelper.getLyrics(effectiveMetadata)
+                    val latestBeforeWrite = database.lyrics(mediaMetadata.id).first()
+                    if (com.convx.music.lyrics.LyricsProviderRegistry.isManualProvider(latestBeforeWrite?.provider)) return@collectLatest
                     if (lyricsWithProvider.lyrics.isNotBlank() && lyricsWithProvider.lyrics != LyricsEntity.LYRICS_NOT_FOUND) {
                         database.query {
                             upsert(
@@ -1539,8 +1567,11 @@ class MusicService :
                                     provider = lyricsWithProvider.provider,
                                 ),
                             )
+                            if (isCorrupted) {
+                                updateLyricsOffset(mediaMetadata.id, 0)
+                            }
                         }
-                    } else if (existing == null &&
+                    } else if (latestBeforeWrite == null &&
                         lyricsWithProvider.lyrics == LyricsEntity.LYRICS_NOT_FOUND &&
                         lyricsWithProvider.shouldPersistNotFound &&
                         effectiveMetadata.duration > 0

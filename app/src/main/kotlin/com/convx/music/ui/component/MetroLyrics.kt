@@ -347,10 +347,11 @@ private fun WordLevelCanvasLyrics(
     // Read playerConnection directly — same as Metrolist. This avoids the 8ms polling
     // lag from effectivePlaybackPosition which is only updated by the Lyrics.kt loop.
     val playerConnection = LocalPlayerConnection.current
+    val currentLyricsOffset by androidx.compose.runtime.rememberUpdatedState(lyricsOffset)
 
-    var smoothPosition by remember { mutableLongStateOf(effectivePlaybackPosition + lyricsOffset) }
-    
-    LaunchedEffect(isActiveLine) {
+    var smoothPosition by remember { mutableLongStateOf(effectivePlaybackPosition) }
+
+    LaunchedEffect(isActiveLine, playerConnection) {
         if (isActiveLine && playerConnection != null) {
             // Exact port of Metrolist's timing logic:
             // Track the last reported player position and use system clock elapsed
@@ -359,13 +360,13 @@ private fun WordLevelCanvasLyrics(
             // is handled naturally — no explicit wasPlaying check needed.
             var lastPlayerPos = playerConnection.player.currentPosition
             var lastUpdateTime = System.currentTimeMillis()
-            
+
             while (isActive) {
                 withFrameMillis {
                     val now = System.currentTimeMillis()
                     val playerPos = playerConnection.player.currentPosition
                     val currentlyPlaying = playerConnection.player.isPlaying
-                    
+
                     // Only reset the interpolation clock when ExoPlayer reports a new position.
                     // On resume, ExoPlayer advances currentPosition naturally within one frame,
                     // which triggers this condition without needing an explicit pause→play check.
@@ -373,9 +374,9 @@ private fun WordLevelCanvasLyrics(
                         lastPlayerPos = playerPos
                         lastUpdateTime = now
                     }
-                    
+
                     val elapsed = now - lastUpdateTime
-                    smoothPosition = lastPlayerPos + lyricsOffset + (if (currentlyPlaying) elapsed else 0L)
+                    smoothPosition = lastPlayerPos + currentLyricsOffset + (if (currentlyPlaying) elapsed else 0L)
                 }
             }
         }

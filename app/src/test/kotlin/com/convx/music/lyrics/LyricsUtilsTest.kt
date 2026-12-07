@@ -104,6 +104,22 @@ class LyricsUtilsTest {
         assertTrue(LyricsHelper.isLocalMediaId("local_123"))
         assertTrue(LyricsHelper.isLocalMediaId("content://media/external/audio/media/42"))
         assertTrue(LyricsHelper.isLocalMediaId("file:///storage/emulated/0/Music/song.mp3"))
+        assertTrue(LyricsHelper.isLocalMediaId("/storage/emulated/0/Music/song.mp3"))
         assertTrue(!LyricsHelper.isLocalMediaId("dQw4w9WgXcQ"))
+    }
+
+    @Test
+    fun parseRichSyncLyricsEmitsBlankOnlyForBareInstrumentalMarker() {
+        val richSyncWithBreak = """
+            [00:10.000]<00:10.000>Hello <00:10.500>world
+            [00:14.000]
+            [00:25.000]<00:25.000>After <00:25.500>break
+        """.trimIndent()
+        val entries = LyricsUtils.parseLyrics(richSyncWithBreak)
+        assertEquals(3, entries.size)
+        assertEquals("Hello world", entries[0].text)
+        assertEquals(14_000L, entries[1].time)
+        assertEquals("", entries[1].text)
+        assertEquals("After break", entries[2].text)
     }
 }

@@ -214,7 +214,8 @@ class vivimusicWidgetManager @Inject constructor(
             val lineIndex = if (lines.isEmpty()) {
                 -1
             } else {
-                LyricsUtils.findCurrentLineIndex(lines, currentPosition).coerceIn(0, lines.lastIndex)
+                val rawIndex = LyricsUtils.findCurrentLineIndex(lines, currentPosition)
+                if (rawIndex < 0) -1 else rawIndex.coerceAtMost(lines.lastIndex)
             }
             lyricsWidgetIds.forEach { widgetId ->
                 if (progressOnly) {
@@ -226,6 +227,10 @@ class vivimusicWidgetManager @Inject constructor(
                         deltaViews.setTextViewText(R.id.widget_lyr_prev, "")
                         deltaViews.setTextViewText(R.id.widget_lyr_current, context.getString(R.string.widget_no_lyrics))
                         deltaViews.setTextViewText(R.id.widget_lyr_next, "")
+                    } else if (lineIndex < 0) {
+                        deltaViews.setTextViewText(R.id.widget_lyr_prev, "")
+                        deltaViews.setTextViewText(R.id.widget_lyr_current, "")
+                        deltaViews.setTextViewText(R.id.widget_lyr_next, lines.firstOrNull()?.text ?: "")
                     } else {
                         deltaViews.setTextViewText(R.id.widget_lyr_prev, lines.getOrNull(lineIndex - 1)?.text ?: "")
                         deltaViews.setTextViewText(R.id.widget_lyr_current, lines[lineIndex].text)
@@ -1179,7 +1184,7 @@ class vivimusicWidgetManager @Inject constructor(
             }
         }
         val raw = runCatching { database.lyrics(mediaId).first()?.lyrics }.getOrNull()
-        val parsed = if (raw.isNullOrBlank()) {
+        val parsed = if (raw.isNullOrBlank() || raw == com.convx.music.db.entities.LyricsEntity.LYRICS_NOT_FOUND) {
             emptyList()
         } else {
             runCatching { LyricsUtils.parseLyrics(raw) }.getOrDefault(emptyList())
@@ -1228,11 +1233,17 @@ class vivimusicWidgetManager @Inject constructor(
             )
             views.setTextViewText(R.id.widget_lyr_next, "")
         } else {
-            val index = LyricsUtils.findCurrentLineIndex(lines, currentPosition)
-                .coerceIn(0, lines.lastIndex)
-            views.setTextViewText(R.id.widget_lyr_prev, lines.getOrNull(index - 1)?.text ?: "")
-            views.setTextViewText(R.id.widget_lyr_current, lines[index].text)
-            views.setTextViewText(R.id.widget_lyr_next, lines.getOrNull(index + 1)?.text ?: "")
+            val rawIndex = LyricsUtils.findCurrentLineIndex(lines, currentPosition)
+            val index = if (rawIndex < 0) -1 else rawIndex.coerceAtMost(lines.lastIndex)
+            if (index < 0) {
+                views.setTextViewText(R.id.widget_lyr_prev, "")
+                views.setTextViewText(R.id.widget_lyr_current, "")
+                views.setTextViewText(R.id.widget_lyr_next, lines.firstOrNull()?.text ?: "")
+            } else {
+                views.setTextViewText(R.id.widget_lyr_prev, lines.getOrNull(index - 1)?.text ?: "")
+                views.setTextViewText(R.id.widget_lyr_current, lines[index].text)
+                views.setTextViewText(R.id.widget_lyr_next, lines.getOrNull(index + 1)?.text ?: "")
+            }
         }
 
         views.setImageViewResource(

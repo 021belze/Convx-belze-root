@@ -180,6 +180,7 @@ import com.convx.music.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
 import com.convx.music.di.LyricsHelperEntryPoint
 import dagger.hilt.android.EntryPointAccessors
 import com.convx.music.lyrics.LyricsEntry
+import com.convx.music.lyrics.LyricsUtils
 import com.convx.music.lyrics.WordTimestamp
 import com.convx.music.lyrics.LyricsUtils.findCurrentLineIndex
 import com.convx.music.lyrics.LyricsUtils.isBelarusian
@@ -218,6 +219,7 @@ import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.utils.rememberPreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -325,10 +327,15 @@ fun Lyrics(
         romanizePunjabiLyrics,
         romanizeGreekLyrics
     ) {
+        val parsedSynced = if (lyrics != null && lyrics != LYRICS_NOT_FOUND && LyricsUtils.TIME_REGEX.containsMatchIn(lyrics)) {
+            parseLyrics(lyrics)
+        } else {
+            emptyList()
+        }
         if (lyrics == null || lyrics == LYRICS_NOT_FOUND) {
             emptyList()
-        } else if (lyrics.startsWith("[")) {
-            val parsedLines = parseLyrics(lyrics)
+        } else if (parsedSynced.isNotEmpty()) {
+            val parsedLines = parsedSynced
 
             // Fast script pre-checks across entire lyrics to skip hundreds of redundant per-line regex tests
             val hasCyrillic = lyrics.any { it in '\u0400'..'\u04FF' }
@@ -509,69 +516,122 @@ fun Lyrics(
         }
     }
     val isSynced =
-        remember(lyrics) {
-            !lyrics.isNullOrEmpty() && lyrics.startsWith("[")
+        remember(lyrics, lines) {
+            !lyrics.isNullOrEmpty() &&
+                LyricsUtils.TIME_REGEX.containsMatchIn(lyrics) &&
+                lines.firstOrNull() === LyricsEntry.HEAD_LYRICS_ENTRY
         }
 
     // State for translation status
     val translationStatus by LyricsTranslationHelper.status.collectAsState()
     val hasActiveTranslations by LyricsTranslationHelper.hasActiveTranslations.collectAsState()
-    
-    // Track composition lifecycle
+    val isNetworkConnected by playerConnection.isNetworkConnected.collectAsState()
+    var transientNotFound by remember(mediaMetadata?.id, isNetworkConnected) { mutableStateOf(false) }
+
+    // Track composition lifecycle with mount counter so sibling Lyrics instances don't cancel each other
     DisposableEffect(Unit) {
-        LyricsTranslationHelper.setCompositionActive(true)
+        LyricsTranslationHelper.acquireCompositionMount()
         onDispose {
-            LyricsTranslationHelper.setCompositionActive(false)
-            LyricsTranslationHelper.cancelTranslation()
+            LyricsTranslationHelper.releaseCompositionMount()
         }
     }
 
     // Active fetch trigger: if lyricsEntity is null or provider is invalid or lyrics corrupted, fetch in background
-    LaunchedEffect(mediaMetadata?.id, mediaMetadata?.duration, rawLyricsEntity, showLyrics) {
+    LaunchedEffect(mediaMetadata?.id, mediaMetadata?.duration, rawLyricsEntity, showLyrics, isNetworkConnected) {
         val meta = mediaMetadata
         if (showLyrics && meta != null) {
             val raw = rawLyricsEntity
             val isManual = com.convx.music.lyrics.LyricsProviderRegistry.isManualProvider(raw?.provider)
-            val isSynced = raw?.lyrics?.startsWith("[") == true
-            if (isManual) return@LaunchedEffect // Never overwrite user's manual lyrics
+            val isRawSynced = raw?.lyrics?.let { LyricsUtils.TIME_REGEX.containsMatchIn(it) } == true
+            if (isManual) {
+                transientNotFound = false
+                return@LaunchedEffect // Never overwrite user's manual lyrics
+            }
 
             val isNotFound = raw?.lyrics == LYRICS_NOT_FOUND
             val isInvalid = raw != null && raw.provider !in allowedProviders && !isManual
-            val isCorrupted = raw != null && isSynced && meta.duration > 0 && !isValidLrcForDuration(raw.lyrics, meta.duration)
+            val isCorrupted = raw != null && isRawSynced && meta.duration > 0 && !isValidLrcForDuration(raw.lyrics, meta.duration)
 
-            if (raw == null || isInvalid || (isCorrupted && !isNotFound)) {
-                val liveDurationSec = playerConnection.player.duration
-                    .takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L }
-                    ?.let { (it / 1000L).toInt().coerceAtLeast(1) }
-                    ?: -1
-                val effectiveMeta = if (meta.duration > 0) meta else if (liveDurationSec > 0) meta.copy(duration = liveDurationSec) else meta
-                withContext(Dispatchers.IO) {
-                    try {
-                        val entryPoint = EntryPointAccessors.fromApplication(
-                            context.applicationContext,
-                            LyricsHelperEntryPoint::class.java
-                        )
-                        val lyricsHelper = entryPoint.lyricsHelper()
-                        val fetched = lyricsHelper.getLyrics(effectiveMeta)
-                        if (fetched.lyrics.isNotBlank() && fetched.lyrics != LYRICS_NOT_FOUND) {
-                            database.query {
-                                upsert(LyricsEntity(meta.id, fetched.lyrics, fetched.provider))
-                            }
-                        } else if (raw == null &&
-                            fetched.lyrics == LYRICS_NOT_FOUND &&
-                            fetched.shouldPersistNotFound &&
-                            effectiveMeta.duration > 0
-                        ) {
-                            database.query {
-                                upsert(LyricsEntity(meta.id, LyricsEntity.LYRICS_NOT_FOUND, "Unknown"))
-                            }
-                        }
-                    } catch (e: Exception) {
-                        timber.log.Timber.w(e, "Error fetching lyrics in background for ${meta.id}")
+            if (raw != null && !isInvalid && !(isCorrupted && !isNotFound)) {
+                transientNotFound = false
+                return@LaunchedEffect
+            }
+
+            if (!isNetworkConnected) {
+                if (raw == null || isInvalid) {
+                    transientNotFound = true
+                }
+                return@LaunchedEffect
+            }
+
+            transientNotFound = false
+            var resolvedDurationSec = meta.duration
+            if (resolvedDurationSec <= 0) {
+                var waitedMs = 0L
+                while (waitedMs < 1500L && playerConnection.player.currentMediaItem?.mediaId == meta.id) {
+                    val liveMs = playerConnection.player.duration
+                        .takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L }
+                    if (liveMs != null && liveMs > 0L) {
+                        resolvedDurationSec = (liveMs / 1000L).toInt().coerceAtLeast(1)
+                        break
                     }
+                    delay(150L)
+                    waitedMs += 150L
                 }
             }
+            val effectiveMeta = if (resolvedDurationSec > 0 && resolvedDurationSec != meta.duration) {
+                meta.copy(duration = resolvedDurationSec)
+            } else {
+                meta
+            }
+
+            val shouldMarkTransient = withContext(Dispatchers.IO) {
+                try {
+                    val entryPoint = EntryPointAccessors.fromApplication(
+                        context.applicationContext,
+                        LyricsHelperEntryPoint::class.java
+                    )
+                    val lyricsHelper = entryPoint.lyricsHelper()
+                    val fetched = lyricsHelper.getLyrics(effectiveMeta)
+                    val latestBeforeWrite = database.lyrics(meta.id).first()
+                    if (com.convx.music.lyrics.LyricsProviderRegistry.isManualProvider(latestBeforeWrite?.provider)) {
+                        false
+                    } else if (fetched.lyrics.isNotBlank() && fetched.lyrics != LYRICS_NOT_FOUND) {
+                        database.query {
+                            upsert(LyricsEntity(meta.id, fetched.lyrics, fetched.provider))
+                            if (isCorrupted) {
+                                updateLyricsOffset(meta.id, 0)
+                            }
+                        }
+                        false
+                    } else if (latestBeforeWrite == null &&
+                        fetched.lyrics == LYRICS_NOT_FOUND &&
+                        fetched.shouldPersistNotFound &&
+                        effectiveMeta.duration > 0
+                    ) {
+                        database.query {
+                            upsert(LyricsEntity(meta.id, LyricsEntity.LYRICS_NOT_FOUND, "Unknown"))
+                        }
+                        false
+                    } else {
+                        latestBeforeWrite == null && fetched.lyrics == LYRICS_NOT_FOUND
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    timber.log.Timber.w(e, "Error fetching lyrics in background for ${meta.id}")
+                    raw == null || isInvalid
+                }
+            }
+            if (shouldMarkTransient) {
+                transientNotFound = true
+            }
         }
+    }
+
+    // Invalidate in-flight translations BEFORE loading saved DB translations for the new song
+    LaunchedEffect(mediaMetadata?.id) {
+        LyricsTranslationHelper.invalidateForSongChange(mediaMetadata?.id)
     }
     
     // Load translations from database on initial display
@@ -768,6 +828,9 @@ fun Lyrics(
         isAutoScrollEnabled = true
         initialScrollDone = false
         shouldScrollToFirstLine = true
+        currentLineIndex = -1
+        deferredCurrentLineIndex = -1
+        currentPlaybackPosition = 0L
     }
 
     // Reset selection mode if lyrics change
@@ -784,8 +847,8 @@ fun Lyrics(
         lyricsAnimationStyle == LyricsAnimationStyle.APPLE_V2 ||
         lyricsAnimationStyle == LyricsAnimationStyle.KARAOKE
 
-    LaunchedEffect(lyrics, showLyrics, needsFramePosition) {
-        if (!showLyrics || lyrics.isNullOrEmpty() || !lyrics.startsWith("[")) {
+    LaunchedEffect(lyrics, isSynced, showLyrics, needsFramePosition) {
+        if (!showLyrics || lyrics.isNullOrEmpty() || !isSynced) {
             currentLineIndex = -1
             return@LaunchedEffect
         }
@@ -1020,7 +1083,7 @@ fun Lyrics(
             }
         }
 
-        if (lyrics == LYRICS_NOT_FOUND) {
+        if (lyrics == LYRICS_NOT_FOUND || (lyrics == null && transientNotFound)) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -1177,7 +1240,8 @@ fun Lyrics(
                                             romanizeMacedonianLyrics ||
                                             romanizeChineseLyrics ||
                                             romanizeHindiLyrics ||
-                                            romanizePunjabiLyrics),
+                                            romanizePunjabiLyrics ||
+                                            romanizeGreekLyrics),
                             textSize = lyricsTextSize,
                             lineSpacing = lyricsLineSpacing,
                             showTranslated = hasActiveTranslations,
@@ -1237,7 +1301,8 @@ fun Lyrics(
                                             romanizeMacedonianLyrics ||
                                             romanizeChineseLyrics ||
                                             romanizeHindiLyrics ||
-                                            romanizePunjabiLyrics),
+                                            romanizePunjabiLyrics ||
+                                            romanizeGreekLyrics),
                             showTranslated = hasActiveTranslations,
                             isAutoScrollActive = isAutoScrollEnabled,
                             isSelectionModeActive = isSelectionModeActive,
@@ -2018,7 +2083,8 @@ fun Lyrics(
                                     romanizeMacedonianLyrics ||
                                     romanizeChineseLyrics ||
                                     romanizeHindiLyrics ||
-                                    romanizePunjabiLyrics)) {
+                                    romanizePunjabiLyrics ||
+                                    romanizeGreekLyrics)) {
                             // Show secondary text (romanized or original) if available
                             subText?.let { text ->
                                 Text(

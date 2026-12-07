@@ -437,4 +437,67 @@ class LrcLibLyricsFileParserTest {
         )
         assertEquals(200, winner?.id)
     }
+
+    @Test
+    fun `parseLyricsFileToRichLrc inserts bare end_ms timestamp only for gaps at least 5 seconds`() {
+        val yaml = """
+            version: '1.0'
+            lines:
+            - text: First line
+              start_ms: 1000
+              end_ms: 4000
+              words:
+              - text: 'First '
+                start_ms: 1000
+              - text: line
+                start_ms: 2000
+            - text: After long solo
+              start_ms: 12000
+              end_ms: 15000
+              words:
+              - text: 'After '
+                start_ms: 12000
+              - text: solo
+                start_ms: 13000
+        """.trimIndent()
+
+        val lrc = parseLyricsFileToRichLrc(yaml)
+        assertNotNull(lrc)
+        val lines = lrc!!.lines()
+        // Gap between line 0 end (4000ms) and line 1 start (12000ms) is 8000ms >= 5000ms -> bare marker inserted
+        // No bare marker inserted after last line!
+        assertEquals(3, lines.size)
+        assertEquals("[00:04.000]", lines[1])
+    }
+
+    @Test
+    fun `buildAutoTempoCandidate supports word-synced lyricsfile`() {
+        val wordYaml = buildString {
+            appendLine("version: '1.0'")
+            appendLine("lines:")
+            for (i in 1..8) {
+                val ms = i * 10_000
+                appendLine("- text: Line $i")
+                appendLine("  start_ms: $ms")
+                appendLine("  words:")
+                appendLine("  - text: 'Line '")
+                appendLine("    start_ms: $ms")
+                appendLine("  - text: '$i'")
+                appendLine("    start_ms: ${ms + 500}")
+            }
+        }
+        val orig = Track(
+            id = 99,
+            trackName = "Nightcall",
+            artistName = "Kavinsky",
+            duration = 200.0,
+            hasWordSync = true,
+            lyricsfile = wordYaml,
+        )
+        val candidate = LrcLib.buildAutoTempoCandidate(listOf(orig), "Nightcall (Slowed)", "Kavinsky", 240, null)
+        assertNotNull(candidate)
+        assertTrue(candidate!!.isWordSynced)
+        assertTrue(candidate.isAutoTempo)
+        assertTrue(candidate.lyrics.contains("[00:12.000]<00:12.000>Line"))
+    }
 }

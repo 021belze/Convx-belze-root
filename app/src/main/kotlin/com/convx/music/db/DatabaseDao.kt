@@ -2125,6 +2125,12 @@ interface DatabaseDao {
     @Query("DELETE FROM lyrics WHERE provider NOT IN ('LrcLib', 'YouTubeMusic', 'YouTube Music', 'YouTubeSubtitle', 'YouTube Subtitle', 'Manual', 'Unknown') AND provider NOT LIKE 'Manual:%'")
     fun deleteStaleLyrics()
 
+    @Query("DELETE FROM lyrics WHERE provider != 'Manual' AND provider NOT LIKE 'Manual:%'")
+    fun deleteNonManualLyrics()
+
+    @Query("DELETE FROM lyrics WHERE lyrics = 'LYRICS_NOT_FOUND'")
+    fun deleteNotFoundLyrics()
+
     @Delete
     fun delete(searchHistory: SearchHistory)
 

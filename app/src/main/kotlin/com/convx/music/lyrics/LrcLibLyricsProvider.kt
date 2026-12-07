@@ -46,7 +46,7 @@ object LrcLibLyricsProvider : LyricsProvider {
         LrcLib.getAllLyricsCandidates(title, artist, duration, album) { candidate ->
             callback(
                 LyricsResult(
-                    providerName = if (candidate.isAutoTempo) "LrcLib (Auto-Tempo)" else name,
+                    providerName = name,
                     lyrics = candidate.lyrics,
                     trackName = candidate.trackName,
                     artistName = candidate.artistName,

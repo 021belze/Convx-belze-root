@@ -4,15 +4,22 @@ import com.music.lrclib.models.Track
 import com.music.lrclib.models.VariantKind
 import com.music.lrclib.models.artistMatchScore
 import com.music.lrclib.models.bestMatchingFor
+import com.music.lrclib.models.bestMatchingResolvedFor
 import com.music.lrclib.models.computeTempoScaleRatio
 import com.music.lrclib.models.countSyncedVocalLines
+import com.music.lrclib.models.evaluateVariantCompatibility
 import com.music.lrclib.models.formatVariantTag
+import com.music.lrclib.models.isLiveAlbum
+import com.music.lrclib.models.isValidLrcForDuration
+import com.music.lrclib.models.normalizeMatchText
 import com.music.lrclib.models.parseArtists
 import com.music.lrclib.models.parseTrackTitle
 import com.music.lrclib.models.rescaleLrcTimestamps
 import com.music.lrclib.models.timingFingerprint
 import com.music.lrclib.models.titleMatchScore
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -269,5 +276,181 @@ class LrcLibSmartMatcherTest {
         assertEquals("Slowed", candidate.variantTag)
         assertEquals(240, candidate.durationSeconds)
         assertTrue(candidate.lyrics.contains("[00:12.00] Line number 1"))
+    }
+
+    @Test
+    fun `parseTrackListLenient preserves valid tracks when one item has null duration`() {
+        val json = """
+            [
+              {"id": 1, "trackName": "KISS N TELL", "artistName": "aespa", "duration": null, "plainLyrics": "Null dur", "syncedLyrics": null},
+              {"id": 2, "trackName": "Kiss & Tell", "artistName": "aespa", "duration": 182.0, "plainLyrics": "Valid", "syncedLyrics": "[00:10.00] Valid line"}
+            ]
+        """.trimIndent()
+        val tracks = LrcLib.parseTrackListLenient(json)
+        assertEquals(2, tracks.size)
+        assertEquals(0.0, tracks[0].duration, 0.001)
+        assertEquals(182.0, tracks[1].duration, 0.001)
+    }
+
+    @Test
+    fun `normalizeMatchText unifies N conjunction while protecting abbreviations and non-Latin scripts`() {
+        assertEquals("kiss and tell", normalizeMatchText("KISS N TELL"))
+        assertEquals("kiss and tell", normalizeMatchText("Kiss & Tell"))
+        assertEquals("kiss and tell", normalizeMatchText("Kiss and Tell"))
+        assertEquals("guns and roses", normalizeMatchText("Guns N' Roses"))
+        assertEquals("rock and roll", normalizeMatchText("Rock 'n' Roll"))
+
+        assertEquals("n y state of mind", normalizeMatchText("N.Y. State of Mind"))
+        assertEquals("n w a", normalizeMatchText("N.W.A"))
+        assertEquals("d n a", normalizeMatchText("D.N.A."))
+        assertEquals("n sync", normalizeMatchText("'N Sync"))
+
+        // Preserves Latin diacritic folding AND non-Latin combining marks (Japanese dakuten, Hindi)
+        assertEquals("beyonce", normalizeMatchText("Beyoncé"))
+        assertEquals("がっこう", normalizeMatchText("がっこう"))
+        assertTrue(normalizeMatchText("दिल से").contains('\u093F'))
+
+        // Strips (with Guest) / (feat Guest) without dots
+        assertEquals("Song Title", parseTrackTitle("Song Title (with Sabrina Carpenter)").baseTitle)
+        assertEquals("Song Title", parseTrackTitle("Song Title (feat SZA)").baseTitle)
+    }
+
+    @Test
+    fun `parseArtists protects slash and X band names`() {
+        assertEquals("AC/DC", parseArtists("AC/DC").primaryQuery)
+        assertEquals("K/DA", parseArtists("K/DA").primaryQuery)
+        assertEquals("Lil Nas X", parseArtists("Lil Nas X").primaryQuery)
+        assertEquals("Lil Nas X", parseArtists("Lil Nas X, Billy Ray Cyrus").primaryQuery)
+        assertEquals("X Ambassadors", parseArtists("X Ambassadors").primaryQuery)
+    }
+
+    @Test
+    fun `isValidLrcForDuration blocks compressed and tail-crushed LRC while allowing long-outro EDM and offset`() {
+        // Compressed LRC (e.g. Dewa 19 ID 23781600): 20 lines crammed into 0:02..0:40 of a 296s song
+        val compressed = (0 until 20).joinToString("\n") { i ->
+            val sec = 2 + i * 2
+            "[00:%02d.00] Line $i".format(sec)
+        }
+        assertFalse(isValidLrcForDuration(compressed, 296))
+
+        // Tail-crushed LRC (e.g. ID 11410592): 12 normal lines + 4 tail lines jammed into 1.5s
+        val tailCrushed = buildString {
+            for (i in 0 until 12) {
+                val sec = 10 + i * 15
+                appendLine("[%02d:%02d.00] Normal line $i".format(sec / 60, sec % 60))
+            }
+            appendLine("[03:40.00] Tail 1")
+            appendLine("[03:40.50] Tail 2")
+            appendLine("[03:41.00] Tail 3")
+            appendLine("[03:41.50] Tail 4")
+        }
+        assertFalse(isValidLrcForDuration(tailCrushed, 240))
+
+        // Long-outro EDM / Pink Floyd (sparse lines avgGap >= 2.8s): must NOT be falsely rejected
+        val sparseOutro = (0 until 12).joinToString("\n") { i ->
+            val sec = 10 + i * 8
+            "[%02d:%02d.00] Sparse vocal $i".format(sec / 60, sec % 60)
+        }
+        assertTrue(isValidLrcForDuration(sparseOutro, 360))
+
+        // [offset:+5000] shifts timestamps earlier by 5s so a 184s timestamp fits a 180s song (effective 179s)
+        val withPositiveOffset = "[offset:+5000]\n[00:10.00] Start\n[03:04.00] End"
+        assertTrue(isValidLrcForDuration(withPositiveOffset, 180))
+        // [offset:-15000] shifts timestamps later by 15s so 180s becomes 195s > 188s -> invalid
+        val withNegativeOffset = "[offset:-15000]\n[00:10.00] Start\n[03:00.00] End"
+        assertFalse(isValidLrcForDuration(withNegativeOffset, 180))
+    }
+
+    @Test
+    fun `isLiveAlbum and extra-guest penalty protect studio songs without false positives`() {
+        assertFalse(isLiveAlbum("Live Through This"))
+        assertFalse(isLiveAlbum("Long.Live.A\$AP"))
+        assertTrue(isLiveAlbum("MTV Unplugged in New York"))
+        assertTrue(isLiveAlbum("Live at Wembley '86"))
+        assertTrue(isLiveAlbum("Bintang Lima (Live Edition)"))
+
+        val solo = Track(
+            id = 1,
+            trackName = "Bad Blood",
+            artistName = "Taylor Swift",
+            duration = 211.0,
+            syncedLyrics = "[00:10.00] Cause baby now we got bad blood",
+        )
+        val guest = Track(
+            id = 2,
+            trackName = "Bad Blood",
+            artistName = "Taylor Swift, Kendrick Lamar",
+            duration = 211.0,
+            syncedLyrics = "[00:10.00] Cause baby now we got bad blood",
+        )
+        val winner = listOf(guest, solo).bestMatchingFor(211, "Bad Blood", "Taylor Swift")
+        assertEquals(1, winner?.id)
+    }
+
+    @Test
+    fun `evaluateVariantCompatibility rejects unscaled Original for Slowed target`() {
+        val check = evaluateVariantCompatibility(
+            target = parseTrackTitle("Midnight City (Slowed)"),
+            candidate = parseTrackTitle("Midnight City"),
+            candidateInstrumental = false,
+            durationDiffSec = 5,
+        )
+        assertFalse(check.compatible)
+    }
+
+    @Test
+    fun `bestMatchingResolvedFor falls back to consensus syncedLyrics when lyricsfile is 16s off`() {
+        val offWordSyncYaml = """
+            version: '1.0'
+            lines:
+            - text: Separuh nafasku
+              start_ms: 26000
+              words:
+              - text: 'Separuh '
+                start_ms: 26000
+              - text: nafasku
+                start_ms: 26500
+        """.trimIndent()
+        val consensusLrc = "[00:10.00] Separuh nafasku\n[00:15.00] Terbang bersama dirimu\n[00:20.00] Saat kau tinggalkanku"
+
+        val hybridTrack = Track(
+            id = 10,
+            trackName = "Separuh Nafas",
+            artistName = "Dewa 19",
+            duration = 296.0,
+            syncedLyrics = consensusLrc,
+            hasWordSync = true,
+            lyricsfile = offWordSyncYaml,
+        )
+        val consensusPeer = Track(
+            id = 11,
+            trackName = "Separuh Nafas",
+            artistName = "Dewa 19",
+            duration = 296.0,
+            syncedLyrics = consensusLrc,
+        )
+
+        val resolved = listOf(hybridTrack, consensusPeer).bestMatchingResolvedFor(
+            duration = 296,
+            trackName = "Separuh Nafas",
+            artistName = "Dewa 19",
+        )
+        assertNotNull(resolved)
+        assertFalse(resolved!!.second.contains("<00:26.000>"))
+        assertTrue(resolved.second.contains("[00:10.00] Separuh nafasku"))
+    }
+
+    @Test
+    fun `buildCandidateSignature separates karaoke from line-synced and distinguishes mid-end timing`() {
+        val karaoke = "[00:10.000]<00:10.000>Hello <00:10.500>world\n[01:00.000]<01:00.000>Mid\n[02:00.000]<02:00.000>End"
+        val lineSynced = "[00:10.00] Hello world\n[01:00.00] Mid\n[02:00.00] End"
+        val shiftedEnd = "[00:10.00] Hello world\n[01:00.00] Mid\n[02:15.00] End"
+
+        val sigKaraoke = LrcLib.buildCandidateSignature(karaoke, 180, isWordSynced = true)
+        val sigLine = LrcLib.buildCandidateSignature(lineSynced, 180, isWordSynced = false)
+        val sigShiftedEnd = LrcLib.buildCandidateSignature(shiftedEnd, 180, isWordSynced = false)
+
+        assertNotEquals(sigKaraoke, sigLine)
+        assertNotEquals(sigLine, sigShiftedEnd)
     }
 }

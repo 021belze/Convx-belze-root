@@ -43,14 +43,27 @@ object LyricsProviderRegistry {
 
     fun getProviderByName(name: String): LyricsProvider? = providerMap[name]
 
+    private val canonicalNameMap = mapOf(
+        "LrcLib" to "LrcLib",
+        "YouTubeMusic" to "YouTubeMusic",
+        "YouTube Music" to "YouTubeMusic",
+        "YouTubeSubtitle" to "YouTubeSubtitle",
+        "YouTube Subtitle" to "YouTubeSubtitle",
+    )
+
     fun deserializeProviderOrder(orderString: String): List<String> {
-        if (orderString.isBlank()) return getDefaultProviderOrder()
-        val filtered = orderString.split(",").map { it.trim() }.filter { it in providerNames || it in providerMap.keys }
-        return if (filtered.isEmpty()) getDefaultProviderOrder() else filtered
+        val defaults = getDefaultProviderOrder()
+        if (orderString.isBlank()) return defaults
+        val normalized = orderString.split(",")
+            .mapNotNull { canonicalNameMap[it.trim()] }
+            .distinct()
+        if (normalized.isEmpty()) return defaults
+        val missing = defaults.filter { it !in normalized }
+        return normalized + missing
     }
 
     fun serializeProviderOrder(providers: List<String>): String =
-        providers.filter { it in providerNames || it in providerMap.keys }.joinToString(",")
+        providers.mapNotNull { canonicalNameMap[it.trim()] }.distinct().joinToString(",")
 
     fun getDefaultProviderOrder(): List<String> = listOf(
         "LrcLib",

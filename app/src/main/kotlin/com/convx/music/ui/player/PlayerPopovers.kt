@@ -1092,8 +1092,9 @@ fun LyricsOffsetPopoverContent(
     }
 
     fun updateOffset(newOffset: Int) {
+        val maxOffset = com.convx.music.lyrics.LyricsUtils.MAX_LYRICS_OFFSET_MS
         hasPendingEdit = true
-        lyricsOffset = newOffset.coerceIn(-3000, 3000)
+        lyricsOffset = newOffset.coerceIn(-maxOffset, maxOffset)
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1175,8 +1176,9 @@ fun LyricsOffsetPopoverContent(
                 }
             }
 
+            val maxOffsetFloat = com.convx.music.lyrics.LyricsUtils.MAX_LYRICS_OFFSET_MS.toFloat()
             Slider(
-                value = lyricsOffset.toFloat(),
+                value = lyricsOffset.toFloat().coerceIn(-maxOffsetFloat, maxOffsetFloat),
                 onValueChange = { raw ->
                     isDragging = true
                     updateOffset(((raw / 50f).roundToInt() * 50))
@@ -1194,7 +1196,7 @@ fun LyricsOffsetPopoverContent(
                     }
                     hasPendingEdit = false
                 },
-                valueRange = -3000f..3000f,
+                valueRange = -maxOffsetFloat..maxOffsetFloat,
                 colors = popoverSliderColors(),
                 modifier = Modifier.fillMaxWidth(),
             )

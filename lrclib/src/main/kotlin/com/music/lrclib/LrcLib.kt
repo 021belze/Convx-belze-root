@@ -4,22 +4,21 @@ import com.music.lrclib.models.Track
 import com.music.lrclib.models.VariantKind
 import com.music.lrclib.models.albumMatchScore
 import com.music.lrclib.models.artistMatchScore
-import com.music.lrclib.models.bestMatchingFor
+import com.music.lrclib.models.bestMatchingResolvedFor
 import com.music.lrclib.models.computeTempoScaleRatio
 import com.music.lrclib.models.countSyncedVocalLines
 import com.music.lrclib.models.evaluateVariantCompatibility
+import com.music.lrclib.models.extractVocalLines
 import com.music.lrclib.models.firstVocalStartSeconds
 import com.music.lrclib.models.formatVariantTag
 import com.music.lrclib.models.isCompatibleForAutoMatch
 import com.music.lrclib.models.isValidLrcForDuration
 import com.music.lrclib.models.parseArtists
+import com.music.lrclib.models.parseLyricsFileToRichLrc
 import com.music.lrclib.models.parseTrackTitle
 import com.music.lrclib.models.rescaleLrcTimestamps
-import com.music.lrclib.models.resolveLyrics
-import com.music.lrclib.models.timingFingerprint
 import com.music.lrclib.models.titleMatchScore
 import io.ktor.client.HttpClient
-import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -27,29 +26,68 @@ import io.ktor.client.plugins.defaultRequest
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.decodeFromJsonElement
+import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object LrcLib {
+    private const val TOTAL_WAVE_BUDGET_MS = 7_200L
+    private const val MANUAL_CANDIDATE_CAP = 18
+    private val LRC_TIME_TAG_REGEX = Regex("""\[\d{1,3}:\d{2}(?:\.\d{1,3})?\]""")
+    private val LRC_WORD_TAG_REGEX = Regex("""<\d{1,3}:\d{2}(?:\.\d{1,3})?>""")
+
+    private val json = Json {
+        isLenient = true
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
+
+    private data class ExactResponse(
+        val track: Track?,
+        val rateLimited: Boolean = false,
+        val hadNetworkError: Boolean = false,
+    )
+
+    private data class SearchResponse(
+        val tracks: List<Track>,
+        val rateLimited: Boolean = false,
+        val hadNetworkError: Boolean = false,
+    )
+
+    internal fun parseTrackLenient(bodyText: String): Track? =
+        runCatching { json.decodeFromString<Track>(bodyText) }.getOrNull()
+
+    internal fun parseTrackListLenient(bodyText: String): List<Track> {
+        val element = runCatching { json.parseToJsonElement(bodyText) }.getOrNull() ?: return emptyList()
+        val array = element as? JsonArray ?: return emptyList()
+        return array.mapNotNull { item ->
+            runCatching { json.decodeFromJsonElement<Track>(item) }.getOrNull()
+        }
+    }
+
     private val client by lazy {
         HttpClient(OkHttp) {
             install(HttpTimeout) {
-                connectTimeoutMillis = 5_000
-                requestTimeoutMillis = 8_000
+                connectTimeoutMillis = 3_000
+                socketTimeoutMillis = 3_500
+                requestTimeoutMillis = 4_000
             }
 
             install(ContentNegotiation) {
-                json(
-                    Json {
-                        isLenient = true
-                        ignoreUnknownKeys = true
-                    },
-                )
+                json(json)
             }
 
             defaultRequest {
@@ -61,46 +99,71 @@ object LrcLib {
         }
     }
 
-    private suspend fun queryExactLyrics(
+    private suspend fun queryExactLyricsWithStatus(
         trackName: String,
         artistName: String,
         duration: Int,
         albumName: String? = null,
-    ): Track? = runCatching {
+    ): ExactResponse = try {
         val response = client.get("/api/get") {
             parameter("track_name", trackName)
             parameter("artist_name", artistName)
             if (duration > 0) parameter("duration", duration)
             if (!albumName.isNullOrBlank()) parameter("album_name", albumName)
         }
-        if (response.status == HttpStatusCode.OK) {
-            response.body<Track>()
-        } else {
-            null
+        when {
+            response.status == HttpStatusCode.OK ->
+                ExactResponse(track = parseTrackLenient(response.bodyAsText()))
+            response.status == HttpStatusCode.TooManyRequests ->
+                ExactResponse(track = null, rateLimited = true, hadNetworkError = true)
+            response.status.value >= 500 ->
+                ExactResponse(track = null, hadNetworkError = true)
+            else ->
+                ExactResponse(track = null)
         }
-    }.getOrNull()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        ExactResponse(track = null, hadNetworkError = true)
+    }
 
-    private suspend fun queryLyricsWithParams(
+    private suspend fun queryLyricsWithParamsWithStatus(
         trackName: String? = null,
         artistName: String? = null,
         albumName: String? = null,
         query: String? = null,
-    ): List<Track> = runCatching {
+    ): SearchResponse = try {
         val response = client.get("/api/search") {
             if (query != null) parameter("q", query)
             if (trackName != null) parameter("track_name", trackName)
             if (artistName != null) parameter("artist_name", artistName)
             if (albumName != null) parameter("album_name", albumName)
         }
-        if (response.status == HttpStatusCode.OK) {
-            response.body<List<Track>>()
-        } else {
-            emptyList()
+        when {
+            response.status == HttpStatusCode.OK ->
+                SearchResponse(tracks = parseTrackListLenient(response.bodyAsText()))
+            response.status == HttpStatusCode.TooManyRequests ->
+                SearchResponse(tracks = emptyList(), rateLimited = true, hadNetworkError = true)
+            response.status.value >= 500 ->
+                SearchResponse(tracks = emptyList(), hadNetworkError = true)
+            else ->
+                SearchResponse(tracks = emptyList())
         }
-    }.getOrDefault(emptyList())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        SearchResponse(tracks = emptyList(), hadNetworkError = true)
+    }
+
+    private suspend fun queryLyricsWithParams(
+        trackName: String? = null,
+        artistName: String? = null,
+        albumName: String? = null,
+        query: String? = null,
+    ): List<Track> = queryLyricsWithParamsWithStatus(trackName, artistName, albumName, query).tracks
 
     private fun Track.hasAnyLyrics(): Boolean =
-        hasWordSync || lyricsfile != null || syncedLyrics != null || plainLyrics != null
+        hasWordSync || !lyricsfile.isNullOrBlank() || !syncedLyrics.isNullOrBlank() || !plainLyrics.isNullOrBlank()
 
     private suspend fun queryLyrics(
         artist: String,
@@ -170,73 +233,146 @@ object LrcLib {
         artist: String,
         duration: Int,
         album: String? = null,
-    ) = runCatching {
+    ): Result<String> = try {
         val parsedTitle = parseTrackTitle(title)
         if (VariantKind.INSTRUMENTAL in parsedTitle.variants) {
-            throw IllegalStateException("Instrumental track")
-        }
-        val parsedArtists = parseArtists(artist)
-        val queryTitle = parsedTitle.queryTitleWithVariant
-        val fullArtist = parsedArtists.fullQuery
-        val primaryArtist = parsedArtists.primaryQuery
-
-        val exactPrimary = if (fullArtist.isNotBlank()) {
-            (queryExactLyrics(queryTitle, fullArtist, duration, album)
-                ?: if (!album.isNullOrBlank()) queryExactLyrics(queryTitle, fullArtist, duration, null) else null
-                ?: if (primaryArtist != fullArtist) queryExactLyrics(queryTitle, primaryArtist, duration, album) else null)
-                ?.takeIf { it.isCompatibleForAutoMatch(title, artist, duration, album) }
+            Result.failure(IllegalStateException("Instrumental track"))
         } else {
-            null
-        }
-        val exactWordSynced = exactPrimary?.takeIf { it.hasWordSync }?.resolveLyrics(duration)
-        val exactAlbumMatches = album.isNullOrBlank() || albumMatchScore(album, exactPrimary?.albumName) >= 0.75
-        val exactDurationDiff = if (duration > 0 && (exactPrimary?.duration ?: 0.0) > 0.0) {
-            abs(exactPrimary!!.duration.roundToInt() - duration)
-        } else {
-            99
-        }
-        if (exactWordSynced != null && exactWordSynced.contains("<") && exactDurationDiff <= 1 && exactAlbumMatches) {
-            return@runCatching exactWordSynced
-        }
+            val startNs = System.nanoTime()
+            val parsedArtists = parseArtists(artist)
+            val queryTitle = parsedTitle.queryTitleWithVariant
+            val fullArtist = parsedArtists.fullQuery
+            val primaryArtist = parsedArtists.primaryQuery
+            val rawTitle = title.trim()
+            val rawArtist = artist.trim()
 
-        val exactRaw = if (exactPrimary == null && fullArtist.isNotBlank() &&
-            (queryTitle != title.trim() || fullArtist != artist.trim())
-        ) {
-            queryExactLyrics(title.trim(), artist.trim(), duration, null)
-                ?.takeIf { it.isCompatibleForAutoMatch(title, artist, duration, album) }
-        } else {
-            null
-        }
-
-        val exactTracks = listOfNotNull(exactPrimary, exactRaw)
-        val searchTracks = queryLyrics(artist, title, album, duration)
-
-        val candidatePool = (exactTracks + searchTracks).distinctBy { it.id }
-
-        val res = candidatePool.bestMatchingFor(duration, title, artist, album)
-            ?.resolveLyrics(duration)
-            ?.let(LrcLib::Lyrics)
-
-        if (res != null) {
-            return@runCatching res.text
-        }
-
-        val isTempoVariant = VariantKind.SLOWED in parsedTitle.variants || VariantKind.SPED_UP in parsedTitle.variants
-        if (duration > 0 && isTempoVariant && parsedTitle.baseTitle.isNotBlank()) {
-            val autoTempo = buildAutoTempoCandidate(candidatePool, title, artist, duration, album)
-                ?: run {
-                    val originalPool = queryLyricsWithParams(
-                        trackName = parsedTitle.baseTitle,
-                        artistName = primaryArtist.takeIf { it.isNotBlank() },
-                    ).filter { it.hasAnyLyrics() }
-                    buildAutoTempoCandidate(originalPool, title, artist, duration, album)
+            // Wave 1 (2 parallel requests, 1 RTT): /api/get + /api/search(albumName = null)
+            // Always gathers search consensus alongside exact match so /api/get never bypasses consensus.
+            val (exact1, search1) = coroutineScope {
+                val exactDef = async {
+                    if (fullArtist.isNotBlank()) {
+                        queryExactLyricsWithStatus(queryTitle, fullArtist, duration, album)
+                    } else {
+                        ExactResponse(null)
+                    }
                 }
-            if (autoTempo != null) {
-                return@runCatching autoTempo.lyrics
+                val searchDef = async {
+                    queryLyricsWithParamsWithStatus(
+                        trackName = queryTitle,
+                        artistName = primaryArtist.takeIf { it.isNotBlank() },
+                        albumName = null,
+                    )
+                }
+                exactDef.await() to searchDef.await()
+            }
+
+            var rateLimited = exact1.rateLimited || search1.rateLimited
+            var hadNetworkError = exact1.hadNetworkError || search1.hadNetworkError
+            val wave1Pool = (listOfNotNull(exact1.track) + search1.tracks.filter { it.hasAnyLyrics() })
+                .distinctBy { it.id }
+
+            val wave1Winner = wave1Pool.bestMatchingResolvedFor(duration, title, artist, album)
+            if (wave1Winner != null && LRC_TIME_TAG_REGEX.containsMatchIn(wave1Winner.second)) {
+                Result.success(wave1Winner.second)
+            } else {
+                var candidatePool = wave1Pool
+                var queriedBaseTitle = parsedTitle.baseTitle == queryTitle
+
+                // Wave 2 (conditional, max 3 deduplicated requests within remaining <= 7.2s budget, skipped on HTTP 429)
+                val remainingMs = TOTAL_WAVE_BUDGET_MS - (System.nanoTime() - startNs) / 1_000_000L
+                if (!rateLimited && remainingMs >= 800L) {
+                    val wave2Tasks = mutableListOf<suspend () -> SearchResponse>()
+                    if (parsedTitle.baseTitle.isNotBlank() && parsedTitle.baseTitle != queryTitle) {
+                        queriedBaseTitle = true
+                        wave2Tasks += {
+                            queryLyricsWithParamsWithStatus(
+                                trackName = parsedTitle.baseTitle,
+                                artistName = primaryArtist.takeIf { it.isNotBlank() },
+                                albumName = null,
+                            )
+                        }
+                    }
+                    val combinedQuery = "$primaryArtist $queryTitle".trim()
+                    if (combinedQuery.isNotBlank()) {
+                        wave2Tasks += { queryLyricsWithParamsWithStatus(query = combinedQuery) }
+                    }
+                    if (fullArtist.isNotBlank() && (queryTitle != rawTitle || fullArtist != rawArtist)) {
+                        wave2Tasks += {
+                            val r = queryExactLyricsWithStatus(rawTitle, rawArtist, duration, null)
+                            SearchResponse(listOfNotNull(r.track), r.rateLimited, r.hadNetworkError)
+                        }
+                    } else if (!album.isNullOrBlank()) {
+                        wave2Tasks += {
+                            queryLyricsWithParamsWithStatus(
+                                trackName = queryTitle,
+                                artistName = primaryArtist.takeIf { it.isNotBlank() },
+                                albumName = album,
+                            )
+                        }
+                    }
+
+                    val limitedTasks = wave2Tasks.take(3)
+                    if (limitedTasks.isNotEmpty()) {
+                        val wave2Responses = withTimeoutOrNull(remainingMs) {
+                            coroutineScope {
+                                limitedTasks.map { task -> async { task() } }.awaitAll()
+                            }
+                        }
+                        if (wave2Responses == null) {
+                            hadNetworkError = true
+                        } else {
+                            if (wave2Responses.any { it.rateLimited }) rateLimited = true
+                            if (wave2Responses.any { it.hadNetworkError }) hadNetworkError = true
+                            val extraTracks = wave2Responses.flatMap { it.tracks }.filter { it.hasAnyLyrics() }
+                            if (extraTracks.isNotEmpty()) {
+                                candidatePool = (candidatePool + extraTracks).distinctBy { it.id }
+                            }
+                        }
+                    }
+                }
+
+                val winner = candidatePool.bestMatchingResolvedFor(duration, title, artist, album)
+                if (winner != null) {
+                    Result.success(winner.second)
+                } else {
+                    val isTempoVariant = VariantKind.SLOWED in parsedTitle.variants || VariantKind.SPED_UP in parsedTitle.variants
+                    val autoTempo = if (duration > 0 && isTempoVariant && parsedTitle.baseTitle.isNotBlank()) {
+                        buildAutoTempoCandidate(candidatePool, title, artist, duration, album)
+                            ?: run {
+                                val rem = TOTAL_WAVE_BUDGET_MS - (System.nanoTime() - startNs) / 1_000_000L
+                                if (!queriedBaseTitle && !rateLimited && rem >= 800L) {
+                                    val resp = withTimeoutOrNull(rem) {
+                                        queryLyricsWithParamsWithStatus(
+                                            trackName = parsedTitle.baseTitle,
+                                            artistName = primaryArtist.takeIf { it.isNotBlank() },
+                                        )
+                                    }
+                                    if (resp == null || resp.hadNetworkError) hadNetworkError = true
+                                    if (resp?.rateLimited == true) rateLimited = true
+                                    resp?.tracks?.filter { it.hasAnyLyrics() }?.let { origPool ->
+                                        buildAutoTempoCandidate(origPool, title, artist, duration, album)
+                                    }
+                                } else {
+                                    null
+                                }
+                            }
+                    } else {
+                        null
+                    }
+
+                    when {
+                        autoTempo != null -> Result.success(autoTempo.lyrics)
+                        rateLimited -> Result.failure(IOException("LrcLib rate limited (HTTP 429)"))
+                        hadNetworkError -> Result.failure(IOException("LrcLib transient network error"))
+                        else -> Result.failure(IllegalStateException("Lyrics unavailable"))
+                    }
+                }
             }
         }
-
-        throw IllegalStateException("Lyrics unavailable")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     data class LrcLibCandidate(
@@ -276,11 +412,17 @@ object LrcLib {
             }
             val origDuration = track.duration.roundToInt()
             val ratio = computeTempoScaleRatio(parsedTitle.variants, duration, origDuration) ?: return@mapNotNull null
-            val rawSynced = track.syncedLyrics?.takeIf { it.isNotBlank() && countSyncedVocalLines(it) >= 8 }
-                ?: return@mapNotNull null
+            val rawSynced = (
+                parseLyricsFileToRichLrc(track.lyricsfile)?.takeIf {
+                    countSyncedVocalLines(it) >= 8 && isValidLrcForDuration(it, origDuration)
+                } ?: track.syncedLyrics?.takeIf {
+                    it.isNotBlank() && countSyncedVocalLines(it) >= 8 && isValidLrcForDuration(it, origDuration)
+                }
+                ) ?: return@mapNotNull null
             val rescaled = rescaleLrcTimestamps(rawSynced, ratio)
+            if (!isValidLrcForDuration(rescaled, duration)) return@mapNotNull null
             val albumBonus = if (albumMatchScore(album, track.albumName) >= 0.75) 2.0 else 0.0
-            val wordBonus = if (rescaled.contains('<')) 1.0 else 0.0
+            val wordBonus = if (LRC_WORD_TAG_REGEX.containsMatchIn(rescaled)) 1.0 else 0.0
             Triple(track, rescaled, albumBonus + wordBonus)
         }.maxByOrNull { it.third } ?: return null
 
@@ -291,7 +433,7 @@ object LrcLib {
             artistName = sourceTrack.artistName,
             albumName = sourceTrack.albumName,
             durationSeconds = duration,
-            isWordSynced = rescaled.contains('<'),
+            isWordSynced = LRC_WORD_TAG_REGEX.containsMatchIn(rescaled),
             isSynced = true,
             firstVocalSeconds = firstVocalStartSeconds(rescaled),
             variantTag = formatVariantTag(parsedTitle.variants),
@@ -311,6 +453,26 @@ object LrcLib {
         }
     }
 
+    internal fun buildCandidateSignature(
+        lyricsText: String,
+        trackDurationSec: Int,
+        isWordSynced: Boolean,
+    ): String {
+        val isSynced = LRC_TIME_TAG_REGEX.containsMatchIn(lyricsText)
+        if (!isSynced) {
+            return "plain:" + lyricsText.take(60).filter { it.isLetterOrDigit() }.lowercase()
+        }
+        val vocalLines = extractVocalLines(lyricsText)
+        val startBucket = ((vocalLines.firstOrNull()?.first ?: 0.0) / 0.4).toInt()
+        val midBucket = ((vocalLines.getOrNull(vocalLines.size / 2)?.first ?: 0.0) / 0.5).toInt()
+        val endBucket = ((vocalLines.lastOrNull()?.first ?: 0.0) / 0.5).toInt()
+        val firstAlpha = (vocalLines.firstOrNull()?.second ?: "")
+            .filter { it.isLetterOrDigit() }
+            .lowercase()
+            .take(16)
+        return "sync:$isWordSynced:$trackDurationSec:$startBucket:$midBucket:$endBucket:$firstAlpha"
+    }
+
     suspend fun getAllLyricsCandidates(
         title: String,
         artist: String,
@@ -325,55 +487,107 @@ object LrcLib {
         val queryArtist = parsedArtists.primaryQuery
         val isTempoVariant = VariantKind.SLOWED in parsedTitle.variants || VariantKind.SPED_UP in parsedTitle.variants
 
-        val exactTrack = if (parsedArtists.fullQuery.isNotBlank()) {
-            queryExactLyrics(queryTitle, parsedArtists.fullQuery, duration, album)
-                ?: (if (!album.isNullOrBlank()) queryExactLyrics(queryTitle, parsedArtists.fullQuery, duration, null) else null)
-                ?: (if (queryTitle != rawTitle || parsedArtists.fullQuery != artist.trim()) {
-                    queryExactLyrics(rawTitle, artist.trim(), duration, null)
-                } else null)
-        } else {
-            null
+        // Bounded parallel deduplicated queries without albumName short-circuiting
+        val initialTasks = mutableListOf<suspend () -> SearchResponse>()
+        if (parsedArtists.fullQuery.isNotBlank()) {
+            initialTasks += {
+                val r = queryExactLyricsWithStatus(queryTitle, parsedArtists.fullQuery, duration, null)
+                SearchResponse(listOfNotNull(r.track), r.rateLimited, r.hadNetworkError)
+            }
         }
-        val tracks = queryLyrics(artist, title, album, duration)
-        val rawExtraTracks = if (rawTitle.isNotEmpty() && rawTitle != queryTitle) {
-            queryLyricsWithParams(query = "$queryArtist $rawTitle".trim()).filter { it.hasAnyLyrics() }
-        } else {
-            emptyList()
-        }
-        val baseTempoTracks = if (isTempoVariant && parsedTitle.baseTitle.isNotBlank() && parsedTitle.baseTitle != queryTitle) {
-            queryLyricsWithParams(
-                trackName = parsedTitle.baseTitle,
+        initialTasks += {
+            queryLyricsWithParamsWithStatus(
+                trackName = queryTitle,
                 artistName = queryArtist.takeIf { it.isNotBlank() },
-            ).filter { it.hasAnyLyrics() }
+                albumName = null,
+            )
+        }
+        if (parsedTitle.baseTitle.isNotBlank() && parsedTitle.baseTitle != queryTitle) {
+            initialTasks += {
+                queryLyricsWithParamsWithStatus(
+                    trackName = parsedTitle.baseTitle,
+                    artistName = queryArtist.takeIf { it.isNotBlank() },
+                    albumName = null,
+                )
+            }
+        }
+        if (rawTitle.isNotEmpty() && rawTitle != queryTitle) {
+            initialTasks += {
+                queryLyricsWithParamsWithStatus(query = "$queryArtist $rawTitle".trim())
+            }
+        }
+
+        val initialResponses = coroutineScope {
+            initialTasks.map { task -> async { task() } }.awaitAll()
+        }
+        var rateLimited = initialResponses.any { it.rateLimited }
+        var hadNetworkError = initialResponses.any { it.hadNetworkError }
+        val initialPool = initialResponses.flatMap { it.tracks }.filter { it.hasAnyLyrics() }.distinctBy { it.id }
+
+        val extraCombined = if (!rateLimited && initialPool.size < 4) {
+            val combinedQuery = "$queryArtist $queryTitle".trim()
+            if (combinedQuery.isNotBlank()) {
+                val extraResp = queryLyricsWithParamsWithStatus(query = combinedQuery)
+                if (extraResp.rateLimited) rateLimited = true
+                if (extraResp.hadNetworkError) hadNetworkError = true
+                extraResp.tracks.filter { it.hasAnyLyrics() }
+            } else {
+                emptyList()
+            }
         } else {
             emptyList()
         }
-        val candidatePool = (listOfNotNull(exactTrack) + tracks + rawExtraTracks + baseTempoTracks).distinctBy { it.id }
 
-        val validCandidates = candidatePool.filter { track ->
+        val candidatePool = (initialPool + extraCombined).distinctBy { it.id }
+
+        data class ResolvedForm(
+            val lyrics: String,
+            val isWordSynced: Boolean,
+            val isSynced: Boolean,
+        )
+
+        fun resolveManualForms(track: Track): List<ResolvedForm> {
+            val trackDur = track.duration.roundToInt()
+            val forms = mutableListOf<ResolvedForm>()
+            val wordSynced = parseLyricsFileToRichLrc(track.lyricsfile)
+                ?.takeIf { isValidLrcForDuration(it, trackDur) }
+            if (wordSynced != null) {
+                forms += ResolvedForm(wordSynced, isWordSynced = true, isSynced = true)
+            }
+            val lineSynced = track.syncedLyrics
+                ?.takeIf { it.isNotBlank() && isValidLrcForDuration(it, trackDur) }
+            if (lineSynced != null) {
+                forms += ResolvedForm(
+                    lyrics = lineSynced,
+                    isWordSynced = LRC_WORD_TAG_REGEX.containsMatchIn(lineSynced),
+                    isSynced = LRC_TIME_TAG_REGEX.containsMatchIn(lineSynced),
+                )
+            }
+            if (forms.isEmpty()) {
+                val plain = track.plainLyrics?.takeIf { it.isNotBlank() }
+                if (plain != null) {
+                    forms += ResolvedForm(plain, isWordSynced = false, isSynced = false)
+                }
+            }
+            return forms
+        }
+
+        val validCandidates = candidatePool.mapNotNull { track ->
             val candTitle = parseTrackTitle(track.trackName)
             val titleScore = titleMatchScore(parsedTitle, candTitle)
             val fallbackSim = calculateStringSimilarity(parsedTitle.baseTitle, candTitle.baseTitle)
-            if (maxOf(titleScore, fallbackSim) < 0.45) return@filter false
+            if (maxOf(titleScore, fallbackSim) < 0.45) return@mapNotNull null
 
-            if (duration > 0 && track.duration > 0.0) {
-                val diff = abs(track.duration.roundToInt() - duration)
-                if (diff > 90) return@filter false
-            }
-
-            if (track.syncedLyrics != null && !isValidLrcForDuration(track.syncedLyrics, duration)) {
-                return@filter false
-            }
-
-            track.hasAnyLyrics()
+            val forms = resolveManualForms(track)
+            if (forms.isEmpty()) return@mapNotNull null
+            track to forms
         }
 
-        val sortedTracks = validCandidates.sortedByDescending { track ->
+        val sortedTracks = validCandidates.sortedByDescending { (track, forms) ->
             var score = 0.0
-            val resolved = track.resolveLyrics(duration)
-            if (resolved?.contains("<") == true) {
+            if (forms.any { it.isWordSynced }) {
                 score += 18.0
-            } else if (track.syncedLyrics != null && isValidLrcForDuration(track.syncedLyrics, duration)) {
+            } else if (forms.any { it.isSynced }) {
                 score += 14.0
             }
 
@@ -385,7 +599,7 @@ object LrcLib {
                 score += 2.0
             }
             if (diff != null) {
-                score += maxOf(0.0, (90 - diff) * 0.12)
+                score += if (diff > 90) -12.0 else maxOf(0.0, (90 - diff) * 0.12)
             }
 
             val titleSim = maxOf(
@@ -404,46 +618,46 @@ object LrcLib {
         var count = 0
         var hasMatchingTempoSynced = false
 
-        for (track in sortedTracks) {
-            currentCoroutineContext().ensureActive()
-            if (count >= 12) break
+        outer@ for ((track, forms) in sortedTracks) {
+            for (form in forms) {
+                currentCoroutineContext().ensureActive()
+                if (count >= MANUAL_CANDIDATE_CAP) break@outer
 
-            val lyricsText = track.resolveLyrics(duration)
-            if (lyricsText.isNullOrBlank()) continue
-
-            val signature = if (lyricsText.startsWith("[")) {
-                val startBucket = ((firstVocalStartSeconds(lyricsText) ?: 0.0) / 0.4).toInt()
-                val firstAlpha = lyricsText.substringAfter(']').filter { it.isLetterOrDigit() }.lowercase().take(16)
-                "sync:${lyricsText.contains('<')}:${track.duration.roundToInt()}:$startBucket:$firstAlpha"
-            } else {
-                "plain:" + lyricsText.take(60).filter { it.isLetterOrDigit() }.lowercase()
-            }
-            if (seenLyrics.add(signature)) {
-                count++
-                val candTitle = parseTrackTitle(track.trackName)
-                val isSynced = lyricsText.startsWith("[")
-                if (isSynced && isTempoVariant && parsedTitle.variants.any { it in candTitle.variants }) {
-                    hasMatchingTempoSynced = true
-                }
-                callback(
-                    LrcLibCandidate(
-                        lyrics = lyricsText,
-                        trackName = track.trackName,
-                        artistName = track.artistName,
-                        albumName = track.albumName,
-                        durationSeconds = track.duration.roundToInt().takeIf { it > 0 },
-                        isWordSynced = lyricsText.contains("<"),
-                        isSynced = isSynced,
-                        firstVocalSeconds = if (isSynced) firstVocalStartSeconds(lyricsText) else null,
-                        variantTag = formatVariantTag(candTitle.variants),
-                        isAutoTempo = false,
+                val trackDur = track.duration.roundToInt()
+                val signature = buildCandidateSignature(form.lyrics, trackDur, form.isWordSynced)
+                if (seenLyrics.add(signature)) {
+                    count++
+                    val candTitle = parseTrackTitle(track.trackName)
+                    if (form.isSynced && isTempoVariant && parsedTitle.variants.any { it in candTitle.variants }) {
+                        hasMatchingTempoSynced = true
+                    }
+                    callback(
+                        LrcLibCandidate(
+                            lyrics = form.lyrics,
+                            trackName = track.trackName,
+                            artistName = track.artistName,
+                            albumName = track.albumName,
+                            durationSeconds = trackDur.takeIf { it > 0 },
+                            isWordSynced = form.isWordSynced,
+                            isSynced = form.isSynced,
+                            firstVocalSeconds = if (form.isSynced) firstVocalStartSeconds(form.lyrics) else null,
+                            variantTag = formatVariantTag(candTitle.variants),
+                            isAutoTempo = false,
+                        )
                     )
-                )
+                }
             }
         }
 
-        if (isTempoVariant && !hasMatchingTempoSynced && duration > 0 && count < 12) {
+        if (isTempoVariant && !hasMatchingTempoSynced && duration > 0) {
             buildAutoTempoCandidate(candidatePool, title, artist, duration, album)?.let { callback(it) }
+        }
+
+        if (rateLimited) {
+            throw IOException("LrcLib rate limited (HTTP 429)")
+        }
+        if (hadNetworkError) {
+            throw IOException("LrcLib transient network error")
         }
     }
 
@@ -490,8 +704,12 @@ object LrcLib {
     suspend fun lyrics(
         artist: String,
         title: String,
-    ) = runCatching {
-        queryLyrics(artist = artist, title = title, album = null)
+    ): Result<List<Track>> = try {
+        Result.success(queryLyrics(artist = artist, title = title, album = null))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     @JvmInline
