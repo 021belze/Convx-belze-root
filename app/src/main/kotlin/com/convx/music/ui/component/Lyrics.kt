@@ -692,19 +692,29 @@ fun Lyrics(
     // Adaptive text color matching Player background luminance so Light Mode stays legible.
     val (appTextColorInt) = rememberPreference(com.convx.music.constants.AppTextColorKey, defaultValue = 0)
     val staticColor by rememberPreference(com.convx.music.constants.PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt())
+    val customGradientColorsRaw by rememberPreference(com.convx.music.constants.PlayerGradientStopsKey, defaultValue = "")
     val staticColorLuminance = remember(staticColor) {
         val c = android.graphics.Color.valueOf(staticColor)
         0.2126f * c.red() + 0.7152f * c.green() + 0.0722f * c.blue()
     }
+    val customGradientIsLight = remember(customGradientColorsRaw) {
+        com.convx.music.ui.theme.isGradientLight(com.convx.music.ui.theme.decodeGradientStops(customGradientColorsRaw))
+    }
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val backdropIsLight = com.convx.music.ui.theme.isPlayerBackdropLight(
+        playerBackground = playerBackground,
+        useDarkTheme = isDarkSurface,
+        staticColorLuminance = staticColorLuminance,
+        customGradientIsLight = customGradientIsLight,
+    )
     val glowAccent = when (playerBackground) {
         PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.primary.takeIf { it != Color.White } ?: Color(0xFF81D4FA)
     }
-    val expressiveAccent = when (playerBackground) {
-        PlayerBackgroundStyle.DEFAULT ->
+    val expressiveAccent = when {
+        playerBackground == PlayerBackgroundStyle.DEFAULT ->
             if (appTextColorInt != 0) Color(appTextColorInt) else MaterialTheme.colorScheme.onBackground
-        PlayerBackgroundStyle.STATIC ->
-            if (staticColorLuminance > 0.4f) Color(0xFF1C1C1E) else Color.White
+        backdropIsLight -> Color(0xFF1C1C1E)
         else -> Color.White
     }
     val textColor = expressiveAccent
@@ -2132,7 +2142,7 @@ fun Lyrics(
     }
 
     if (showLyrics && !isSelectionModeActive) {
-        val darkGlass = playerBackground != PlayerBackgroundStyle.DEFAULT || MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val darkGlass = !backdropIsLight
 
         if (onToggleLyricsExpanded != null) {
             Box(

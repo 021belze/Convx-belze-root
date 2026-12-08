@@ -97,6 +97,7 @@ import com.convx.music.ui.component.GlassStyle
 import com.convx.music.ui.component.ColorPickerDialog
 import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.GlassEffectConfig
+import com.convx.music.ui.component.glassContentColorFor
 import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalAppleMusicUi
 import com.convx.music.ui.screens.Screens
@@ -277,6 +278,16 @@ fun GlassEffectSettings(
     // Live sample of the dials below. Built from the in-screen values rather than
     // LocalGlassEffectConfig so it updates as the user drags, without waiting for
     // the app-wide config to round-trip through DataStore.
+    val resolvedPreviewTint = if (surfaceTintColorInt == 0) Color.Unspecified else Color(surfaceTintColorInt)
+    val previewTextColor = if (adaptiveContrast || textColorInt == 0) {
+        if (adaptiveContrast) {
+            glassContentColorFor(MaterialTheme.colorScheme.surface, resolvedPreviewTint, surfaceOpacity)
+        } else {
+            adaptiveTextColor
+        }
+    } else {
+        Color(textColorInt)
+    }
     val previewConfig = GlassEffectConfig(
         vibrancy = vibrancy,
         blurRadius = blurRadius,
@@ -284,9 +295,9 @@ fun GlassEffectSettings(
         lensAmount = lensAmount,
         chromaticAberration = chromaticAberration,
         depthEffect = depthEffect,
-        surfaceTintColor = if (surfaceTintColorInt == 0) Color.Unspecified else Color(surfaceTintColorInt),
+        surfaceTintColor = resolvedPreviewTint,
         surfaceOpacity = surfaceOpacity,
-        textColor = textColor,
+        textColor = previewTextColor,
         style = glassStyle,
         puckColor = if (puckColorInt == 0) Color.Unspecified else Color(puckColorInt),
         puckOpacity = puckOpacity,
@@ -849,7 +860,6 @@ fun GlassEffectSettings(
         DefaultDialog(
             onDismiss = { showGlassStyleDialog = false },
             buttons = {
-                Spacer(modifier = Modifier.width(8.dp))
                 TextButton(onClick = { showGlassStyleDialog = false }) { Text(stringResource(android.R.string.cancel)) }
             }
         ) {
@@ -1145,12 +1155,12 @@ private fun GlassLivePreview(
                                     screen.icon(appleMusicUi)
                                 ),
                                 contentDescription = null,
-                                tint = if (selected) config.textColor else Color.White,
+                                tint = if (selected) config.textColor else config.textColor.copy(alpha = 0.72f),
                                 modifier = Modifier.size(30.dp),
                             )
                             Text(
                                 text = stringResource(screen.titleId),
-                                color = if (selected) config.textColor else Color.White,
+                                color = if (selected) config.textColor else config.textColor.copy(alpha = 0.72f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontSize = 10.sp,

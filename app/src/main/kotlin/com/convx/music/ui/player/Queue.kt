@@ -1949,11 +1949,29 @@ private fun PlayerQueueButton(
                 // white-on-photo too, so without a clear alpha drop the "off"
                 // state was indistinguishable from "active" at this icon size —
                 // the filled-vs-outlined button background was the only tell.
-                when (playerBackground) {
-                    PlayerBackgroundStyle.BLUR, PlayerBackgroundStyle.GRADIENT, PlayerBackgroundStyle.GLOW_ANIMATED, PlayerBackgroundStyle.APPLE_MUSIC, PlayerBackgroundStyle.LIVE_MESH, PlayerBackgroundStyle.STATIC, PlayerBackgroundStyle.CUSTOM_GRADIENT ->
-                        Color.White.copy(alpha = 0.55f)
-                    PlayerBackgroundStyle.DEFAULT ->
+                val staticColor by rememberPreference(com.convx.music.constants.PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt())
+                val customGradientRaw by rememberPreference(com.convx.music.constants.PlayerGradientStopsKey, defaultValue = "")
+                val staticLum = remember(staticColor) {
+                    val c = android.graphics.Color.valueOf(staticColor)
+                    0.2126f * c.red() + 0.7152f * c.green() + 0.0722f * c.blue()
+                }
+                val customGradientIsLight = remember(customGradientRaw) {
+                    com.convx.music.ui.theme.isGradientLight(com.convx.music.ui.theme.decodeGradientStops(customGradientRaw))
+                }
+                val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                val backdropIsLight = com.convx.music.ui.theme.isPlayerBackdropLight(
+                    playerBackground = playerBackground,
+                    useDarkTheme = isDarkSurface,
+                    staticColorLuminance = staticLum,
+                    customGradientIsLight = customGradientIsLight,
+                )
+                when {
+                    playerBackground == PlayerBackgroundStyle.DEFAULT ->
                         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    backdropIsLight ->
+                        Color(0xFF1C1C1E).copy(alpha = 0.55f)
+                    else ->
+                        Color.White.copy(alpha = 0.55f)
                 }
             }
             val finalTint = if (enabled) baseTint else baseTint.copy(alpha = 0.5f)

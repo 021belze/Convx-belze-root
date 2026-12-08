@@ -123,7 +123,6 @@ fun CanvasArtworkPlayer(
     onReady: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val downloadUtil = LocalDownloadUtil.current
     val primary = primaryUrl?.takeIf { it.isNotBlank() }
     val fallback = fallbackUrl?.takeIf { it.isNotBlank() }
     val initial = primary ?: fallback ?: return
@@ -156,18 +155,12 @@ fun CanvasArtworkPlayer(
 
     val okHttpClient = remember { SharedCanvasHttpClient.get() }
     val mediaSourceFactory =
-        remember(okHttpClient, downloadUtil) {
+        remember(okHttpClient) {
             DefaultMediaSourceFactory(
-                CacheDataSource.Factory()
-                    .setCache(downloadUtil.downloadCache)
-                    .setUpstreamDataSourceFactory(
-                        DefaultDataSource.Factory(
-                            context,
-                            OkHttpDataSource.Factory(okHttpClient),
-                        ),
-                    )
-                    .setCacheWriteDataSinkFactory(null)
-                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR),
+                DefaultDataSource.Factory(
+                    context,
+                    OkHttpDataSource.Factory(okHttpClient),
+                ),
             )
         }
     val exoPlayer =
@@ -255,15 +248,6 @@ fun CanvasArtworkPlayer(
             MediaItem.Builder()
                 .setUri(normalized)
                 .setMimeType(mimeType)
-                .apply {
-                    // Same key DownloadUtil.kt pre-caches this canvas video
-                    // under — without it CacheDataSource has no way to find
-                    // an already-downloaded copy and always hits the network.
-                    // Avoid colliding multi-segment HLS manifests under one key.
-                    if (!mediaId.isNullOrBlank() && mimeType != MimeTypes.APPLICATION_M3U8) {
-                        setCustomCacheKey("$mediaId#canvas")
-                    }
-                }
                 .build()
 
         exoPlayer.stop()

@@ -615,7 +615,7 @@ fun ContentSettings(
     }
 
     if (showTopLengthDialog) {
-        var tempLength by rememberSaveable { mutableFloatStateOf(lengthTop.toFloat()) }
+        var tempLength by rememberSaveable { mutableFloatStateOf((lengthTop.toFloatOrNull() ?: 50f).coerceIn(1f, 100f)) }
 
         AlertDialog(
             onDismissRequest = { showTopLengthDialog = false },

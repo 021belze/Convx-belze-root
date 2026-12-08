@@ -58,9 +58,6 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInRoot
-import kotlin.math.abs
 import java.net.URLEncoder
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -139,7 +136,7 @@ fun SuggestionsTabContent(
                             viewModel.playTrack(track, playerConnection)
                         },
                         onMoreClick = {
-                            val code = if (regionCode == "system") java.util.Locale.getDefault().country.lowercase() else regionCode.lowercase()
+                            val code = (if (regionCode == "system") java.util.Locale.getDefault().country.lowercase() else regionCode.lowercase()).ifBlank { "us" }
                             uriHandler.openUri("https://music.apple.com/$code/charts")
                         }
                     )
@@ -167,7 +164,7 @@ fun SuggestionsTabContent(
                             viewModel.navigateToAlbum(album, navController, onDismiss)
                         },
                         onMoreClick = {
-                            val code = if (regionCode == "system") java.util.Locale.getDefault().country.lowercase() else regionCode.lowercase()
+                            val code = (if (regionCode == "system") java.util.Locale.getDefault().country.lowercase() else regionCode.lowercase()).ifBlank { "us" }
                             uriHandler.openUri("https://music.apple.com/$code/charts/albums")
                         }
                     )
@@ -183,7 +180,7 @@ fun SuggestionsTabContent(
                             viewModel.playVideo(video, playerConnection)
                         },
                         onMoreClick = {
-                            val code = if (regionCode == "system") java.util.Locale.getDefault().country.lowercase() else regionCode.lowercase()
+                            val code = (if (regionCode == "system") java.util.Locale.getDefault().country.lowercase() else regionCode.lowercase()).ifBlank { "us" }
                             uriHandler.openUri("https://music.apple.com/$code/charts/videos")
                         }
                     )
@@ -267,7 +264,7 @@ fun TrendingAppleMusicSection(
                 val startIdx = page * 5
                 val endIdx = minOf(startIdx + 5, totalItems)
                 for (i in startIdx until endIdx) {
-                    val isMoreCard = i == 29
+                    val isMoreCard = i == displayTracks.size
                     val isTop = i == startIdx
                     val isBottom = i == endIdx - 1
                     val shape = when {
@@ -476,18 +473,11 @@ fun TrendingVideosSection(
             contentPadding = PaddingValues(horizontal = 16.dp)
         ) { i ->
             val video = videos[i]
-            var isCardFocused by remember { mutableStateOf(false) }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(16.dp))
-                    .onGloballyPositioned { coordinates ->
-                        val cardCenter = coordinates.boundsInRoot().center.x
-                        val screenWidth = context.resources.displayMetrics.widthPixels
-                        val screenCenter = screenWidth / 2f
-                        isCardFocused = abs(cardCenter - screenCenter) < 150
-                    }
                     .bounceClick { onVideoClick(video) }
             ) {
                 // Background Image (Thumbnail)

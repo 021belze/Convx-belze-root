@@ -194,7 +194,7 @@ fun hasActiveAppBackdropConsumer(
             config.isEnabledFor(GlassComponent.MINI_PLAYER)
     val tabletSearchNeedsBackdrop =
         showTabletSidebar && isTabletSearchOpen && config.isEnabledFor(GlassComponent.NAV_BAR)
-    val playerDefaultNeedsBackdrop = hasPlayerDefaultGlass && config.globalEnabled
+    val playerDefaultNeedsBackdrop = hasPlayerDefaultGlass && config.isEnabledFor(GlassComponent.PLAYER)
     return phoneNavNeedsBackdrop ||
         tabletSidebarNeedsBackdrop ||
         miniPlayerNeedsBackdrop ||

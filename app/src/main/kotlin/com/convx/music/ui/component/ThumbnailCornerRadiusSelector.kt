@@ -8,6 +8,8 @@ package com.convx.music.ui.component
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -79,6 +81,7 @@ fun ThumbnailCornerRadiusModal(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -175,10 +178,13 @@ fun ThumbnailCornerRadiusModal(
                             value = customValue,
                             onValueChange = { newValue ->
                                 if (newValue.isEmpty() || newValue.all { it.isDigit() }) {
-                                    customValue = newValue
-                                    newValue.toIntOrNull()?.let { intValue ->
-                                        val limitedValue = minOf(intValue, 45).toFloat()
-                                        thumbnailCornerRadius = limitedValue
+                                    val intValue = newValue.toIntOrNull()
+                                    if (intValue == null) {
+                                        customValue = newValue
+                                    } else {
+                                        val clampedInt = intValue.coerceIn(0, 45)
+                                        customValue = if (intValue > 45) clampedInt.toString() else newValue
+                                        thumbnailCornerRadius = clampedInt.toFloat()
                                         isCustomSelected = true
                                     }
                                 }
@@ -229,9 +235,10 @@ fun ThumbnailCornerRadiusModal(
                             Slider(
                                 value = thumbnailCornerRadius,
                                 onValueChange = { newValue ->
-                                    thumbnailCornerRadius = newValue
-                                    customValue = newValue.roundToInt().toString()
-                                    isCustomSelected = !presetValues.contains(newValue)
+                                    val rounded = newValue.roundToInt().toFloat()
+                                    thumbnailCornerRadius = rounded
+                                    customValue = rounded.toInt().toString()
+                                    isCustomSelected = !presetValues.contains(rounded)
                                 },
                                 valueRange = 0f..45f,
                                 modifier = Modifier

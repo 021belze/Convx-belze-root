@@ -3,6 +3,8 @@ package com.dpi
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
 import timber.log.Timber
 import kotlin.math.roundToInt
 
@@ -45,8 +47,20 @@ class DensityScaler : BaseLifecycleContentProvider() {
                     .putFloat(KEY_DENSITY_SCALE, clamped)
                     .commit()
             }
-            activeConfig?.updateScale(context, clamped)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                activeConfig?.updateScale(context, clamped)
+            } else {
+                val appContext = context.applicationContext ?: context
+                Handler(Looper.getMainLooper()).post {
+                    activeConfig?.updateScale(appContext, clamped)
+                }
+            }
             return clamped
+        }
+
+        internal fun computeScaledDpDimension(pixels: Int, expectedDensity: Float): Int {
+            if (pixels <= 0 || !expectedDensity.isFinite() || expectedDensity <= 0f) return 0
+            return (pixels / expectedDensity).roundToInt().coerceAtLeast(1)
         }
 
         fun applyToActivityConfig(activity: Activity, newConfig: Configuration) {

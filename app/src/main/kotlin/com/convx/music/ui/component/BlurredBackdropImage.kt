@@ -69,10 +69,14 @@ fun BlurredBackdropImage(
     val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
     val screenRadiusPx = with(density) { screenBlurRadiusDp.dp.toPx() }
     val cacheKey = "$model|$decodeSize|$screenBlurRadiusDp|${configuration.screenWidthDp}x${configuration.screenHeightDp}|$finishKey"
-    var baked by remember(cacheKey) { mutableStateOf(blurredBackdropCache.get(cacheKey)) }
+    var baked by remember { mutableStateOf(blurredBackdropCache.get(cacheKey)) }
 
     LaunchedEffect(cacheKey) {
-        if (baked != null) return@LaunchedEffect
+        val cached = blurredBackdropCache.get(cacheKey)
+        if (cached != null) {
+            baked = cached
+            return@LaunchedEffect
+        }
         val source = model ?: return@LaunchedEffect
         val result = ArtworkProcessing.cached(
             key = "blur:$cacheKey",
@@ -111,7 +115,8 @@ fun BlurredBackdropImage(
 
     // A cache hit shows at once; a bake that lands after first composition eases in instead
     // of popping -- it usually lands mid-way through a track-change crossfade.
-    val reveal = remember(cacheKey) { androidx.compose.animation.core.Animatable(if (baked != null) 1f else 0f) }
+    // Retain the previous bitmap while a new key bakes so rotation/track change never blinks dark.
+    val reveal = remember { androidx.compose.animation.core.Animatable(if (baked != null) 1f else 0f) }
     LaunchedEffect(baked) {
         if (baked != null && reveal.value < 1f) {
             reveal.animateTo(1f, androidx.compose.animation.core.tween(600, easing = com.convx.music.ui.player.SeamlessEasing))
@@ -120,8 +125,9 @@ fun BlurredBackdropImage(
 
     val bitmap = baked
     if (bitmap != null) {
+        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
         Image(
-            bitmap = bitmap.asImageBitmap(),
+            bitmap = imageBitmap,
             contentDescription = contentDescription,
             contentScale = contentScale,
             alignment = alignment,

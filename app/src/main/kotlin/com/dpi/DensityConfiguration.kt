@@ -65,13 +65,26 @@ internal class DensityConfiguration(
         if (base <= 0) return
         val newDensityDpi = DensityScaler.computeScaledDensityDpi(base, densityScale)
         val expectedDensity = newDensityDpi / 160f
-        if (resources.configuration.densityDpi == newDensityDpi &&
+        val dpiMatches = resources.configuration.densityDpi == newDensityDpi &&
             abs(resources.displayMetrics.density - expectedDensity) < 0.001f
+        if (densityScale == 1.0f && dpiMatches) {
+            return
+        }
+        val newWidthDp = DensityScaler.computeScaledDpDimension(resources.displayMetrics.widthPixels, expectedDensity)
+        val newHeightDp = DensityScaler.computeScaledDpDimension(resources.displayMetrics.heightPixels, expectedDensity)
+        val newSmallestDp = if (newWidthDp > 0 && newHeightDp > 0) minOf(newWidthDp, newHeightDp) else 0
+        if (dpiMatches &&
+            (newWidthDp <= 0 || resources.configuration.screenWidthDp == newWidthDp) &&
+            (newHeightDp <= 0 || resources.configuration.screenHeightDp == newHeightDp) &&
+            (newSmallestDp <= 0 || resources.configuration.smallestScreenWidthDp == newSmallestDp)
         ) {
             return
         }
         val updatedConfig = Configuration(config).apply {
             densityDpi = newDensityDpi
+            if (newWidthDp > 0) screenWidthDp = newWidthDp
+            if (newHeightDp > 0) screenHeightDp = newHeightDp
+            if (newSmallestDp > 0) smallestScreenWidthDp = newSmallestDp
         }
         val updatedMetrics = DisplayMetrics().apply {
             setTo(resources.displayMetrics)
@@ -106,6 +119,13 @@ internal class DensityConfiguration(
         val targetDpi = DensityScaler.computeScaledDensityDpi(base, densityScale)
         if (densityScale != 1.0f) {
             newConfig.densityDpi = targetDpi
+            val expectedDensity = targetDpi / 160f
+            val metrics = activity.resources.displayMetrics
+            val scaledW = DensityScaler.computeScaledDpDimension(metrics.widthPixels, expectedDensity)
+            val scaledH = DensityScaler.computeScaledDpDimension(metrics.heightPixels, expectedDensity)
+            if (scaledW > 0) newConfig.screenWidthDp = scaledW
+            if (scaledH > 0) newConfig.screenHeightDp = scaledH
+            if (scaledW > 0 && scaledH > 0) newConfig.smallestScreenWidthDp = minOf(scaledW, scaledH)
         }
         runCatching { updateDensityDpi(newConfig, activity.resources) }
     }

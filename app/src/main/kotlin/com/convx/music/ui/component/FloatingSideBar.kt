@@ -550,6 +550,7 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.MINI_PLAYER) && isGlassAllowed()
+    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
     val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
     val pillShape = ContinuousRoundedRectangle(percent = 50)
 
@@ -561,19 +562,33 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
     val height = (width * FloatingMiniPlayerAspect)
         .coerceIn(FloatingMiniPlayerMinHeight, FloatingMiniPlayerMaxHeight)
 
-    val background = when {
-        useGlass -> Color.Transparent
+    val solidPillBackground = when {
         pureBlack -> Color.Black
+        appBackgroundColorInt != 0 -> {
+            val bg = Color(appBackgroundColorInt)
+            androidx.compose.ui.graphics.lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+        }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val appBackdropFrozen = LocalAppBackdropFrozen.current
+    val combinedFrozen = remember(appBackdropFrozen) {
+        { appBackdropFrozen() || com.convx.music.ui.player.PlayerMorph.glassFrozen }
     }
     val surface = if (useGlass) {
         // This is the mini player pill, not the side panel — it uses the
         // global glass settings directly, same as the phone's docked
         // accessory. (forSidePanel() here was a bug: dialing the side panel
         // rail's glass was leaking into this pill too.)
-        Modifier.liquidGlass(config = glassConfig, shape = pillShape, highlightAlpha = 0.3f)
+        Modifier.liquidGlass(
+            config = glassConfig,
+            shape = pillShape,
+            highlightAlpha = 0.3f,
+            frozen = combinedFrozen,
+        )
     } else {
-        Modifier.background(background, pillShape)
+        Modifier
+            .clip(pillShape)
+            .background(solidPillBackground, pillShape)
     }
 
     FloatingMiniPlayer(
@@ -582,6 +597,8 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
             appTextColorInt != 0 -> Color(appTextColorInt)
             useGlass -> glassConfig.textColor
             pureBlack -> Color.White
+            appBackgroundColorInt != 0 ->
+                if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
             else -> MaterialTheme.colorScheme.onSurface
         },
         onClick = onClick,
@@ -591,7 +608,6 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
             .width(width)
             .height(height)
             .shadow(shape = pillShape, elevation = 10.dp)
-            .clip(pillShape)
             .then(surface),
     )
 }

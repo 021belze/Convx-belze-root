@@ -2,15 +2,23 @@ package com.convx.music
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import com.convx.music.constants.AppBackgroundColorKey
+import com.convx.music.constants.AppTextColorKey
 import com.convx.music.constants.AppleMusicUiKey
 import com.convx.music.constants.DensityScaleKey
 import com.convx.music.constants.GridColumnsOverrideKey
 import com.convx.music.constants.GridSpacingKey
 import com.convx.music.constants.HomeBackgroundDimKey
+import com.convx.music.constants.HomeBackgroundQualityKey
+import com.convx.music.constants.HomeCardCornerRadiusOverrideKey
 import com.convx.music.constants.HomeGridColumnsOverrideKey
+import com.convx.music.constants.HomeHeroCardHeightOverrideKey
 import com.convx.music.constants.LiquidGlassGlobalEnabledKey
+import com.convx.music.constants.LiquidGlassLensHeightKey
+import com.convx.music.constants.LiquidGlassPlayerEnabledKey
 import com.convx.music.constants.LiquidGlassSurfaceOpacityKey
 import com.convx.music.constants.MiniPlayerBackgroundStyleKey
+import com.convx.music.constants.PlayerBackgroundStyle
 import com.convx.music.constants.PresetKeys
 import com.convx.music.constants.SpeedDialColumnsOverrideKey
 import com.convx.music.constants.ThumbnailCornerRadiusKey
@@ -18,6 +26,7 @@ import com.convx.music.constants.presetKeyTypes
 import com.convx.music.ui.component.computeGlassPoolMarginDp
 import com.convx.music.ui.component.effectiveSideBarCollapsed
 import com.convx.music.ui.screens.shouldFetchAlbumCanvas
+import com.convx.music.ui.theme.isPlayerBackdropLight
 import com.convx.music.ui.theme.isReadableTextContrast
 import com.convx.music.ui.theme.isValidFontMagicBytes
 import com.convx.music.ui.utils.IosOverscrollEffect
@@ -27,6 +36,7 @@ import com.convx.music.utils.preset.PresetStore
 import com.dpi.DensityScaler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,30 +54,44 @@ class AuditTahapASafetyTest {
         assertEquals(0f, PresetStore.clampPresetFloat(LiquidGlassSurfaceOpacityKey.name, -1.0)!!, 0.001f)
         assertEquals(1f, PresetStore.clampPresetFloat(LiquidGlassSurfaceOpacityKey.name, 5.0)!!, 0.001f)
         assertEquals(0f, PresetStore.clampPresetFloat(ThumbnailCornerRadiusKey.name, -10.0)!!, 0.001f)
-        assertEquals(50f, PresetStore.clampPresetFloat(ThumbnailCornerRadiusKey.name, 999.0)!!, 0.001f)
+        assertEquals(45f, PresetStore.clampPresetFloat(ThumbnailCornerRadiusKey.name, 999.0)!!, 0.001f)
+        assertEquals(0f, PresetStore.clampPresetFloat(LiquidGlassLensHeightKey.name, -1.0)!!, 0.001f)
+        assertEquals(0.8f, PresetStore.clampPresetFloat(LiquidGlassLensHeightKey.name, 2.0)!!, 0.001f)
+        assertEquals(0.3f, PresetStore.clampPresetFloat(HomeBackgroundQualityKey.name, 0.05)!!, 0.001f)
+        assertEquals(1f, PresetStore.clampPresetFloat(HomeBackgroundQualityKey.name, 3.0)!!, 0.001f)
         assertEquals(0.55f, PresetStore.clampPresetFloat(DensityScaleKey.name, 0.1)!!, 0.001f)
         assertEquals(1.25f, PresetStore.clampPresetFloat(DensityScaleKey.name, 3.0)!!, 0.001f)
     }
 
     @Test
     fun `presetStore clampPresetInt clamps grid spacing and column overrides`() {
-        assertEquals(0, PresetStore.clampPresetInt(GridSpacingKey.name, -12))
-        assertEquals(48, PresetStore.clampPresetInt(GridSpacingKey.name, 500))
+        assertEquals(4, PresetStore.clampPresetInt(GridSpacingKey.name, -12))
+        assertEquals(32, PresetStore.clampPresetInt(GridSpacingKey.name, 500))
         assertEquals(0, PresetStore.clampPresetInt(GridColumnsOverrideKey.name, -1))
         assertEquals(6, PresetStore.clampPresetInt(GridColumnsOverrideKey.name, 99))
-        assertEquals(6, PresetStore.clampPresetInt(HomeGridColumnsOverrideKey.name, 42))
+        assertEquals(4, PresetStore.clampPresetInt(HomeGridColumnsOverrideKey.name, 42))
+        assertEquals(480, PresetStore.clampPresetInt(HomeHeroCardHeightOverrideKey.name, 470))
+        assertEquals(36, PresetStore.clampPresetInt(HomeCardCornerRadiusOverrideKey.name, 99))
     }
 
     @Test
     fun `presetKeys excludes dangerous hidden and dead keys`() {
         assertNull(PresetKeys.keyOrNull(AppleMusicUiKey.name))
         assertNull(PresetKeys.keyOrNull(LiquidGlassGlobalEnabledKey.name))
+        assertNull(PresetKeys.keyOrNull(LiquidGlassPlayerEnabledKey.name))
         assertNull(PresetKeys.keyOrNull(MiniPlayerBackgroundStyleKey.name))
         assertNull(PresetKeys.keyOrNull(SpeedDialColumnsOverrideKey.name))
         assertFalse(presetKeyTypes.containsKey(AppleMusicUiKey.name))
         assertFalse(presetKeyTypes.containsKey(LiquidGlassGlobalEnabledKey.name))
+        assertFalse(presetKeyTypes.containsKey(LiquidGlassPlayerEnabledKey.name))
         assertFalse(presetKeyTypes.containsKey(MiniPlayerBackgroundStyleKey.name))
         assertFalse(presetKeyTypes.containsKey(SpeedDialColumnsOverrideKey.name))
+        assertNotNull(PresetKeys.keyOrNull(AppBackgroundColorKey.name))
+        assertNotNull(PresetKeys.keyOrNull(AppTextColorKey.name))
+        assertNotNull(PresetKeys.keyOrNull(HomeBackgroundQualityKey.name))
+        assertTrue(presetKeyTypes.containsKey(AppBackgroundColorKey.name))
+        assertTrue(presetKeyTypes.containsKey(AppTextColorKey.name))
+        assertTrue(presetKeyTypes.containsKey(HomeBackgroundQualityKey.name))
     }
 
     @Test
@@ -245,5 +269,85 @@ class AuditTahapASafetyTest {
         assertTrue(result.isAutoTempo)
         assertEquals("Slowed", result.variantTag)
         assertEquals(240, result.durationSeconds)
+    }
+
+    @Test
+    fun `isPlayerBackdropLight classifies all player background styles accurately`() {
+        assertTrue(isPlayerBackdropLight(PlayerBackgroundStyle.DEFAULT, useDarkTheme = false, staticColorLuminance = 0f, customGradientIsLight = false))
+        assertFalse(isPlayerBackdropLight(PlayerBackgroundStyle.DEFAULT, useDarkTheme = true, staticColorLuminance = 1f, customGradientIsLight = true))
+
+        assertTrue(isPlayerBackdropLight(PlayerBackgroundStyle.STATIC, useDarkTheme = true, staticColorLuminance = 0.85f, customGradientIsLight = false))
+        assertFalse(isPlayerBackdropLight(PlayerBackgroundStyle.STATIC, useDarkTheme = false, staticColorLuminance = 0.2f, customGradientIsLight = true))
+
+        assertTrue(isPlayerBackdropLight(PlayerBackgroundStyle.CUSTOM_GRADIENT, useDarkTheme = true, staticColorLuminance = 0f, customGradientIsLight = true))
+        assertFalse(isPlayerBackdropLight(PlayerBackgroundStyle.CUSTOM_GRADIENT, useDarkTheme = false, staticColorLuminance = 1f, customGradientIsLight = false))
+
+        assertFalse(isPlayerBackdropLight(PlayerBackgroundStyle.BLUR, useDarkTheme = false, staticColorLuminance = 1f, customGradientIsLight = true))
+        assertFalse(isPlayerBackdropLight(PlayerBackgroundStyle.GRADIENT, useDarkTheme = false, staticColorLuminance = 1f, customGradientIsLight = true))
+        assertFalse(isPlayerBackdropLight(PlayerBackgroundStyle.GLOW_ANIMATED, useDarkTheme = false, staticColorLuminance = 1f, customGradientIsLight = true))
+        assertFalse(isPlayerBackdropLight(PlayerBackgroundStyle.LIVE_MESH, useDarkTheme = false, staticColorLuminance = 1f, customGradientIsLight = true))
+        assertFalse(isPlayerBackdropLight(PlayerBackgroundStyle.APPLE_MUSIC, useDarkTheme = false, staticColorLuminance = 1f, customGradientIsLight = true))
+    }
+
+    @Test
+    fun `hasActiveAppBackdropConsumer respects playerEnabled and gated chrome visibility`() {
+        val playerDisabledConfig = com.convx.music.ui.component.GlassEffectConfig(
+            globalEnabled = true,
+            navBarEnabled = false,
+            miniPlayerEnabled = false,
+            sidePanelEnabled = false,
+            playerEnabled = false,
+        )
+        assertFalse(
+            com.convx.music.ui.component.hasActiveAppBackdropConsumer(
+                config = playerDisabledConfig,
+                glassAllowed = true,
+                inWebViewRoute = false,
+                showPhoneNavBar = false,
+                showTabletSidebar = false,
+                hasStandaloneMiniPlayer = false,
+                hasTabletMiniPlayerPill = false,
+                isTabletSearchOpen = false,
+                hasPlayerDefaultGlass = true,
+                hasPhoneMiniPlayer = false,
+            )
+        )
+        assertTrue(
+            com.convx.music.ui.component.hasActiveAppBackdropConsumer(
+                config = playerDisabledConfig.copy(playerEnabled = true),
+                glassAllowed = true,
+                inWebViewRoute = false,
+                showPhoneNavBar = false,
+                showTabletSidebar = false,
+                hasStandaloneMiniPlayer = false,
+                hasTabletMiniPlayerPill = false,
+                isTabletSearchOpen = false,
+                hasPlayerDefaultGlass = true,
+                hasPhoneMiniPlayer = false,
+            )
+        )
+        assertFalse(
+            com.convx.music.ui.component.hasActiveAppBackdropConsumer(
+                config = com.convx.music.ui.component.GlassEffectConfig(globalEnabled = true),
+                glassAllowed = true,
+                inWebViewRoute = false,
+                showPhoneNavBar = false,
+                showTabletSidebar = false,
+                hasStandaloneMiniPlayer = false,
+                hasTabletMiniPlayerPill = false,
+                isTabletSearchOpen = false,
+                hasPlayerDefaultGlass = false,
+                hasPhoneMiniPlayer = false,
+            )
+        )
+    }
+
+    @Test
+    fun `densityScaler computeScaledDpDimension scales pixels safely`() {
+        assertEquals(360, DensityScaler.computeScaledDpDimension(1080, 3.0f))
+        assertEquals(480, DensityScaler.computeScaledDpDimension(1080, 2.25f))
+        assertEquals(0, DensityScaler.computeScaledDpDimension(0, 3.0f))
+        assertEquals(0, DensityScaler.computeScaledDpDimension(1080, 0f))
+        assertEquals(0, DensityScaler.computeScaledDpDimension(-100, 2.0f))
     }
 }

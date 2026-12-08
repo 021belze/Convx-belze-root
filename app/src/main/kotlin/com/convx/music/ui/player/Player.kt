@@ -808,37 +808,27 @@ fun BottomSheetPlayer(
     // Adaptive text color: artwork-based styles (BLUR/GRADIENT/APPLE_MUSIC/LIVE_MESH) always
     // render a dark backdrop, so white text is correct regardless of system theme. STATIC
     // resolves by its own stored color's luminance. DEFAULT follows the active theme.
+    val backdropIsLight = com.convx.music.ui.theme.isPlayerBackdropLight(
+        playerBackground = playerBackground,
+        useDarkTheme = useDarkTheme,
+        staticColorLuminance = staticColorLuminance,
+        customGradientIsLight = customGradientIsLight,
+    )
     val TextBackgroundColor by animateColorAsState(
-        targetValue = when (playerBackground) {
-            PlayerBackgroundStyle.DEFAULT ->
+        targetValue = when {
+            playerBackground == PlayerBackgroundStyle.DEFAULT ->
                 if (appTextColorInt != 0) Color(appTextColorInt) else MaterialTheme.colorScheme.onBackground
-            // Artwork-based backgrounds are inherently dark — white text always readable.
-            PlayerBackgroundStyle.BLUR,
-            PlayerBackgroundStyle.GRADIENT,
-            PlayerBackgroundStyle.GLOW_ANIMATED,
-            PlayerBackgroundStyle.APPLE_MUSIC,
-            PlayerBackgroundStyle.LIVE_MESH -> Color.White
-            // CUSTOM_GRADIENT fades to black — white text is safe.
-            PlayerBackgroundStyle.CUSTOM_GRADIENT -> Color.White
-            // STATIC: light background → dark text, dark background → white text.
-            PlayerBackgroundStyle.STATIC ->
-                if (staticColorLuminance > 0.4f) Color(0xFF1C1C1E) else Color.White
+            backdropIsLight -> Color(0xFF1C1C1E)
+            else -> Color.White
         },
         label = "TextBackgroundColor"
     )
 
     val icBackgroundColor by animateColorAsState(
-        targetValue = when (playerBackground) {
-            PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.surface
-            PlayerBackgroundStyle.BLUR,
-            PlayerBackgroundStyle.GRADIENT,
-            PlayerBackgroundStyle.GLOW_ANIMATED,
-            PlayerBackgroundStyle.APPLE_MUSIC,
-            PlayerBackgroundStyle.LIVE_MESH -> Color.Black
-            PlayerBackgroundStyle.CUSTOM_GRADIENT -> Color.Black
-            // STATIC: invert text color for icon fill.
-            PlayerBackgroundStyle.STATIC ->
-                if (staticColorLuminance > 0.4f) Color.White else Color.Black
+        targetValue = when {
+            playerBackground == PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.surface
+            backdropIsLight -> Color.White
+            else -> Color.Black
         },
         label = "icBackgroundColor"
     )
@@ -922,46 +912,21 @@ fun BottomSheetPlayer(
         }
     }
 
-    val (textButtonColor, iconButtonColor) = when {
-        playerBackground == PlayerBackgroundStyle.BLUR || 
-        playerBackground == PlayerBackgroundStyle.GRADIENT ||
-        playerBackground == PlayerBackgroundStyle.GLOW_ANIMATED ||
-        playerBackground == PlayerBackgroundStyle.APPLE_MUSIC ||
-        playerBackground == PlayerBackgroundStyle.LIVE_MESH ||
-        playerBackground == PlayerBackgroundStyle.CUSTOM_GRADIENT ||
-        (playerBackground == PlayerBackgroundStyle.STATIC && staticColorLuminance <= 0.4f) -> {
-            when (playerButtonsStyle) {
-                PlayerButtonsStyle.DEFAULT -> Pair(Color.White, Color.Black)
-                PlayerButtonsStyle.PRIMARY -> Pair(
-                    MaterialTheme.colorScheme.primary,
-                    MaterialTheme.colorScheme.onPrimary
-                )
-                PlayerButtonsStyle.TERTIARY -> Pair(
-                    MaterialTheme.colorScheme.tertiary,
-                    MaterialTheme.colorScheme.onTertiary
-                )
-            }
+    val (textButtonColor, iconButtonColor) = when (playerButtonsStyle) {
+        PlayerButtonsStyle.DEFAULT -> when {
+            playerBackground == PlayerBackgroundStyle.DEFAULT ->
+                if (useDarkTheme) Pair(Color.White, Color.Black) else Pair(Color.Black, Color.White)
+            backdropIsLight -> Pair(Color(0xFF1C1C1E), Color.White)
+            else -> Pair(Color.White, Color.Black)
         }
-        else -> {
-            when (playerButtonsStyle) {
-                PlayerButtonsStyle.DEFAULT ->
-                    if (playerBackground == PlayerBackgroundStyle.STATIC && staticColorLuminance > 0.4f) {
-                        Pair(Color(0xFF1C1C1E), Color.White)
-                    } else if (useDarkTheme) {
-                        Pair(Color.White, Color.Black)
-                    } else {
-                        Pair(Color.Black, Color.White)
-                    }
-                PlayerButtonsStyle.PRIMARY -> Pair(
-                    MaterialTheme.colorScheme.primary,
-                    MaterialTheme.colorScheme.onPrimary
-                )
-                PlayerButtonsStyle.TERTIARY -> Pair(
-                    MaterialTheme.colorScheme.tertiary,
-                    MaterialTheme.colorScheme.onTertiary
-                )
-            }
-        }
+        PlayerButtonsStyle.PRIMARY -> Pair(
+            MaterialTheme.colorScheme.primary,
+            MaterialTheme.colorScheme.onPrimary
+        )
+        PlayerButtonsStyle.TERTIARY -> Pair(
+            MaterialTheme.colorScheme.tertiary,
+            MaterialTheme.colorScheme.onTertiary
+        )
     }
 
     // Seek bar's loaded (active) color: the user's global text/button color when set,
@@ -974,60 +939,29 @@ fun BottomSheetPlayer(
     }
 
     // Separate colors for Previous/Next buttons in PRIMARY/TERTIARY modes
-    val (sideButtonContainerColor, sideButtonContentColor) = when {
-        playerBackground == PlayerBackgroundStyle.BLUR || 
-        playerBackground == PlayerBackgroundStyle.GRADIENT ||
-        playerBackground == PlayerBackgroundStyle.APPLE_MUSIC ||
-        playerBackground == PlayerBackgroundStyle.LIVE_MESH ||
-        playerBackground == PlayerBackgroundStyle.CUSTOM_GRADIENT ||
-        (playerBackground == PlayerBackgroundStyle.STATIC && staticColorLuminance <= 0.4f) -> {
-            when (playerButtonsStyle) {
-                PlayerButtonsStyle.DEFAULT -> Pair(
-                    Color.White.copy(alpha = 0.2f), 
-                    Color.White
-                )
-                PlayerButtonsStyle.PRIMARY -> Pair(
-                    MaterialTheme.colorScheme.primaryContainer,
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                PlayerButtonsStyle.TERTIARY -> Pair(
-                    MaterialTheme.colorScheme.tertiaryContainer,
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                )
-            }
+    val (sideButtonContainerColor, sideButtonContentColor) = when (playerButtonsStyle) {
+        PlayerButtonsStyle.DEFAULT -> when {
+            playerBackground == PlayerBackgroundStyle.DEFAULT -> Pair(
+                MaterialTheme.colorScheme.surfaceContainerHighest,
+                MaterialTheme.colorScheme.onSurface
+            )
+            backdropIsLight -> Pair(
+                Color.Black.copy(alpha = 0.12f),
+                Color(0xFF1C1C1E)
+            )
+            else -> Pair(
+                Color.White.copy(alpha = 0.2f),
+                Color.White
+            )
         }
-        playerBackground == PlayerBackgroundStyle.GLOW_ANIMATED -> {
-            when (playerButtonsStyle) {
-                PlayerButtonsStyle.DEFAULT -> Pair(
-                    Color.White.copy(alpha = 0.2f), 
-                    Color.White
-                )
-                PlayerButtonsStyle.PRIMARY -> Pair(
-                    MaterialTheme.colorScheme.primaryContainer,
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                PlayerButtonsStyle.TERTIARY -> Pair(
-                    MaterialTheme.colorScheme.tertiaryContainer,
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                )
-            }
-        }
-        else -> {
-            when (playerButtonsStyle) {
-                PlayerButtonsStyle.DEFAULT -> Pair(
-                    MaterialTheme.colorScheme.surfaceContainerHighest,
-                    MaterialTheme.colorScheme.onSurface
-                )
-                PlayerButtonsStyle.PRIMARY -> Pair(
-                    MaterialTheme.colorScheme.primaryContainer,
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                PlayerButtonsStyle.TERTIARY -> Pair(
-                    MaterialTheme.colorScheme.tertiaryContainer,
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                )
-            }
-        }
+        PlayerButtonsStyle.PRIMARY -> Pair(
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer
+        )
+        PlayerButtonsStyle.TERTIARY -> Pair(
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer
+        )
     }
 
     val download by LocalDownloadUtil.current.getDownload(mediaMetadata?.id ?: "")
@@ -1143,8 +1077,8 @@ fun BottomSheetPlayer(
     // The floating mini bar's lyrics/queue icons live outside this composable
     // (FloatingSideBar/FloatingNavBar), so they signal here through
     // PlayerConnection instead of calling local state directly.
-    LaunchedEffect(useAppleMusicPlayer, playerConnection) {
-        if (useAppleMusicPlayer) return@LaunchedEffect
+    LaunchedEffect(useAppleMusicPlayer, playerConnection, isPreviewOnly) {
+        if (isPreviewOnly || useAppleMusicPlayer) return@LaunchedEffect
         playerConnection.requestShowLyrics.collect { requested ->
             if (requested) {
                 showInlineLyrics = true
@@ -1153,8 +1087,8 @@ fun BottomSheetPlayer(
             }
         }
     }
-    LaunchedEffect(useAppleMusicPlayer, playerConnection) {
-        if (useAppleMusicPlayer) return@LaunchedEffect
+    LaunchedEffect(useAppleMusicPlayer, playerConnection, isPreviewOnly) {
+        if (isPreviewOnly || useAppleMusicPlayer) return@LaunchedEffect
         playerConnection.requestShowQueue.collect { requested ->
             if (requested) {
                 showInlineLyrics = false
@@ -1269,7 +1203,7 @@ fun BottomSheetPlayer(
                     .layerBackdrop(playerBackdrop, frozen = state.backdropFrozen)
                     .graphicsLayer()
                     .then(
-                        if (glassActive && glassConfig.globalEnabled && playerBackground == PlayerBackgroundStyle.DEFAULT) {
+                        if (glassActive && glassConfig.isEnabledFor(GlassComponent.PLAYER) && playerBackground == PlayerBackgroundStyle.DEFAULT) {
                             // Unified Apple Music glass player background:
                             // Samples appBackdrop (root content) behind the sheet only when
                             // DEFAULT style is selected (all other styles draw opaque full-bleed
@@ -1376,21 +1310,19 @@ fun BottomSheetPlayer(
                         ) { colors ->
                             if (colors.isNotEmpty()) {
                                 val glowActive = isPlaying && !state.isCollapsed
-                                val progress: androidx.compose.runtime.State<Float> = if (glowActive) {
-                                    val infiniteTransition =
-                                        rememberInfiniteTransition(label = "GlowAnimation")
-
-                                    infiniteTransition.animateFloat(
-                                        initialValue = 0f,
-                                        targetValue = 1f,
-                                        animationSpec = infiniteRepeatable(
-                                            animation = tween(20000, easing = LinearEasing),
-                                            repeatMode = RepeatMode.Restart
-                                        ),
-                                        label = "glowProgress"
-                                    )
-                                } else {
-                                    remember { mutableFloatStateOf(0f) }
+                                var glowPhase by remember { mutableFloatStateOf(0f) }
+                                LaunchedEffect(glowActive) {
+                                    if (!glowActive) return@LaunchedEffect
+                                    var lastNanos = 0L
+                                    while (isActive) {
+                                        androidx.compose.runtime.withFrameNanos { now ->
+                                            if (lastNanos != 0L) {
+                                                val dtMs = ((now - lastNanos) / 1_000_000f).coerceIn(0f, 100f)
+                                                glowPhase = (glowPhase + dtMs / 20_000f) % 1f
+                                            }
+                                            lastNanos = now
+                                        }
+                                    }
                                 }
 
                                 val brushCache = remember(colors) {
@@ -1413,13 +1345,10 @@ fun BottomSheetPlayer(
                                         .graphicsLayer { alpha = backgroundAlpha() }
                                         .then(if (glowActive) Modifier else Modifier.backdropStaticRegion(playerBackdrop))
                                         .drawBehind {
-                                            val p = if (glowActive) {
-                                                kotlin.math.floor(progress.value * 600f) / 600f
-                                            } else {
-                                                0f
-                                            }
                                             val width = size.width
                                             val height = size.height
+                                            if (width <= 0f || height <= 0f) return@drawBehind
+                                            val p = kotlin.math.floor(glowPhase * 600f) / 600f
                                             val baseColor = Color(0xFF050505)
 
                                             if (brushCache.keyP != p || brushCache.keyW != width || brushCache.keyH != height) {
@@ -1579,7 +1508,9 @@ fun BottomSheetPlayer(
 
                             // Layer 2: Clear Canvas Video (single ExoPlayer outside AnimatedContent)
                             if (enableCanvas && canvasArtwork != null && backgroundVisible) {
-                                val overlayShowing = showInlineLyrics || (useAppleMusicPlayer && v2ShowingOverlay)
+                                val overlayShowing = showInlineLyrics ||
+                                    (useAppleMusicPlayer && v2ShowingOverlay) ||
+                                    (!useAppleMusicPlayer && queueSheetState.progress > 0.05f)
                                 val clearArtworkAlpha by animateFloatAsState(
                                     targetValue = if (overlayShowing) 0f else 1f,
                                     animationSpec = tween(500),
@@ -1657,47 +1588,24 @@ fun BottomSheetPlayer(
                     }
                     PlayerBackgroundStyle.LIVE_MESH -> {
                         val shouldAnimateLiveMesh = isPlaying && !state.isCollapsed
-                        val anchorRotation: androidx.compose.runtime.State<Float>
-                        val fastRotation: androidx.compose.runtime.State<Float>
-                        val slowRotation: androidx.compose.runtime.State<Float>
+                        val anchorRotation = remember { mutableFloatStateOf(0f) }
+                        val fastRotation = remember { mutableFloatStateOf(0f) }
+                        val slowRotation = remember { mutableFloatStateOf(0f) }
 
-                        if (shouldAnimateLiveMesh) {
-                            val infiniteTransition = rememberInfiniteTransition(label = "liveMeshRotation")
-                            
-                            anchorRotation = infiniteTransition.animateFloat(
-                                initialValue = 0f,
-                                targetValue = -360f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(80000, easing = LinearEasing),
-                                    repeatMode = RepeatMode.Restart
-                                ),
-                                label = "anchorRotation"
-                            )
-                            
-                            fastRotation = infiniteTransition.animateFloat(
-                                initialValue = 0f,
-                                targetValue = 360f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(40000, easing = LinearEasing),
-                                    repeatMode = RepeatMode.Restart
-                                ),
-                                label = "fastRotation"
-                            )
-                            
-                            slowRotation = infiniteTransition.animateFloat(
-                                initialValue = 0f,
-                                targetValue = 360f,
-                                animationSpec = infiniteRepeatable(
-                                    animation = tween(60000, easing = LinearEasing),
-                                    repeatMode = RepeatMode.Restart
-                                ),
-                                label = "slowRotation"
-                            )
-                        } else {
-                            val zero = remember { mutableFloatStateOf(0f) }
-                            anchorRotation = zero
-                            fastRotation = zero
-                            slowRotation = zero
+                        LaunchedEffect(shouldAnimateLiveMesh) {
+                            if (!shouldAnimateLiveMesh) return@LaunchedEffect
+                            var lastNanos = 0L
+                            while (isActive) {
+                                androidx.compose.runtime.withFrameNanos { now ->
+                                    if (lastNanos != 0L) {
+                                        val dtMs = ((now - lastNanos) / 1_000_000f).coerceIn(0f, 100f)
+                                        anchorRotation.floatValue = (anchorRotation.floatValue - dtMs * (360f / 80_000f)) % 360f
+                                        fastRotation.floatValue = (fastRotation.floatValue + dtMs * (360f / 40_000f)) % 360f
+                                        slowRotation.floatValue = (slowRotation.floatValue + dtMs * (360f / 60_000f)) % 360f
+                                    }
+                                    lastNanos = now
+                                }
+                            }
                         }
 
                         AnimatedContent(
@@ -3995,7 +3903,6 @@ private fun BackgroundVideoView(
     fallbackUrl: String? = null,
 ) {
     val context = LocalContext.current
-    val downloadUtil = LocalDownloadUtil.current
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var isAppForeground by remember {
         mutableStateOf(
@@ -4037,18 +3944,12 @@ private fun BackgroundVideoView(
     }
 
     val okHttpClient = remember { SharedCanvasHttpClient.get() }
-    val mediaSourceFactory = remember<DefaultMediaSourceFactory>(okHttpClient, downloadUtil) {
+    val mediaSourceFactory = remember<DefaultMediaSourceFactory>(okHttpClient) {
         DefaultMediaSourceFactory(
-            CacheDataSource.Factory()
-                .setCache(downloadUtil.downloadCache)
-                .setUpstreamDataSourceFactory(
-                    DefaultDataSource.Factory(
-                        context,
-                        androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient),
-                    )
-                )
-                .setCacheWriteDataSinkFactory(null)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR),
+            DefaultDataSource.Factory(
+                context,
+                androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient),
+            ),
             androidx.media3.extractor.DefaultExtractorsFactory()
         )
     }
@@ -4133,9 +4034,6 @@ private fun BackgroundVideoView(
             currentUrl.lowercase(Locale.ROOT).split('?').first().endsWith(".m3u8")
         val mediaItem = MediaItem.Builder()
             .setUri(currentUrl)
-            .apply {
-                if (mediaId.isNotBlank() && !isHls) setCustomCacheKey("$mediaId#canvas")
-            }
             .setMimeType(if (isHls) MimeTypes.APPLICATION_M3U8 else MimeTypes.VIDEO_MP4)
             .build()
         exoPlayer.stop()

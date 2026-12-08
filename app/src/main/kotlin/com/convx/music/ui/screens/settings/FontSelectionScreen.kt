@@ -229,7 +229,7 @@ fun FontSelectionScreen(
                             )
                         },
                         onClick = {
-                            if (isCustomFontActive) onCustomFontEnabledChange(false)
+                            if (customFontEnabled) onCustomFontEnabledChange(false)
                             onSelectedFontChange(AppFont.SYSTEM.value)
                         }
                     ),
@@ -253,7 +253,7 @@ fun FontSelectionScreen(
                             )
                         },
                         onClick = {
-                            if (isCustomFontActive) onCustomFontEnabledChange(false)
+                            if (customFontEnabled) onCustomFontEnabledChange(false)
                             onSelectedFontChange(AppFont.GOOGLE_SANS.value)
                         }
                     ),
@@ -277,7 +277,7 @@ fun FontSelectionScreen(
                             )
                         },
                         onClick = {
-                            if (isCustomFontActive) onCustomFontEnabledChange(false)
+                            if (customFontEnabled) onCustomFontEnabledChange(false)
                             onSelectedFontChange(AppFont.OUTFIT.value)
                         }
                     ),
@@ -301,7 +301,7 @@ fun FontSelectionScreen(
                             )
                         },
                         onClick = {
-                            if (isCustomFontActive) onCustomFontEnabledChange(false)
+                            if (customFontEnabled) onCustomFontEnabledChange(false)
                             onSelectedFontChange(AppFont.PLUS_JAKARTA_SANS.value)
                         }
                     )

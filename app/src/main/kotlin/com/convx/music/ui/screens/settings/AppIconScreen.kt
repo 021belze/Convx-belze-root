@@ -114,17 +114,14 @@ fun AppIconScreen(
                         isApplying = true
                         pending = null
                         scope.launch {
-                            context.dataStore.edit { it[AppIconKey] = icon.id }
                             val applied = withContext(Dispatchers.IO) { AppIcon.apply(context, icon) }
                             val resolved = if (applied) {
                                 icon
                             } else {
                                 withContext(Dispatchers.IO) { AppIcon.currentEnabled(context) }
                             }
+                            context.dataStore.edit { it[AppIconKey] = resolved.id }
                             actualEnabled = resolved
-                            if (!applied) {
-                                context.dataStore.edit { it[AppIconKey] = resolved.id }
-                            }
                             isApplying = false
                         }
                     },

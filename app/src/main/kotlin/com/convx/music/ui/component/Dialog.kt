@@ -6,6 +6,7 @@
 package com.convx.music.ui.component
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -173,7 +174,8 @@ fun DefaultDialog(
                         Spacer(Modifier.height(24.dp))
 
                         FlowRow(
-                            modifier = Modifier.align(Alignment.End)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         ) {
                             CompositionLocalProvider(
                                 LocalContentColor provides if (darkGlass) Color.White else MaterialTheme.colorScheme.primary
@@ -253,6 +255,7 @@ fun ActionPromptDialog(
 fun ListDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    header: (@Composable ColumnScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val darkGlass = LocalDialogDarkGlass.current
@@ -275,6 +278,7 @@ fun ListDialog(
                         .padding(vertical = 24.dp)
                         .imePadding(),
                 ) {
+                    header?.invoke(this)
                     LazyColumn(content = content)
                 }
             }

@@ -34,6 +34,7 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -360,18 +361,30 @@ fun StorageSettings(
                     description = {
                         val songCacheValues =
                             remember { listOf(0, 128, 256, 512, 1024, 2048, 4096, 8192, -1) }
+                        val committedSongIndex = songCacheValues.indexOf(maxSongCacheSize).coerceAtLeast(0)
+                        var songSliderIndex by remember(committedSongIndex) {
+                            mutableFloatStateOf(committedSongIndex.toFloat())
+                        }
+                        val previewSongCacheSize = songCacheValues[
+                            songSliderIndex.roundToInt().coerceIn(0, songCacheValues.lastIndex)
+                        ]
                         Column {
                             Text(
-                                text = when (maxSongCacheSize) {
+                                text = when (previewSongCacheSize) {
                                     0 -> stringResource(R.string.disable)
                                     -1 -> stringResource(R.string.unlimited)
-                                    else -> formatFileSize(maxSongCacheSize * 1024 * 1024L)
+                                    else -> formatFileSize(previewSongCacheSize * 1024 * 1024L)
                                 }
                             )
                             Slider(
-                                value = songCacheValues.indexOf(maxSongCacheSize).toFloat(),
+                                value = songSliderIndex,
                                 onValueChange = {
-                                    val newValue = songCacheValues[it.roundToInt()]
+                                    songSliderIndex = it.coerceIn(0f, songCacheValues.lastIndex.toFloat())
+                                },
+                                onValueChangeFinished = {
+                                    val newIndex = songSliderIndex.roundToInt().coerceIn(0, songCacheValues.lastIndex)
+                                    val newValue = songCacheValues[newIndex]
+                                    if (newValue == maxSongCacheSize) return@Slider
                                     val newLimitInBytes = if (newValue == -1) {
                                         Long.MAX_VALUE
                                     } else {
@@ -383,6 +396,7 @@ fun StorageSettings(
                                         cacheType = songCacheString
                                         onConfirmAction = { onMaxSongCacheSizeChange(newValue) }
                                         showCacheWarningDialog = true
+                                        songSliderIndex = committedSongIndex.toFloat()
                                     } else {
                                         onMaxSongCacheSizeChange(newValue)
                                     }

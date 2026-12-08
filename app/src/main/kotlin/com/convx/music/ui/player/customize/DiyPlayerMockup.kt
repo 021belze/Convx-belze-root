@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -255,12 +256,29 @@ private fun rememberMockupStyle(): MockupStyle {
     val (hideThumbnail) = rememberPreference(HidePlayerThumbnailKey, defaultValue = false)
 
     val tertiary = MaterialTheme.colorScheme.tertiary
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val isDarkSurface = surfaceColor.luminance() < 0.5f
     return remember(
         accent, background, artwork, buttons, slider,
-        staticColor, gradientStops, gradientAngle, cornerRadius, hideThumbnail, tertiary,
+        staticColor, gradientStops, gradientAngle, cornerRadius, hideThumbnail, tertiary, surfaceColor, isDarkSurface,
     ) {
+        val staticColorInt = if (staticColor != 0) staticColor else 0xFF1A1A1A.toInt()
+        val staticLum = run {
+            val c = android.graphics.Color.valueOf(staticColorInt)
+            0.2126f * c.red() + 0.7152f * c.green() + 0.0722f * c.blue()
+        }
+        val customGradientIsLight = com.convx.music.ui.theme.isGradientLight(
+            com.convx.music.ui.theme.decodeGradientStops(gradientStops)
+        )
+        val backdropIsLight = com.convx.music.ui.theme.isPlayerBackdropLight(
+            playerBackground = background,
+            useDarkTheme = isDarkSurface,
+            staticColorLuminance = staticLum,
+            customGradientIsLight = customGradientIsLight,
+        )
+        val adaptiveInk = if (backdropIsLight) Color(0xFF1C1C1E) else Color.White
         MockupStyle(
-            backdrop = mockBackdrop(background, accent, staticColor, gradientStops, gradientAngle),
+            backdrop = mockBackdrop(background, accent, staticColor, gradientStops, gradientAngle, surfaceColor),
             background = background,
             artwork = artwork,
             // Real player's Thumbnail.kt doubles the raw preference for its clip radius
@@ -271,9 +289,9 @@ private fun rememberMockupStyle(): MockupStyle {
             controlTint = when (buttons) {
                 PlayerButtonsStyle.PRIMARY -> accent
                 PlayerButtonsStyle.TERTIARY -> tertiary
-                PlayerButtonsStyle.DEFAULT -> Color.White
+                PlayerButtonsStyle.DEFAULT -> adaptiveInk
             },
-            onBackdrop = Color.White,
+            onBackdrop = adaptiveInk,
         )
     }
 }
@@ -291,7 +309,10 @@ private fun mockBackdrop(
     staticColor: Int,
     gradientStops: String,
     gradientAngle: Float,
+    surfaceColor: Color,
 ): Brush = when (style) {
+    PlayerBackgroundStyle.DEFAULT -> Brush.verticalGradient(listOf(surfaceColor, surfaceColor))
+
     PlayerBackgroundStyle.STATIC -> {
         val color = if (staticColor == 0) Color(0xFF101014) else Color(staticColor)
         Brush.verticalGradient(listOf(color, color))

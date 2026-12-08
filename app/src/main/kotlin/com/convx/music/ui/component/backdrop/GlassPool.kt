@@ -277,9 +277,6 @@ private class GlassPoolNode(
             this.pooled.sourceOrigin = Offset.Zero
         }
         val marginChanged = this.coverageMarginDp != coverageMarginDp
-        if (marginChanged) {
-            region = Rect.Zero
-        }
         val changed = this.source != source || this.pooled !== pooled ||
             this.effects !== effects || this.scale != scale || marginChanged
         if (changed) {
@@ -290,9 +287,35 @@ private class GlassPoolNode(
         this.effects = effects
         this.scale = scale
         this.coverageMarginDp = coverageMarginDp
+        if (marginChanged) {
+            recomputeRegionForNewMargin()
+        }
         if (changed && isAttached) {
             invalidateDraw()
         }
+    }
+
+    private fun recomputeRegionForNewMargin() {
+        if (!isAttached || lensTargets.isEmpty()) {
+            region = Rect.Zero
+            return
+        }
+        val bounds = coordinates?.takeIf { it.isAttached }?.size ?: run {
+            region = Rect.Zero
+            return
+        }
+        val margin = requireDensity().run { coverageMarginDp.dp.toPx() }
+        val boundsRect = Rect(0f, 0f, bounds.width.toFloat(), bounds.height.toFloat())
+        var union = Rect.Zero
+        for (target in lensTargets.values) {
+            val want = target.rect.inflate(margin).intersect(boundsRect)
+            if (want.isEmpty) continue
+            union = if (union.isEmpty) want else Rect(
+                minOf(union.left, want.left), minOf(union.top, want.top),
+                maxOf(union.right, want.right), maxOf(union.bottom, want.bottom),
+            )
+        }
+        region = union
     }
 
     override fun ContentDrawScope.draw() {

@@ -93,24 +93,29 @@ fun DiyStickerContent(
     val offsetX = with(density) { (bounds.width * transform.x - sizeDp / 2).toPx() }
     val offsetY = with(density) { (bounds.height * transform.y - sizeDp / 2).toPx() }
 
-    val base = Modifier
+    val transformModifier = Modifier
         .size(sizeDp)
         .graphicsLayer {
             translationX = offsetX
             translationY = offsetY
             rotationZ = transform.rotation
-            alpha = sticker.opacity
-            if (sticker.flipHorizontal) scaleX = -1f
         }
         .then(modifier)
 
+    val visualModifier = Modifier
+        .fillMaxSize()
+        .graphicsLayer {
+            alpha = sticker.opacity
+            if (sticker.flipHorizontal) scaleX = -1f
+        }
+
     when (sticker.kind) {
-        DiyStickerKind.EMOJI -> Box(base) {
+        DiyStickerKind.EMOJI -> Box(transformModifier) {
             Text(
                 text = sticker.source,
                 textAlign = TextAlign.Center,
                 style = TextStyle(fontSize = with(density) { sizeDp.toPx().toSp() * 0.82f }),
-                modifier = Modifier.fillMaxSize(),
+                modifier = visualModifier,
             )
         }
 
@@ -118,14 +123,16 @@ fun DiyStickerContent(
             val file = remember(sticker.source) { DiyStore.stickerFile(context, sticker) }
             if (file?.isFile != true) return
             val shape = RoundedCornerShape(percent = (sticker.cornerRadius * 100).toInt())
-            AsyncImage(
-                model = ImageRequest.Builder(context).data(file).build(),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = base
-                    .then(if (sticker.shadow) Modifier.shadow(8.dp, shape) else Modifier)
-                    .clip(shape),
-            )
+            Box(transformModifier) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(file).build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = visualModifier
+                        .then(if (sticker.shadow) Modifier.shadow(8.dp, shape) else Modifier)
+                        .clip(shape),
+                )
+            }
         }
     }
 }

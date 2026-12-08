@@ -296,6 +296,11 @@ class IosOverscrollEffect(
             containerWidthPx = width
             containerHeightPx = height
         },
+        onDetached = {
+            rawPullX.floatValue = 0f
+            rawPullY.floatValue = 0f
+            syncActive()
+        },
     )
 }
 
@@ -304,7 +309,11 @@ private class IosOverscrollNode(
     private val offsetX: () -> Float,
     private val offsetY: () -> Float,
     private val onMeasured: (width: Float, height: Float) -> Unit,
+    private val onDetached: () -> Unit,
 ) : Modifier.Node(), LayoutModifierNode {
+    override fun onDetach() {
+        onDetached()
+    }
     override fun MeasureScope.measure(
         measurable: Measurable,
         constraints: Constraints,

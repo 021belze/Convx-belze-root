@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -246,9 +247,26 @@ private fun getMediaItems(
 @Stable
 @Composable
 private fun getTextColor(playerBackground: PlayerBackgroundStyle): Color {
-    return when (playerBackground) {
-        PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.onBackground
-        PlayerBackgroundStyle.BLUR, PlayerBackgroundStyle.GRADIENT, PlayerBackgroundStyle.GLOW_ANIMATED, PlayerBackgroundStyle.APPLE_MUSIC, PlayerBackgroundStyle.LIVE_MESH, PlayerBackgroundStyle.STATIC, PlayerBackgroundStyle.CUSTOM_GRADIENT -> Color.White
+    val staticColor by rememberPreference(com.convx.music.constants.PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt())
+    val customGradientRaw by rememberPreference(com.convx.music.constants.PlayerGradientStopsKey, defaultValue = "")
+    val staticLum = remember(staticColor) {
+        val c = android.graphics.Color.valueOf(staticColor)
+        0.2126f * c.red() + 0.7152f * c.green() + 0.0722f * c.blue()
+    }
+    val customGradientIsLight = remember(customGradientRaw) {
+        com.convx.music.ui.theme.isGradientLight(com.convx.music.ui.theme.decodeGradientStops(customGradientRaw))
+    }
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val backdropIsLight = com.convx.music.ui.theme.isPlayerBackdropLight(
+        playerBackground = playerBackground,
+        useDarkTheme = isDarkSurface,
+        staticColorLuminance = staticLum,
+        customGradientIsLight = customGradientIsLight,
+    )
+    return when {
+        playerBackground == PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.onBackground
+        backdropIsLight -> Color(0xFF1C1C1E)
+        else -> Color.White
     }
 }
 
@@ -965,7 +983,7 @@ private fun ThumbnailItem(
                     CanvasArtworkPlayer(
                         primaryUrl = artwork.animated,
                         fallbackUrl = artwork.videoUrl,
-                        isPlaying = isPlaying,
+                        isPlaying = isPlaying && isPlayerExpanded && isCurrentItem,
                         mediaId = item.mediaId,
                         onExhausted = {
                             CanvasArtworkPlaybackCache.remove("${item.mediaId}:${canvasSource.name}")

@@ -295,8 +295,6 @@ private fun AppFloatingNavBarChrome(
         )
     } else {
         Modifier
-            .clip(NavBarShape)
-            .background(solidPillBackgroundColor)
     }
 
     val searchScreen = navigationItems.firstOrNull { it == Screens.Search }
@@ -337,7 +335,7 @@ private fun AppFloatingNavBarChrome(
             sharedAccessory = sharedAccessory,
             colors = FloatingTabBarDefaults.colors(
                 backgroundColor = backgroundColor,
-                accessoryBackgroundColor = backgroundColor,
+                accessoryBackgroundColor = if (useMiniPlayerGlass) Color.Transparent else solidPillBackgroundColor,
             ),
             sizes = FloatingTabBarDefaults.sizes(
                 tabBarContentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
@@ -563,6 +561,14 @@ fun NavBarSearchInputBar(
         appBackgroundColorInt = appBackgroundColorInt,
         fallback = MaterialTheme.colorScheme.onSurface,
     )
+    val solidSearchBg = when {
+        pureBlack -> Color.Black
+        appBackgroundColorInt != 0 -> {
+            val bg = Color(appBackgroundColorInt)
+            lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+        }
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
     val pillShape = ContinuousRoundedRectangle(percent = 50)
     val coroutineScope = rememberCoroutineScope()
     // Finger-tracking glow, same as the nav bar puck's InteractiveHighlight: a
@@ -595,7 +601,7 @@ fun NavBarSearchInputBar(
             .then(
                 if (useGlass) {
                     Modifier.liquidGlass(
-                        config = glassConfig.copy(surfaceOpacity = 0.12f),
+                        config = glassConfig,
                         shape = pillShape,
                         highlightAlpha = 0.3f,
                         frozen = { state.query.text.isNotEmpty() },
@@ -603,7 +609,7 @@ fun NavBarSearchInputBar(
                 } else {
                     Modifier
                         .clip(pillShape)
-                        .background(onTint.copy(alpha = 0.15f))
+                        .background(solidSearchBg)
                 }
             )
             .then(pillGlow.gestureModifier)

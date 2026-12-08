@@ -390,7 +390,7 @@ object PresetStore {
         return when (name) {
             HomeBackgroundDimKey.name -> f.coerceIn(0f, 1f)
             HomeBackgroundBlurKey.name -> f.coerceIn(0f, 50f)
-            HomeBackgroundQualityKey.name -> f.coerceIn(0.25f, 1f)
+            HomeBackgroundQualityKey.name -> f.coerceIn(0.3f, 1f)
             LiquidGlassSurfaceOpacityKey.name,
             LiquidGlassSidePanelSurfaceOpacityKey.name,
             LiquidGlassPuckOpacityKey.name,
@@ -400,10 +400,10 @@ object PresetStore {
             LiquidGlassVibrancyKey.name,
             LiquidGlassSidePanelVibrancyKey.name -> f.coerceIn(0f, 2f)
             LiquidGlassLensHeightKey.name,
-            LiquidGlassSidePanelLensHeightKey.name,
+            LiquidGlassSidePanelLensHeightKey.name -> f.coerceIn(0f, 0.8f)
             LiquidGlassLensAmountKey.name,
             LiquidGlassSidePanelLensAmountKey.name -> f.coerceIn(0f, 2f)
-            ThumbnailCornerRadiusKey.name -> f.coerceIn(0f, 50f)
+            ThumbnailCornerRadiusKey.name -> f.coerceIn(0f, 45f)
             PlayerGradientAngleKey.name -> f.coerceIn(0f, 360f)
             DensityScaleKey.name,
             CustomDensityScaleKey.name -> f.coerceIn(0.55f, 1.25f)
@@ -411,13 +411,23 @@ object PresetStore {
         }
     }
 
+    private val GRID_SPACING_CHOICES = listOf(4, 8, 12, 16, 20, 24, 32)
+    private val GRID_COLUMN_CHOICES = listOf(0, 2, 3, 4, 5, 6)
+    private val HOME_GRID_COLUMN_CHOICES = listOf(0, 2, 3, 4)
+    private val GRID_CARD_HEIGHT_CHOICES = listOf(0, 96, 112, 128, 144, 164, 184, 200, 220)
+    private val HOME_HERO_HEIGHT_CHOICES = listOf(0, 200, 240, 280, 320, 360, 400, 440, 480)
+    private val HOME_CARD_CORNER_RADIUS_CHOICES = listOf(0, 8, 12, 16, 20, 24, 28, 36)
+
+    private fun snapToNearest(raw: Int, choices: List<Int>): Int =
+        choices.minByOrNull { kotlin.math.abs(it - raw) } ?: raw
+
     internal fun clampPresetInt(name: String, raw: Int): Int = when (name) {
-        GridSpacingKey.name -> raw.coerceIn(0, 48)
-        GridColumnsOverrideKey.name,
-        HomeGridColumnsOverrideKey.name -> raw.coerceIn(0, 6)
-        GridCardHeightOverrideKey.name,
-        HomeHeroCardHeightOverrideKey.name -> raw.coerceIn(0, 400)
-        HomeCardCornerRadiusOverrideKey.name -> raw.coerceIn(0, 48)
+        GridSpacingKey.name -> snapToNearest(raw, GRID_SPACING_CHOICES)
+        GridColumnsOverrideKey.name -> snapToNearest(raw, GRID_COLUMN_CHOICES)
+        HomeGridColumnsOverrideKey.name -> snapToNearest(raw, HOME_GRID_COLUMN_CHOICES)
+        GridCardHeightOverrideKey.name -> snapToNearest(raw, GRID_CARD_HEIGHT_CHOICES)
+        HomeHeroCardHeightOverrideKey.name -> snapToNearest(raw, HOME_HERO_HEIGHT_CHOICES)
+        HomeCardCornerRadiusOverrideKey.name -> snapToNearest(raw, HOME_CARD_CORNER_RADIUS_CHOICES)
         else -> raw
     }
 

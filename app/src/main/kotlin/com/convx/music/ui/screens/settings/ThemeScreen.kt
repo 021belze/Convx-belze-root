@@ -372,7 +372,7 @@ fun ThemeControls(
                         darkMode = darkMode,
                         pureBlack = pureBlack,
                         targetMode = DarkMode.AUTO,
-                        targetPureBlack = pureBlack,
+                        targetPureBlack = false,
                         onClick = {
                             onThemeModeSelect(DarkMode.AUTO, false)
                         },
@@ -469,8 +469,7 @@ private fun AppBackgroundTextColorSection(
     val backgroundColor = if (backgroundColorInt == 0) convxPreset.first else Color(backgroundColorInt)
     val textColor = if (textColorInt == 0) convxPreset.second else Color(textColorInt)
 
-    val isCurrentConvxDefault = (backgroundColorInt == 0 || backgroundColorInt == convxPreset.first.toArgb()) &&
-            (textColorInt == 0 || textColorInt == convxPreset.second.toArgb())
+    val isCurrentConvxDefault = backgroundColorInt == 0 && textColorInt == 0
 
     var showBackgroundPicker by remember { mutableStateOf(false) }
     var showTextPicker by remember { mutableStateOf(false) }
@@ -520,14 +519,14 @@ private fun AppBackgroundTextColorSection(
             AppColorSwatchCard(
                 label = stringResource(R.string.background_color),
                 color = backgroundColor,
-                isCustom = backgroundColorInt != 0 && backgroundColorInt != convxPreset.first.toArgb(),
+                isCustom = backgroundColorInt != 0,
                 onClick = { showBackgroundPicker = true },
                 modifier = Modifier.weight(1f),
             )
             AppColorSwatchCard(
                 label = stringResource(R.string.text_color),
                 color = textColor,
-                isCustom = textColorInt != 0 && textColorInt != convxPreset.second.toArgb(),
+                isCustom = textColorInt != 0,
                 onClick = { showTextPicker = true },
                 modifier = Modifier.weight(1f),
             )
@@ -749,7 +748,7 @@ fun ModeCircle(
 ) {
     val context = LocalContext.current
     val isSystemDark = isSystemInDarkTheme()
-    val isSelected = darkMode == targetMode && pureBlack == targetPureBlack
+    val isSelected = darkMode == targetMode && (targetMode == DarkMode.AUTO || pureBlack == targetPureBlack)
     
     val effectiveDark = when (targetMode) {
         DarkMode.AUTO -> isSystemDark

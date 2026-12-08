@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.convx.music.R
+import com.convx.music.constants.HomeHeroCardEnabledKey
 import com.convx.music.constants.HomeSectionOrderKey
 import com.convx.music.constants.HomeSectionHiddenKey
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
@@ -95,6 +96,7 @@ fun HomeFeedOrderScreen(
 ) {
     val (savedOrder, onSavedOrderChange) = rememberPreference(HomeSectionOrderKey, "")
     val (hiddenIds, onHiddenIdsChange) = rememberPreference(HomeSectionHiddenKey, "")
+    val (homeHeroCardEnabled, onHomeHeroCardEnabledChange) = rememberPreference(HomeHeroCardEnabledKey, true)
     // Read straight off the preference rather than mirrored into local state: a switch
     // writes one value and DataStore is the single source of truth for what is hidden.
     val hidden = remember(hiddenIds) {
@@ -118,6 +120,19 @@ fun HomeFeedOrderScreen(
     val reorderableState = rememberReorderableLazyListState(lazyListState = lazyListState) { from, to ->
         rows.add(to.index, rows.removeAt(from.index))
         hasDragged = true
+    }
+
+    LaunchedEffect(savedOrder) {
+        if (reorderableState.isAnyItemDragging || hasDragged) return@LaunchedEffect
+        val saved = savedOrder.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        val expected = buildList {
+            addAll(saved.mapNotNull { id -> ArrangeableRows.firstOrNull { it.id == id } })
+            addAll(ArrangeableRows.filterNot { row -> any { it.id == row.id } })
+        }
+        if (rows.map { it.id } != expected.map { it.id }) {
+            rows.clear()
+            rows.addAll(expected)
+        }
     }
 
     // Persist on drop rather than on every position change: a drag emits a move per row
@@ -198,7 +213,11 @@ fun HomeFeedOrderScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val isHidden = row.id in hidden
+                            val isHidden = if (row.id == "hero") {
+                                !homeHeroCardEnabled || row.id in hidden
+                            } else {
+                                row.id in hidden
+                            }
                             Text(
                                 text = stringResource(row.labelRes),
                                 style = MaterialTheme.typography.bodyLarge,
@@ -217,6 +236,9 @@ fun HomeFeedOrderScreen(
                             Switch(
                                 checked = !isHidden,
                                 onCheckedChange = { show ->
+                                    if (row.id == "hero") {
+                                        onHomeHeroCardEnabledChange(show)
+                                    }
                                     val next = if (show) hidden - row.id else hidden + row.id
                                     onHiddenIdsChange(next.joinToString("\n"))
                                 },
@@ -247,6 +269,7 @@ fun HomeFeedOrderScreen(
                 // arrangement", which also re-enables the shuffle setting if it is on.
                 onSavedOrderChange("")
                 onHiddenIdsChange("")
+                onHomeHeroCardEnabledChange(true)
                 rows.clear()
                 rows.addAll(ArrangeableRows)
             },

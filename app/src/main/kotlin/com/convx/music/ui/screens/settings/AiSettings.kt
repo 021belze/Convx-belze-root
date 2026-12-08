@@ -125,17 +125,11 @@ fun AiSettings(
             "claude-3-5-sonnet-latest",
             "claude-3-opus-latest"
         ),
-        //fixed issue with gemni
         "Gemini" to listOf(
-            "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
             "gemini-2.5-pro",
-            "gemini-2.0-flash",
-            "gemini-1.5-flash",
-            "gemini-3.5-flash",
-            "gemini-3-flash",
-            "gemini-3.1-flash-lite",
-            "gemini-3.1-pro"
+            "gemini-2.0-flash"
         ),
         "Perplexity" to listOf(
             "sonar",
@@ -521,9 +515,13 @@ fun AiSettings(
                 add(
                     Material3SettingsItem(
                         icon = painterResource(R.drawable.link),
-                        title = { Text("Test API Key & Connection") },
+                        title = { Text(stringResource(R.string.test_api_key_connection)) },
                         description = {
-                            Text(if (isTestingKey) "Menguji koneksi..." else "Uji validitas API key dan koneksi ke AI provider")
+                            Text(
+                                stringResource(
+                                    if (isTestingKey) R.string.testing_connection else R.string.test_api_key_desc
+                                )
+                            )
                         },
                         trailingContent = {
                             if (isTestingKey) {
@@ -541,44 +539,64 @@ fun AiSettings(
                             } else {
                                 isTestingKey = true
                                 coroutineScope.launch {
-                                    val result = when (aiProvider) {
-                                        "DeepL" -> DeepLService.translate(
-                                            text = "Hello",
-                                            targetLanguage = translateLanguage,
-                                            apiKey = deeplApiKey,
-                                            formality = deeplFormality,
-                                            maxRetries = 1
-                                        )
-                                        "Mistral" -> {
-                                            val fullLanguageName = LanguageCodeToName[translateLanguage] ?: translateLanguage
-                                            MistralService.translate(
+                                    try {
+                                        val result = when (aiProvider) {
+                                            "DeepL" -> DeepLService.translate(
                                                 text = "Hello",
-                                                targetLanguage = fullLanguageName,
-                                                apiKey = openRouterApiKey,
-                                                model = openRouterModel,
-                                                mode = translateMode,
+                                                targetLanguage = translateLanguage,
+                                                apiKey = deeplApiKey,
+                                                formality = deeplFormality,
                                                 maxRetries = 1
                                             )
+                                            "Mistral" -> {
+                                                val fullLanguageName = LanguageCodeToName[translateLanguage] ?: translateLanguage
+                                                MistralService.translate(
+                                                    text = "Hello",
+                                                    targetLanguage = fullLanguageName,
+                                                    apiKey = openRouterApiKey,
+                                                    model = openRouterModel,
+                                                    mode = translateMode,
+                                                    maxRetries = 1
+                                                )
+                                            }
+                                            else -> {
+                                                val fullLanguageName = LanguageCodeToName[translateLanguage] ?: translateLanguage
+                                                OpenRouterService.translate(
+                                                    text = "Hello",
+                                                    targetLanguage = fullLanguageName,
+                                                    apiKey = openRouterApiKey,
+                                                    baseUrl = openRouterBaseUrl,
+                                                    model = openRouterModel,
+                                                    mode = translateMode,
+                                                    maxRetries = 1,
+                                                    provider = aiProvider,
+                                                )
+                                            }
                                         }
-                                        else -> {
-                                            val fullLanguageName = LanguageCodeToName[translateLanguage] ?: translateLanguage
-                                            OpenRouterService.translate(
-                                                text = "Hello",
-                                                targetLanguage = fullLanguageName,
-                                                apiKey = openRouterApiKey,
-                                                baseUrl = openRouterBaseUrl,
-                                                model = openRouterModel,
-                                                mode = translateMode,
-                                                maxRetries = 1,
-                                                provider = aiProvider,
-                                            )
-                                        }
+                                        testResultDialogText = result.fold(
+                                            onSuccess = {
+                                                context.getString(
+                                                    R.string.test_connection_success,
+                                                    it.firstOrNull() ?: "OK"
+                                                )
+                                            },
+                                            onFailure = {
+                                                context.getString(
+                                                    R.string.test_connection_failed,
+                                                    it.message ?: it.javaClass.simpleName
+                                                )
+                                            }
+                                        )
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        testResultDialogText = context.getString(
+                                            R.string.test_connection_failed,
+                                            e.message ?: e.javaClass.simpleName
+                                        )
+                                    } finally {
+                                        isTestingKey = false
                                     }
-                                    isTestingKey = false
-                                    testResultDialogText = result.fold(
-                                        onSuccess = { "✅ Berhasil terkoneksi!\nRespons tes: ${it.firstOrNull() ?: "OK"}" },
-                                        onFailure = { "❌ Gagal terkoneksi:\n${it.message}" }
-                                    )
                                 }
                             }
                         }

@@ -53,6 +53,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.core.edit
 import androidx.navigation.NavController
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.R
 import com.convx.music.constants.PlayerIconsKey
@@ -101,15 +103,21 @@ fun PlayerIconsScreen(
     }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    fun persist(slot: PlayerIconSlot, set: PlayerIconSet) {
+    val persistMutex = remember { kotlinx.coroutines.sync.Mutex() }
+
+    fun persist(slot: PlayerIconSlot, transform: (PlayerIconSet) -> PlayerIconSet) {
         val key = if (slot.isV2) V2PlayerIconsKey else PlayerIconsKey
         scope.launch {
-            context.dataStore.edit { it[key] = set.toJson() }
-            // Prune the directory this slot actually lives in. Pruning the V1 directory
-            // against a V2 set (or the reverse) deletes every glyph the user picked for
-            // the other player, since the two use different file names.
-            withContext(Dispatchers.IO) {
-                PlayerIconStore.pruneOrphans(context, set, slot.isV2)
+            persistMutex.withLock {
+                val latestJson = context.dataStore.data.first()[key] ?: "{}"
+                val updated = transform(PlayerIconSet.fromJson(latestJson))
+                context.dataStore.edit { it[key] = updated.toJson() }
+                // Prune the directory this slot actually lives in. Pruning the V1 directory
+                // against a V2 set (or the reverse) deletes every glyph the user picked for
+                // the other player, since the two use different file names.
+                withContext(Dispatchers.IO) {
+                    PlayerIconStore.pruneOrphans(context, updated, slot.isV2)
+                }
             }
         }
     }
@@ -127,7 +135,6 @@ fun PlayerIconsScreen(
                 MediaImport.Kind.PLAYER_ICON
             }
             val destDir = if (slot.isV2) PlayerIconStore.v2Dir(context) else PlayerIconStore.dir(context)
-            val currentSet = if (slot.isV2) v2Set else v1Set
             val result = withContext(Dispatchers.IO) {
                 MediaImport.import(
                     context = context,
@@ -141,16 +148,15 @@ fun PlayerIconsScreen(
                 is MediaImport.Result.Failed ->
                     errorMessage = context.getString(importErrorRes(result.error))
 
-                is MediaImport.Result.Ok -> persist(
-                    slot,
-                    currentSet.with(
+                is MediaImport.Result.Ok -> persist(slot) { latestSet ->
+                    latestSet.with(
                         slot,
                         PlayerIconOverride(
                             fileName = result.file.name,
-                            tint = currentSet.overrides[slot]?.tint ?: false,
+                            tint = latestSet.overrides[slot]?.tint ?: false,
                         ),
-                    ),
-                )
+                    )
+                }
             }
         }
     }
@@ -223,10 +229,12 @@ fun PlayerIconsScreen(
                         slot = slot,
                         override = v2Set.overrides[slot],
                         onPick = { pendingSlot = slot; pickLauncher.launch(ACCEPTED_TYPES) },
-                        onClear = { persist(slot, v2Set.with(slot, null)) },
+                        onClear = { persist(slot) { latest -> latest.with(slot, null) } },
                         onTintChange = { tint ->
-                            val current = v2Set.overrides[slot] ?: return@SlotRow
-                            persist(slot, v2Set.with(slot, current.copy(tint = tint)))
+                            persist(slot) { latest ->
+                                val current = latest.overrides[slot] ?: return@persist latest
+                                latest.with(slot, current.copy(tint = tint))
+                            }
                         },
                     )
                 }
@@ -251,15 +259,23 @@ fun PlayerIconsScreen(
                 )
             }
 
+            Text(
+                text = stringResource(R.string.player_icons),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+            )
             PlayerIconSlot.entries.filter { !it.isV2 }.forEach { slot ->
                 SlotRow(
                     slot = slot,
                     override = v1Set.overrides[slot],
                     onPick = { pendingSlot = slot; pickLauncher.launch(ACCEPTED_TYPES) },
-                    onClear = { persist(slot, v1Set.with(slot, null)) },
+                    onClear = { persist(slot) { latest -> latest.with(slot, null) } },
                     onTintChange = { tint ->
-                        val current = v1Set.overrides[slot] ?: return@SlotRow
-                        persist(slot, v1Set.with(slot, current.copy(tint = tint)))
+                        persist(slot) { latest ->
+                            val current = latest.overrides[slot] ?: return@persist latest
+                            latest.with(slot, current.copy(tint = tint))
+                        }
                     },
                 )
             }

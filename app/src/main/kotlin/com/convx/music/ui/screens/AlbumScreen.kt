@@ -469,10 +469,11 @@ fun AlbumScreen(
                             )
 
                             if (albumCanvasEnabled && canvasArtwork != null) {
+                                val pausedByOverlay = com.convx.music.ui.component.LocalHomeVideoBackgroundPaused.current
                                 CanvasArtworkPlayer(
                                     primaryUrl = canvasArtwork.animated,
                                     fallbackUrl = canvasArtwork.videoUrl,
-                                    isPlaying = true,
+                                    isPlaying = !pausedByOverlay,
                                     onExhausted = albumCanvas.onError,
                                     onReady = albumCanvas.onReady,
                                     modifier = Modifier.fillMaxSize()

@@ -8,6 +8,7 @@ package com.convx.music.ui.screens.settings.diy
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -20,6 +21,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -67,12 +70,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.edit
@@ -141,6 +147,32 @@ fun DiyEditorScreen(navController: NavController) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var emojiOpen by remember { mutableStateOf(false) }
     var editOpen by remember { mutableStateOf(false) }
+    var isClosing by remember { mutableStateOf(false) }
+
+    fun closeWithoutSaving() {
+        if (isClosing) return
+        isClosing = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val persistedJson = context.dataStore.data.first()[DiyLayoutKey] ?: "{}"
+                    DiyStore.pruneOrphans(context, DiyLayout.fromJson(persistedJson))
+                }
+                if (!navController.navigateUp()) {
+                    isClosing = false
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                isClosing = false
+                throw e
+            } catch (_: Exception) {
+                isClosing = false
+            }
+        }
+    }
+
+    BackHandler {
+        closeWithoutSaving()
+    }
 
     LaunchedEffect(orientation) {
         selectedId = null
@@ -267,15 +299,7 @@ fun DiyEditorScreen(navController: NavController) {
         TopControls(
             canUndo = undoStack.isNotEmpty(),
             canRedo = redoStack.isNotEmpty(),
-            onBack = {
-                scope.launch {
-                    withContext(Dispatchers.IO) {
-                        val persistedJson = context.dataStore.data.first()[DiyLayoutKey] ?: "{}"
-                        DiyStore.pruneOrphans(context, DiyLayout.fromJson(persistedJson))
-                    }
-                    navController.navigateUp()
-                }
-            },
+            onBack = { closeWithoutSaving() },
             onUndo = {
                 redoStack.add(layout)
                 layout = undoStack.removeAt(undoStack.lastIndex)
@@ -291,16 +315,28 @@ fun DiyEditorScreen(navController: NavController) {
                 editOpen = false
             },
             onSave = {
-                scope.launch {
-                    val saved = layout
-                    context.dataStore.edit { it[DiyLayoutKey] = saved.toJson() }
-                    withContext(Dispatchers.IO) { DiyStore.pruneOrphans(context, saved) }
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.diy_saved),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    navController.navigateUp()
+                if (!isClosing) {
+                    isClosing = true
+                    scope.launch {
+                        try {
+                            val saved = layout
+                            context.dataStore.edit { it[DiyLayoutKey] = saved.toJson() }
+                            withContext(Dispatchers.IO) { DiyStore.pruneOrphans(context, saved) }
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.diy_saved),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            if (!navController.navigateUp()) {
+                                isClosing = false
+                            }
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            isClosing = false
+                            throw e
+                        } catch (_: Exception) {
+                            isClosing = false
+                        }
+                    }
                 }
             },
             modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
@@ -745,8 +781,8 @@ private fun PopupLayer(
                 onOffsetChange = { emojiOffset = it },
                 maxX = maxX,
                 maxY = maxY,
-            ) {
-                EmojiPanel(onPick = onPickEmoji)
+            ) { dragModifier ->
+                EmojiPanel(onPick = onPickEmoji, dragModifier = dragModifier)
             }
         }
         if (editOpen && selected != null) {
@@ -755,13 +791,14 @@ private fun PopupLayer(
                 onOffsetChange = { editOffset = it },
                 maxX = maxX,
                 maxY = maxY,
-            ) {
+            ) { dragModifier ->
                 StickerPanel(
                     sticker = selected,
                     orientation = orientation,
                     onChange = onChange,
                     onPreviewChange = onPreviewChange,
                     onDragSnapshot = onDragSnapshot,
+                    dragModifier = dragModifier,
                 )
             }
         }
@@ -769,9 +806,8 @@ private fun PopupLayer(
 }
 
 /**
- * A floating panel dragged around by its body. Appears just above the bottom pill bar and follows
- * the finger wherever it is pulled; sliders, switches and buttons inside keep their own gestures,
- * so grabbing a control adjusts it and grabbing anything else moves the panel.
+ * A floating panel dragged around by its grab handle header. Appears just above the bottom pill bar
+ * and follows the finger wherever it is pulled while keeping inner scroll/sliders conflict-free.
  */
 @Composable
 private fun BoxScope.DraggablePanel(
@@ -779,40 +815,58 @@ private fun BoxScope.DraggablePanel(
     onOffsetChange: (Offset) -> Unit,
     maxX: Float,
     maxY: Float,
-    content: @Composable () -> Unit,
+    content: @Composable (dragModifier: Modifier) -> Unit,
 ) {
     val liveOffset by rememberUpdatedState(offset)
+    var panelSize by remember { mutableStateOf(IntSize.Zero) }
+    val clampedMaxX = ((maxX - panelSize.width) / 2f).coerceAtLeast(0f)
+    val clampedMaxY = (maxY - panelSize.height).coerceAtLeast(0f)
+    val dragModifier = Modifier.pointerInput(clampedMaxX, clampedMaxY) {
+        detectDragGestures { _, dragAmount ->
+            val current = liveOffset
+            onOffsetChange(
+                Offset(
+                    (current.x + dragAmount.x).coerceIn(-clampedMaxX, clampedMaxX),
+                    (current.y + dragAmount.y).coerceIn(-clampedMaxY, 0f),
+                ),
+            )
+        }
+    }
     Box(
         modifier = Modifier
             .align(Alignment.BottomCenter)
-            .offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
-            .pointerInput(maxX, maxY) {
-                detectDragGestures { change, dragAmount ->
-                    val current = liveOffset
-                    onOffsetChange(
-                        Offset(
-                            (current.x + dragAmount.x).coerceIn(-maxX, maxX),
-                            (current.y + dragAmount.y).coerceIn(-maxY, 0f),
-                        ),
-                    )
-                }
-            },
+            .onSizeChanged { size ->
+                panelSize = size
+                val nextMaxX = ((maxX - size.width) / 2f).coerceAtLeast(0f)
+                val nextMaxY = (maxY - size.height).coerceAtLeast(0f)
+                val clamped = Offset(
+                    liveOffset.x.coerceIn(-nextMaxX, nextMaxX),
+                    liveOffset.y.coerceIn(-nextMaxY, 0f),
+                )
+                if (clamped != liveOffset) onOffsetChange(clamped)
+            }
+            .offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) },
     ) {
-        content()
+        content(dragModifier)
     }
 }
 
 /** Rounded floating chrome shared by every popup, with a grab-handle bar up top. */
 @Composable
-private fun PopupPanel(content: @Composable () -> Unit) {
+private fun PopupPanel(
+    width: Dp,
+    dragModifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     Surface(
+        modifier = Modifier.width(width),
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
         tonalElevation = 4.dp,
         shadowElevation = 12.dp,
     ) {
         Column {
-            GrabHandle()
+            GrabHandle(dragModifier)
             content()
         }
     }
@@ -820,11 +874,11 @@ private fun PopupPanel(content: @Composable () -> Unit) {
 
 /** A little bar that signals the panel can be picked up and moved. */
 @Composable
-private fun GrabHandle() {
+private fun GrabHandle(modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 6.dp),
+            .padding(top = 12.dp, bottom = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -838,11 +892,14 @@ private fun GrabHandle() {
 }
 
 @Composable
-private fun EmojiPanel(onPick: (String) -> Unit) {
-    PopupPanel {
+private fun EmojiPanel(
+    onPick: (String) -> Unit,
+    dragModifier: Modifier = Modifier,
+) {
+    PopupPanel(width = 280.dp, dragModifier = dragModifier) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(6),
-            modifier = Modifier.widthIn(max = 280.dp).height(200.dp).padding(horizontal = 12.dp),
+            modifier = Modifier.fillMaxWidth().height(200.dp).padding(horizontal = 12.dp),
         ) {
             items(EMOJI_PALETTE) { emoji ->
                 Text(
@@ -866,11 +923,16 @@ private fun StickerPanel(
     onChange: (DiySticker) -> Unit,
     onPreviewChange: (DiySticker) -> Unit,
     onDragSnapshot: () -> Unit,
+    dragModifier: Modifier = Modifier,
 ) {
-    PopupPanel {
+    PopupPanel(width = 300.dp, dragModifier = dragModifier) {
         val transform = sticker.transformFor(orientation)
         Column(
-            Modifier.widthIn(min = 260.dp, max = 300.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 360.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
         ) {
             LowResolutionHint(sticker, transform)
 

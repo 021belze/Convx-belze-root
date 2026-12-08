@@ -205,7 +205,8 @@ fun PlayerV2(
     val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
     val castVolume by castHandler?.castVolume?.collectAsState() ?: remember { mutableFloatStateOf(1f) }
 
-    LaunchedEffect(playerConnection) {
+    LaunchedEffect(playerConnection, isPreviewOnly) {
+        if (isPreviewOnly) return@LaunchedEffect
         launch {
             playerConnection.requestShowLyrics.collect { shouldShow ->
                 if (shouldShow) {
@@ -252,8 +253,11 @@ fun PlayerV2(
         }
     }
 
-    LaunchedEffect(playerState, state.isCollapsed) {
-        onShowingOverlayChange(!state.isCollapsed && playerState != PlayerInternalState.COVER)
+    LaunchedEffect(playerState) {
+        onShowingOverlayChange(playerState != PlayerInternalState.COVER)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onShowingOverlayChange(false) }
     }
     
     var controlsVisible by remember { mutableStateOf(true) }
@@ -1045,11 +1049,12 @@ fun PlayerV2(
                                         IconButton(
                                             onClick = playerConnection::toggleLike
                                         ) {
-                                            Icon(
-                                                painter = painterResource(if (isLiked) R.drawable.favorite else R.drawable.favorite_border),
-                                                contentDescription = "Like",
+                                            PlayerGlyph(
+                                                slot = if (isLiked) PlayerIconSlot.V2_LIKED else PlayerIconSlot.V2_LIKE,
+                                                fallback = if (isLiked) R.drawable.favorite else R.drawable.favorite_border,
                                                 tint = adaptivePrimary,
-                                                modifier = Modifier.size(24.dp)
+                                                contentDescription = "Like",
+                                                modifier = Modifier.size(24.dp),
                                             )
                                         }
                                         
@@ -1089,11 +1094,12 @@ fun PlayerV2(
                                                 }
                                             }
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.MoreVert,
-                                                contentDescription = "Options",
+                                            PlayerGlyph(
+                                                slot = PlayerIconSlot.V2_MORE,
+                                                fallback = R.drawable.more_horiz,
                                                 tint = adaptivePrimary,
-                                                modifier = Modifier.size(24.dp)
+                                                contentDescription = "Options",
+                                                modifier = Modifier.size(24.dp),
                                             )
                                         }
                                     }

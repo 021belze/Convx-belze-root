@@ -1642,17 +1642,18 @@ class MainActivity : ComponentActivity() {
                 val hasTabletMiniPlayerPill = showTabletSidebar && !inSearchScreen && playerMediaMetadata != null
                 val hasPlayerDefaultGlass =
                     showBottomSheetPlayer && playerAboveBars && playerBackground == PlayerBackgroundStyle.DEFAULT
+                val chromeVisible = !playerBottomSheetState.isExpanded
                 val backdropHasConsumer = hasActiveAppBackdropConsumer(
                     config = glassEffectConfig,
                     glassAllowed = glassAllowed,
                     inWebViewRoute = inWebViewRoute,
-                    showPhoneNavBar = showPhoneNavBar,
-                    showTabletSidebar = showTabletSidebar,
-                    hasStandaloneMiniPlayer = hasStandaloneMiniPlayer,
-                    hasTabletMiniPlayerPill = hasTabletMiniPlayerPill,
-                    isTabletSearchOpen = inSearchScreen,
+                    showPhoneNavBar = showPhoneNavBar && chromeVisible,
+                    showTabletSidebar = showTabletSidebar && chromeVisible,
+                    hasStandaloneMiniPlayer = hasStandaloneMiniPlayer && chromeVisible,
+                    hasTabletMiniPlayerPill = hasTabletMiniPlayerPill && chromeVisible,
+                    isTabletSearchOpen = inSearchScreen && chromeVisible,
                     hasPlayerDefaultGlass = hasPlayerDefaultGlass,
-                    hasPhoneMiniPlayer = showPhoneNavBar && hasDockedPlayerAccessory,
+                    hasPhoneMiniPlayer = showPhoneNavBar && hasDockedPlayerAccessory && chromeVisible,
                 )
                 val appMotionFrozenState = remember(backdropFreeze, playerBottomSheetState) {
                     derivedStateOf {

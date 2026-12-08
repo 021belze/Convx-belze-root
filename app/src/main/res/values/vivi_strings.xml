@@ -1288,7 +1288,7 @@
     <string name="font_outfit">Outfit</string>
     <string name="font_plus_jakarta_sans">Plus Jakarta Sans</string>
     <string name="typography_preview">Typography Preview</string>
-    <string name="preview_text_quote">"Where words fail, music speaks."</string>
+    <string name="preview_text_quote">\"Where words fail, music speaks.\"</string>
     <string name="font_system_desc">Use the default system typeface.</string>
     <string name="font_google_sans_desc">Google\'s signature geometric sans-serif.</string>
     <string name="font_sans_flex_desc">A modern versatile flexible sans-serif.</string>
@@ -1351,4 +1351,9 @@
     <string name="corner_radius_value">Value</string>
     <string name="corner_radius_adjust">Or adjust Radius</string>
     <string name="corner_radius_label">Corner Radius: %1$ddp</string>
+    <string name="test_api_key_connection">Test API Key &amp; Connection</string>
+    <string name="testing_connection">Testing connection…</string>
+    <string name="test_api_key_desc">Verify API key validity and connection to the AI provider</string>
+    <string name="test_connection_success">Connection successful!\nTest response: %1$s</string>
+    <string name="test_connection_failed">Connection failed:\n%1$s</string>
 </resources>

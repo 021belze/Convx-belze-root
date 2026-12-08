@@ -40,6 +40,22 @@ fun computeGradientAverageLuminance(colors: List<Color>): Float {
 fun isGradientLight(colors: List<Color>, threshold: Float = 0.45f): Boolean =
     computeGradientAverageLuminance(colors) > threshold
 
+fun isPlayerBackdropLight(
+    playerBackground: com.convx.music.constants.PlayerBackgroundStyle,
+    useDarkTheme: Boolean,
+    staticColorLuminance: Float,
+    customGradientIsLight: Boolean,
+): Boolean = when (playerBackground) {
+    com.convx.music.constants.PlayerBackgroundStyle.DEFAULT -> !useDarkTheme
+    com.convx.music.constants.PlayerBackgroundStyle.STATIC -> staticColorLuminance > 0.4f
+    com.convx.music.constants.PlayerBackgroundStyle.CUSTOM_GRADIENT -> customGradientIsLight
+    com.convx.music.constants.PlayerBackgroundStyle.BLUR,
+    com.convx.music.constants.PlayerBackgroundStyle.GRADIENT,
+    com.convx.music.constants.PlayerBackgroundStyle.GLOW_ANIMATED,
+    com.convx.music.constants.PlayerBackgroundStyle.APPLE_MUSIC,
+    com.convx.music.constants.PlayerBackgroundStyle.LIVE_MESH -> false
+}
+
 /**
  * Paints a multi-stop linear gradient tilted by [angleDeg] (0 = left-to-right,
  * 90 = top-to-bottom). Drawn in [drawBehind] because the start/end offsets can

@@ -286,6 +286,23 @@ fun AppearanceSettings(
         mutableStateOf(false)
     }
 
+    val (thumbnailCornerRadius, onThumbnailCornerRadiusChange) = rememberPreference(
+        ThumbnailCornerRadiusKey,
+        defaultValue = 3f
+    )
+    var showThumbnailCornerRadiusDialog by rememberSaveable { mutableStateOf(false) }
+
+    if (showThumbnailCornerRadiusDialog) {
+        ThumbnailCornerRadiusModal(
+            initialRadius = thumbnailCornerRadius,
+            onDismiss = { showThumbnailCornerRadiusDialog = false },
+            onRadiusSelected = { radius ->
+                onThumbnailCornerRadiusChange(radius)
+                showThumbnailCornerRadiusDialog = false
+            }
+        )
+    }
+
     if (showLyricsPositionDialog) {
         EnumDialog(
             onDismiss = { showLyricsPositionDialog = false },
@@ -639,13 +656,6 @@ fun AppearanceSettings(
         item(key = "group_player") {
         Spacer(modifier = Modifier.height(27.dp))
 
-        val (thumbnailCornerRadius, onThumbnailCornerRadiusChange) = rememberPreference(
-            ThumbnailCornerRadiusKey,
-            defaultValue = 3f
-        )
-        
-        var showThumbnailCornerRadiusDialog by rememberSaveable { mutableStateOf(false) }
-
         Material3SettingsGroup(
             title = stringResource(R.string.player),
             items = listOfNotNull(
@@ -790,17 +800,6 @@ fun AppearanceSettings(
                 )
             )
         )
-
-        if (showThumbnailCornerRadiusDialog) {
-            ThumbnailCornerRadiusModal(
-                initialRadius = thumbnailCornerRadius,
-                onDismiss = { showThumbnailCornerRadiusDialog = false },
-                onRadiusSelected = { radius ->
-                    onThumbnailCornerRadiusChange(radius)
-                    showThumbnailCornerRadiusDialog = false
-                }
-            )
-        }
         }
 
         item(key = "group_lyrics") {
