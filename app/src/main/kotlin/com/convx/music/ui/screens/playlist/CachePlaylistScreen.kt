@@ -140,6 +140,7 @@ import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
 import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.material3.LocalContentColor
 import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.rememberChromeScrimProgress
 import java.time.LocalDateTime
@@ -344,10 +345,28 @@ fun CachePlaylistScreen(
                         item(key = "playlist_header") {
                             CachePlaylistHeader(
                                 songs = filteredSongs,
+                                totalCacheBytes = uiState.totalCacheBytes,
                                 context = context,
                                 menuState = menuState,
                                 tint = tint,
                                 onTint = onTint,
+                                onClearCache = {
+                                    val protectedIds = runCatching {
+                                        playerConnection.service.liveProtectedMediaIdsSnapshot()
+                                    }.getOrElse { setOfNotNull(mediaMetadata?.id) }
+                                    viewModel.clearAllCache(
+                                        protectedMediaIds = protectedIds,
+                                        activeMediaId = mediaMetadata?.id,
+                                    ) { skipped ->
+                                        if (skipped > 0) {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.cache_skipped_active_song),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                },
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -421,6 +440,14 @@ fun CachePlaylistScreen(
                                                     viewModel.removeSongFromCache(
                                                         songId = songId,
                                                         protectedMediaIds = protectedIds,
+                                                        activeMediaId = mediaMetadata?.id,
+                                                        onSkipped = {
+                                                            android.widget.Toast.makeText(
+                                                                context,
+                                                                context.getString(R.string.cache_skipped_active_song),
+                                                                android.widget.Toast.LENGTH_SHORT,
+                                                            ).show()
+                                                        },
                                                     )
                                                 },
                                             )
@@ -445,7 +472,7 @@ fun CachePlaylistScreen(
                                         } else {
                                             playerConnection.playQueue(
                                                 ListQueue(
-                                                    title = "Cache Songs",
+                                                    title = context.getString(R.string.cached_playlist),
                                                     items = filteredSongs.map { it.toMediaItem() },
                                                     startIndex = index
                                                 )
@@ -560,7 +587,25 @@ fun CachePlaylistScreen(
                                     SelectionSongMenu(
                                         songSelection = filteredSongs.filter { it.id in selection },
                                         onDismiss = menuState::dismiss,
-                                        clearAction = onExitSelectionMode
+                                        clearAction = onExitSelectionMode,
+                                        onRemoveFromCache = { ids ->
+                                            val protectedIds = runCatching {
+                                                playerConnection.service.liveProtectedMediaIdsSnapshot()
+                                            }.getOrElse { setOfNotNull(mediaMetadata?.id) }
+                                            viewModel.removeSongsFromCache(
+                                                songIds = ids,
+                                                protectedMediaIds = protectedIds,
+                                                activeMediaId = mediaMetadata?.id,
+                                            ) { _, skipped ->
+                                                if (skipped > 0) {
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        context.getString(R.string.cache_skipped_active_song),
+                                                        android.widget.Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        },
                                     )
                                 }
                             }
@@ -651,10 +696,12 @@ fun CachePlaylistScreen(
 @Composable
 private fun CachePlaylistHeader(
     songs: List<Song>,
+    totalCacheBytes: Long,
     context: android.content.Context,
     menuState: com.convx.music.ui.component.MenuState,
     tint: Color,
     onTint: Color,
+    onClearCache: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
@@ -669,34 +716,64 @@ private fun CachePlaylistHeader(
     val downloadState = downloadSummary.aggregateState
 
     var showRemoveDownloadDialog by remember { mutableStateOf(false) }
+    var showClearCacheDialog by remember { mutableStateOf(false) }
     if (showRemoveDownloadDialog) {
-        DefaultDialog(
-            onDismiss = { showRemoveDownloadDialog = false },
-            content = {
-                Text(
-                    text = stringResource(
-                        R.string.remove_download_playlist_confirm,
-                        stringResource(R.string.cached_playlist)
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                )
-            },
-            buttons = {
-                TextButton(onClick = { showRemoveDownloadDialog = false }) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
-                TextButton(
-                    onClick = {
-                        showRemoveDownloadDialog = false
-                        val ids = songs.filterNot { it.song.isLocal }.map { it.id }
-                        removeDownloadsAndClearDb(context, ids, database)
-                    },
-                ) {
-                    Text(text = stringResource(android.R.string.ok))
-                }
-            },
-        )
+        CompositionLocalProvider(com.convx.music.ui.component.LocalDialogDarkGlass provides true) {
+            DefaultDialog(
+                onDismiss = { showRemoveDownloadDialog = false },
+                content = {
+                    Text(
+                        text = stringResource(
+                            R.string.remove_download_playlist_confirm,
+                            stringResource(R.string.cached_playlist)
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                },
+                buttons = {
+                    TextButton(onClick = { showRemoveDownloadDialog = false }) {
+                        Text(text = stringResource(android.R.string.cancel))
+                    }
+                    TextButton(
+                        onClick = {
+                            showRemoveDownloadDialog = false
+                            val ids = songs.filterNot { it.song.isLocal }.map { it.id }
+                            removeDownloadsAndClearDb(context, ids, database)
+                        },
+                    ) {
+                        Text(text = stringResource(android.R.string.ok))
+                    }
+                },
+            )
+        }
+    }
+    if (showClearCacheDialog) {
+        CompositionLocalProvider(com.convx.music.ui.component.LocalDialogDarkGlass provides true) {
+            DefaultDialog(
+                onDismiss = { showClearCacheDialog = false },
+                content = {
+                    Text(
+                        text = stringResource(R.string.clear_song_cache_dialog),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                },
+                buttons = {
+                    TextButton(onClick = { showClearCacheDialog = false }) {
+                        Text(text = stringResource(android.R.string.cancel))
+                    }
+                    TextButton(
+                        onClick = {
+                            showClearCacheDialog = false
+                            onClearCache()
+                        },
+                    ) {
+                        Text(text = stringResource(android.R.string.ok))
+                    }
+                },
+            )
+        }
     }
 
     Column(
@@ -735,13 +812,17 @@ private fun CachePlaylistHeader(
 
         Spacer(Modifier.height(8.dp))
 
-        // Metadata - Song Count • Duration
+        // Metadata - Song Count • Duration • Cache Size
         Text(
             text = buildString {
                 append(pluralStringResource(R.plurals.n_song, songs.size, songs.size))
                 if (cacheLength > 0) {
                     append(" • ")
                     append(makeTimeString(cacheLength * 1000L))
+                }
+                if (totalCacheBytes > 0L) {
+                    append(" • ")
+                    append(android.text.format.Formatter.formatShortFileSize(context, totalCacheBytes))
                 }
             },
             style = MaterialTheme.typography.bodyMedium,
@@ -846,55 +927,76 @@ private fun CachePlaylistHeader(
             }
 
             // More Options
-            Surface(
+            val appPopoverHost = com.convx.music.ui.component.LocalAppPopoverHost.current
+            val cachedTitle = stringResource(R.string.cached_playlist)
+            var moreAnchor by remember {
+                mutableStateOf(com.convx.music.ui.component.PopoverAnchorRect(0f, 0f, 0f, 0f))
+            }
+            GlassCircleButton(
                 onClick = {
-                    menuState.show {
-                        CachePlaylistMenu(
-                            downloadState = downloadState,
-                            showDownloadItem = downloadSummary.hasDownloadable,
-                            hasCompletedDownloads = downloadSummary.hasCompleted,
-                            onRemoveDownload = { showRemoveDownloadDialog = true },
-                            onQueue = {
-                                playerConnection.addToQueue(
-                                    songs.map { it.toMediaItem() }
+                    val onDownloadAction = {
+                        val downloadable = songs.filterNot { it.song.isLocal }
+                        if (downloadable.isNotEmpty()) {
+                            when (downloadState) {
+                                Download.STATE_COMPLETED -> showRemoveDownloadDialog = true
+                                Download.STATE_DOWNLOADING -> cancelDownloads(
+                                    context,
+                                    downloadable.map { it.id },
+                                    downloads,
                                 )
-                            },
-                            onDownload = {
-                                val downloadable = songs.filterNot { it.song.isLocal }
-                                if (downloadable.isEmpty()) return@CachePlaylistMenu
-                                when (downloadState) {
-                                    Download.STATE_COMPLETED -> showRemoveDownloadDialog = true
-                                    Download.STATE_DOWNLOADING -> cancelDownloads(
-                                        context,
-                                        downloadable.map { it.id },
-                                        downloads,
+                                else -> downloadSongs(
+                                    context,
+                                    downloadable.map { DownloadTarget(it.id, it.title) },
+                                    downloads,
+                                )
+                            }
+                        }
+                    }
+                    if (appPopoverHost != null) {
+                        appPopoverHost.show(anchor = moreAnchor) { dismiss ->
+                            com.convx.music.ui.menu.CachePlaylistPopoverContent(
+                                title = cachedTitle,
+                                downloadState = downloadState,
+                                showDownloadItem = downloadSummary.hasDownloadable,
+                                hasCompletedDownloads = downloadSummary.hasCompleted,
+                                onRemoveDownload = { showRemoveDownloadDialog = true },
+                                onQueue = {
+                                    playerConnection.addToQueue(
+                                        songs.map { it.toMediaItem() }
                                     )
-                                    else -> downloadSongs(
-                                        context,
-                                        downloadable.map { DownloadTarget(it.id, it.title) },
-                                        downloads,
+                                },
+                                onDownload = onDownloadAction,
+                                onClearCache = { showClearCacheDialog = true },
+                                onDismiss = dismiss,
+                            )
+                        }
+                    } else {
+                        menuState.show {
+                            CachePlaylistMenu(
+                                downloadState = downloadState,
+                                showDownloadItem = downloadSummary.hasDownloadable,
+                                hasCompletedDownloads = downloadSummary.hasCompleted,
+                                onRemoveDownload = { showRemoveDownloadDialog = true },
+                                onQueue = {
+                                    playerConnection.addToQueue(
+                                        songs.map { it.toMediaItem() }
                                     )
-                                }
-                            },
-                            onDismiss = { menuState.dismiss() }
-                        )
+                                },
+                                onDownload = onDownloadAction,
+                                onClearCache = { showClearCacheDialog = true },
+                                onDismiss = { menuState.dismiss() }
+                            )
+                        }
                     }
                 },
-                shape = androidx.compose.foundation.shape.CircleShape,
-                color = LocalContentColor.current.copy(alpha = 0.15f),
-                modifier = Modifier.size(48.dp)
+                size = 48.dp,
+                modifier = Modifier.captureAnchorBounds { moreAnchor = it },
             ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.more_vert),
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = LocalContentColor.current
-                    )
-                }
+                Icon(
+                    painter = painterResource(R.drawable.more_vert),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
 
@@ -903,9 +1005,16 @@ private fun CachePlaylistHeader(
         val staticDescription = remember(songs.size, cacheLength) {
             val name = context.getString(R.string.cached_playlist)
             val trackCountText = context.resources.getQuantityString(R.plurals.n_song, songs.size, songs.size)
-            "$name is your local collection of cached tracks, featuring $trackCountText.${
-                if (cacheLength > 0) " Combined duration is ${makeTimeString(cacheLength * 1000L)}." else ""
-            } These songs are stored on your device for quick access."
+            if (cacheLength > 0) {
+                context.getString(
+                    R.string.cache_playlist_description_with_duration,
+                    name,
+                    trackCountText,
+                    makeTimeString(cacheLength * 1000L),
+                )
+            } else {
+                context.getString(R.string.cache_playlist_description, name, trackCountText)
+            }
         }
 
         Column(
@@ -914,7 +1023,7 @@ private fun CachePlaylistHeader(
                 .padding(horizontal = 20.dp)
         ) {
             Text(
-                text = stringResource(R.string.about_album),
+                text = stringResource(R.string.about_playlist),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = onTint,

@@ -65,6 +65,9 @@ import kotlinx.coroutines.delay
 /** When true inside a Player popover flow, dialogs adopt Convx's translucent dark-glass surface. */
 val LocalDialogDarkGlass = staticCompositionLocalOf { false }
 
+/** When true inside an [OverlayMenu] glass surface, menu groups and action grids use translucent glass pills. */
+val LocalGlassPopupSurface = staticCompositionLocalOf { false }
+
 private val DarkGlassDialogShape = RoundedCornerShape(24.dp)
 private val DarkGlassDialogContainer = Color(0xFF1C1C1E).copy(alpha = 0.94f)
 private val DarkGlassDialogRim = Brush.verticalGradient(
@@ -75,7 +78,7 @@ private val DarkGlassDialogRim = Brush.verticalGradient(
 )
 
 @Composable
-private fun ProvideDarkGlassDialogTheme(
+internal fun ProvideDarkGlassDialogTheme(
     darkGlass: Boolean,
     content: @Composable () -> Unit,
 ) {

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -76,6 +75,7 @@ fun SelectionSongMenu(
     onDismiss: () -> Unit,
     clearAction: () -> Unit,
     songPosition: List<PlaylistSongMap>? = emptyList(),
+    onRemoveFromCache: ((List<String>) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val database = LocalDatabase.current
@@ -133,12 +133,14 @@ fun SelectionSongMenu(
         mutableStateOf(false)
     }
 
+    val selectionTitle = stringResource(R.string.selection)
+
     if (showRemoveDownloadDialog) {
         DefaultDialog(
             onDismiss = { showRemoveDownloadDialog = false },
             content = {
                 Text(
-                    text = stringResource(R.string.remove_download_playlist_confirm, "selection"),
+                    text = stringResource(R.string.remove_download_playlist_confirm, selectionTitle),
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 18.dp),
                 )
@@ -193,7 +195,7 @@ fun SelectionSongMenu(
                             onDismiss()
                             playerConnection.playQueue(
                                 ListQueue(
-                                    title = "Selection",
+                                    title = selectionTitle,
                                     items = songSelection.map { it.toMediaItem() },
                                 ),
                             )
@@ -214,7 +216,7 @@ fun SelectionSongMenu(
                             onDismiss()
                             playerConnection.playQueue(
                                 ListQueue(
-                                    title = "Selection",
+                                    title = selectionTitle,
                                     items = songSelection.shuffled().map { it.toMediaItem() },
                                 ),
                             )
@@ -262,28 +264,6 @@ fun SelectionSongMenu(
                         )
                         add(
                             Material3MenuItemData(
-                                title = { Text(text = stringResource(R.string.shuffle)) },
-                                description = { Text(text = stringResource(R.string.add_to_queue_desc)) },
-                                icon = {
-                                    Icon(
-                                        painter = painterResource(R.drawable.shuffle),
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    onDismiss()
-                                    playerConnection.playQueue(
-                                        ListQueue(
-                                            title = "Selection",
-                                            items = songSelection.shuffled().map { it.toMediaItem() },
-                                        ),
-                                    )
-                                    clearAction()
-                                }
-                            )
-                        )
-                        add(
-                            Material3MenuItemData(
                                 title = { Text(text = stringResource(R.string.add_to_queue)) },
                                 description = { Text(text = stringResource(R.string.add_to_queue_desc)) },
                                 icon = {
@@ -300,21 +280,6 @@ fun SelectionSongMenu(
                             )
                         )
                     }
-                    add(
-                        Material3MenuItemData(
-                            title = { Text(text = stringResource(R.string.add_to_playlist)) },
-                            description = { Text(text = stringResource(R.string.add_to_playlist_desc)) },
-                            icon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.playlist_add),
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                showChoosePlaylistDialog = true
-                            }
-                        )
-                    )
                     add(
                         Material3MenuItemData(
                             title = {
@@ -503,6 +468,24 @@ fun SelectionSongMenu(
                             }
                         )
                     )
+                    if (onRemoveFromCache != null && songSelection.isNotEmpty()) {
+                        add(
+                            Material3MenuItemData(
+                                title = { Text(text = stringResource(R.string.remove_from_cache)) },
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.delete),
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    onDismiss()
+                                    onRemoveFromCache(songSelection.map { it.id })
+                                    clearAction()
+                                }
+                            )
+                        )
+                    }
                     if (songPosition?.isNotEmpty() == true) {
                         add(
                             Material3MenuItemData(
@@ -586,12 +569,14 @@ fun SelectionMediaMetadataMenu(
         mutableStateOf(false)
     }
 
+    val selectionTitle = stringResource(R.string.selection)
+
     if (showRemoveDownloadDialog) {
         DefaultDialog(
             onDismiss = { showRemoveDownloadDialog = false },
             content = {
                 Text(
-                    text = stringResource(R.string.remove_download_playlist_confirm, "selection"),
+                    text = stringResource(R.string.remove_download_playlist_confirm, selectionTitle),
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(horizontal = 18.dp),
                 )
@@ -669,7 +654,7 @@ fun SelectionMediaMetadataMenu(
                                     onDismiss()
                                     playerConnection.playQueue(
                                         ListQueue(
-                                            title = "Selection",
+                                            title = selectionTitle,
                                             items = songSelection.map { it.toMediaItem() },
                                         ),
                                     )
@@ -690,7 +675,7 @@ fun SelectionMediaMetadataMenu(
                                     onDismiss()
                                     playerConnection.playQueue(
                                         ListQueue(
-                                            title = "Selection",
+                                            title = selectionTitle,
                                             items = songSelection.shuffled().map { it.toMediaItem() },
                                         ),
                                     )
@@ -777,24 +762,17 @@ fun SelectionMediaMetadataMenu(
                                 Download.STATE_COMPLETED -> {
                                     Material3MenuItemData(
                                         title = {
-                                            Text(
-                                                text = stringResource(R.string.remove_download),
-                                                color = MaterialTheme.colorScheme.surface
-                                            )
+                                            Text(text = stringResource(R.string.remove_download))
                                         },
                                         icon = {
                                             Icon(
                                                 painter = painterResource(R.drawable.offline),
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.surface
                                             )
                                         },
                                         onClick = {
                                             showRemoveDownloadDialog = true
                                         },
-                                        cardColors = CardDefaults.cardColors(
-                                            containerColor = MaterialTheme.colorScheme.onSurface
-                                        )
                                     )
                                 }
                                 Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {

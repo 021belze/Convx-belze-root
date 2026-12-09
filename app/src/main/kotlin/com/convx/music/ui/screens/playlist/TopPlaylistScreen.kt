@@ -135,6 +135,7 @@ import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.LocalContentColor
 import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.rememberChromeScrimProgress
 import androidx.compose.ui.draw.clip
@@ -239,33 +240,35 @@ fun TopPlaylistScreen(
     var showRemoveDownloadDialog by remember { mutableStateOf(false) }
 
     if (showRemoveDownloadDialog) {
-        DefaultDialog(
-            onDismiss = { showRemoveDownloadDialog = false },
-            content = {
-                Text(
-                    text = stringResource(R.string.remove_download_playlist_confirm, name),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                )
-            },
-            buttons = {
-                TextButton(
-                    onClick = { showRemoveDownloadDialog = false },
-                ) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
+        CompositionLocalProvider(com.convx.music.ui.component.LocalDialogDarkGlass provides true) {
+            DefaultDialog(
+                onDismiss = { showRemoveDownloadDialog = false },
+                content = {
+                    Text(
+                        text = stringResource(R.string.remove_download_playlist_confirm, name),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                },
+                buttons = {
+                    TextButton(
+                        onClick = { showRemoveDownloadDialog = false },
+                    ) {
+                        Text(text = stringResource(android.R.string.cancel))
+                    }
 
-                TextButton(
-                    onClick = {
-                        showRemoveDownloadDialog = false
-                        val ids = songs.orEmpty().filterNot { it.song.isLocal }.map { it.song.id }
-                        removeDownloadsAndClearDb(context, ids, database)
-                    },
-                ) {
-                    Text(text = stringResource(android.R.string.ok))
-                }
-            },
-        )
+                    TextButton(
+                        onClick = {
+                            showRemoveDownloadDialog = false
+                            val ids = songs.orEmpty().filterNot { it.song.isLocal }.map { it.song.id }
+                            removeDownloadsAndClearDb(context, ids, database)
+                        },
+                    ) {
+                        Text(text = stringResource(android.R.string.ok))
+                    }
+                },
+            )
+        }
     }
 
     val state = rememberLazyListState()
@@ -848,42 +851,66 @@ private fun TopPlaylistHeader(
                     }
                 }
 
+                val appPopoverHost = com.convx.music.ui.component.LocalAppPopoverHost.current
+                var moreAnchor by remember {
+                    mutableStateOf(com.convx.music.ui.component.PopoverAnchorRect(0f, 0f, 0f, 0f))
+                }
                 GlassCircleButton(
                     onClick = {
-                        menuState.show {
-                            TopPlaylistMenu(
-                                downloadState = downloadState,
-                                showDownloadItem = showDownloadItem,
-                                hasCompletedDownloads = hasCompletedDownloads,
-                                onRemoveDownload = onShowRemoveDownloadDialog,
-                                onQueue = {
-                                    playerConnection.addToQueue(songs.map { it.toMediaItem() })
-                                },
-                                onDownload = {
-                                    val downloadable = songs.filterNot { it.song.isLocal }
-                                    if (downloadable.isEmpty()) return@TopPlaylistMenu
-                                    when (downloadState) {
-                                        Download.STATE_COMPLETED -> onShowRemoveDownloadDialog()
-                                        // Cancel, not remove: this used to delete every
-                                        // song in the list, finished ones included.
-                                        Download.STATE_DOWNLOADING -> cancelDownloads(
-                                            context,
-                                            downloadable.map { it.id },
-                                            downloads,
-                                        )
+                        val onDownloadAction = {
+                            val downloadable = songs.filterNot { it.song.isLocal }
+                            if (downloadable.isNotEmpty()) {
+                                when (downloadState) {
+                                    Download.STATE_COMPLETED -> onShowRemoveDownloadDialog()
+                                    // Cancel, not remove: this used to delete every
+                                    // song in the list, finished ones included.
+                                    Download.STATE_DOWNLOADING -> cancelDownloads(
+                                        context,
+                                        downloadable.map { it.id },
+                                        downloads,
+                                    )
 
-                                        else -> downloadSongs(
-                                            context,
-                                            downloadable.map { DownloadTarget(it.id, it.title) },
-                                            downloads,
-                                        )
-                                    }
-                                },
-                                onDismiss = { menuState.dismiss() }
-                            )
+                                    else -> downloadSongs(
+                                        context,
+                                        downloadable.map { DownloadTarget(it.id, it.title) },
+                                        downloads,
+                                    )
+                                }
+                            }
+                        }
+                        if (appPopoverHost != null) {
+                            appPopoverHost.show(anchor = moreAnchor) { dismiss ->
+                                com.convx.music.ui.menu.TopPlaylistPopoverContent(
+                                    title = name,
+                                    downloadState = downloadState,
+                                    showDownloadItem = showDownloadItem,
+                                    hasCompletedDownloads = hasCompletedDownloads,
+                                    onRemoveDownload = onShowRemoveDownloadDialog,
+                                    onQueue = {
+                                        playerConnection.addToQueue(songs.map { it.toMediaItem() })
+                                    },
+                                    onDownload = onDownloadAction,
+                                    onDismiss = dismiss,
+                                )
+                            }
+                        } else {
+                            menuState.show {
+                                TopPlaylistMenu(
+                                    downloadState = downloadState,
+                                    showDownloadItem = showDownloadItem,
+                                    hasCompletedDownloads = hasCompletedDownloads,
+                                    onRemoveDownload = onShowRemoveDownloadDialog,
+                                    onQueue = {
+                                        playerConnection.addToQueue(songs.map { it.toMediaItem() })
+                                    },
+                                    onDownload = onDownloadAction,
+                                    onDismiss = { menuState.dismiss() }
+                                )
+                            }
                         }
                     },
                     size = 48.dp,
+                    modifier = Modifier.captureAnchorBounds { moreAnchor = it },
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.more_vert),
@@ -895,13 +922,14 @@ private fun TopPlaylistHeader(
 
             Spacer(Modifier.height(24.dp))
 
+            val trackCountText = pluralStringResource(R.plurals.n_song, songs.size, songs.size)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.about_album),
+                    text = stringResource(R.string.about_playlist),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = onTint,
@@ -911,7 +939,7 @@ private fun TopPlaylistHeader(
                     androidx.compose.material3.LocalContentColor provides onTint,
                 ) {
                     ExpandableText(
-                        text = "$name is a playlist featuring your ${songs.size} most played tracks. Keep listening to discover how your top songs evolve over time.",
+                        text = stringResource(R.string.top_playlist_description, name, trackCountText),
                         collapsedMaxLines = 3
                     )
                 }

@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -24,6 +25,9 @@ import com.convx.music.db.entities.Playlist
 import com.convx.music.db.entities.PlaylistSong
 import com.convx.music.ui.component.Material3MenuGroup
 import com.convx.music.ui.component.Material3MenuItemData
+import com.convx.music.ui.component.PopoverDivider
+import com.convx.music.ui.component.PopoverHeader
+import com.convx.music.ui.component.PopoverMenuItem
 
 @Composable
 private fun buildDownloadMenuItems(
@@ -152,22 +156,24 @@ fun LocalPlaylistMenu(
     val isYouTubePlaylist = playlist.playlist.browseId != null
 
     val menuItems = buildList {
-        add(
-            Material3MenuItemData(
-                title = { Text(stringResource(R.string.edit)) },
-                description = { Text(stringResource(R.string.edit_playlist)) },
-                icon = {
-                    Icon(
-                        painter = painterResource(R.drawable.edit),
-                        contentDescription = null
-                    )
-                },
-                onClick = {
-                    onEdit()
-                    onDismiss()
-                }
+        if (playlist.playlist.isEditable) {
+            add(
+                Material3MenuItemData(
+                    title = { Text(stringResource(R.string.edit)) },
+                    description = { Text(stringResource(R.string.edit_playlist)) },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.edit),
+                            contentDescription = null
+                        )
+                    },
+                    onClick = {
+                        onEdit()
+                        onDismiss()
+                    }
+                )
             )
-        )
+        }
 
         // Show sync button only for YouTube playlists
         if (isYouTubePlaylist) {
@@ -257,22 +263,24 @@ fun LocalPlaylistMenu(
             )
         )
 
-        add(
-            Material3MenuItemData(
-                title = { Text(stringResource(R.string.delete)) },
-                description = { Text(stringResource(R.string.delete_playlist_desc)) },
-                icon = {
-                    Icon(
-                        painter = painterResource(R.drawable.delete),
-                        contentDescription = null
-                    )
-                },
-                onClick = {
-                    onDelete()
-                    onDismiss()
-                }
+        if (playlist.playlist.isEditable) {
+            add(
+                Material3MenuItemData(
+                    title = { Text(stringResource(R.string.delete)) },
+                    description = { Text(stringResource(R.string.delete_playlist_desc)) },
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.delete),
+                            contentDescription = null
+                        )
+                    },
+                    onClick = {
+                        onDelete()
+                        onDismiss()
+                    }
+                )
             )
-        )
+        }
     }
 
     Material3MenuGroup(items = menuItems)
@@ -390,6 +398,7 @@ fun CachePlaylistMenu(
     showDownloadItem: Boolean = true,
     hasCompletedDownloads: Boolean = false,
     onRemoveDownload: (() -> Unit)? = null,
+    onClearCache: (() -> Unit)? = null,
 ) {
     val listenTogetherManager = LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
@@ -424,6 +433,362 @@ fun CachePlaylistMenu(
                 )
             }
             addAll(downloadMenuItems)
+            if (onClearCache != null) {
+                add(
+                    Material3MenuItemData(
+                        title = { Text(stringResource(R.string.clear_song_cache)) },
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.delete),
+                                contentDescription = null
+                            )
+                        },
+                        onClick = {
+                            onDismiss()
+                            onClearCache()
+                        }
+                    )
+                )
+            }
         }
     )
+}
+
+@Composable
+private fun PlaylistPopoverDownloadItems(
+    downloadState: Int,
+    showDownloadItem: Boolean,
+    hasCompletedDownloads: Boolean,
+    onDownload: () -> Unit,
+    onRemoveDownload: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    if (showDownloadItem) {
+        when (downloadState) {
+            Download.STATE_COMPLETED -> PopoverMenuItem(
+                title = stringResource(R.string.remove_download),
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.offline),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    (onRemoveDownload ?: onDownload)()
+                },
+            )
+            Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> PopoverMenuItem(
+                title = stringResource(R.string.downloading),
+                leadingIcon = {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onDownload()
+                },
+            )
+            Download.STATE_FAILED -> PopoverMenuItem(
+                title = stringResource(R.string.download_failed),
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.error),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                accentColor = Color(0xFFFF6961),
+                onClick = {
+                    onDismiss()
+                    onDownload()
+                },
+            )
+            else -> PopoverMenuItem(
+                title = stringResource(R.string.action_download),
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.download),
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    onDownload()
+                },
+            )
+        }
+    }
+    if (downloadState != Download.STATE_COMPLETED && hasCompletedDownloads && onRemoveDownload != null) {
+        PopoverMenuItem(
+            title = stringResource(R.string.remove_download),
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.offline),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onRemoveDownload()
+            },
+        )
+    }
+}
+
+@Composable
+fun AutoPlaylistPopoverContent(
+    title: String,
+    downloadState: Int,
+    onQueue: () -> Unit,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
+    onRemoveDownload: (() -> Unit)? = null,
+) {
+    val listenTogetherManager = LocalListenTogetherManager.current
+    val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
+
+    PopoverHeader(title = title)
+    if (!isGuest) {
+        PopoverMenuItem(
+            title = stringResource(R.string.add_to_queue),
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.queue_music),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onQueue()
+            },
+        )
+    }
+    PlaylistPopoverDownloadItems(
+        downloadState = downloadState,
+        showDownloadItem = showDownloadItem,
+        hasCompletedDownloads = hasCompletedDownloads,
+        onDownload = onDownload,
+        onRemoveDownload = onRemoveDownload,
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+fun TopPlaylistPopoverContent(
+    title: String,
+    downloadState: Int,
+    onQueue: () -> Unit,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
+    onRemoveDownload: (() -> Unit)? = null,
+) {
+    AutoPlaylistPopoverContent(
+        title = title,
+        downloadState = downloadState,
+        onQueue = onQueue,
+        onDownload = onDownload,
+        onDismiss = onDismiss,
+        showDownloadItem = showDownloadItem,
+        hasCompletedDownloads = hasCompletedDownloads,
+        onRemoveDownload = onRemoveDownload,
+    )
+}
+
+@Composable
+fun CachePlaylistPopoverContent(
+    title: String,
+    downloadState: Int,
+    onQueue: () -> Unit,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
+    onRemoveDownload: (() -> Unit)? = null,
+    onClearCache: (() -> Unit)? = null,
+) {
+    AutoPlaylistPopoverContent(
+        title = title,
+        downloadState = downloadState,
+        onQueue = onQueue,
+        onDownload = onDownload,
+        onDismiss = onDismiss,
+        showDownloadItem = showDownloadItem,
+        hasCompletedDownloads = hasCompletedDownloads,
+        onRemoveDownload = onRemoveDownload,
+    )
+    if (onClearCache != null) {
+        PopoverDivider()
+        PopoverMenuItem(
+            title = stringResource(R.string.clear_song_cache),
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.delete),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            accentColor = Color(0xFFFF6961),
+            onClick = {
+                onDismiss()
+                onClearCache()
+            },
+        )
+    }
+}
+
+@Composable
+fun LocalPlaylistPopoverContent(
+    playlist: Playlist,
+    songs: List<PlaylistSong>,
+    context: Context,
+    downloadState: Int,
+    onEdit: () -> Unit,
+    onSync: () -> Unit,
+    onDelete: () -> Unit,
+    onDownload: () -> Unit,
+    onModifyWithAi: () -> Unit,
+    onQueue: () -> Unit,
+    onDismiss: () -> Unit,
+    showDownloadItem: Boolean = true,
+    hasCompletedDownloads: Boolean = false,
+    onRemoveDownload: (() -> Unit)? = null,
+) {
+    val listenTogetherManager = LocalListenTogetherManager.current
+    val isGuest = listenTogetherManager?.isInRoom == true && !listenTogetherManager.isHost
+    val isYouTubePlaylist = playlist.playlist.browseId != null
+
+    PopoverHeader(title = playlist.playlist.name)
+
+    if (playlist.playlist.isEditable) {
+        PopoverMenuItem(
+            title = stringResource(R.string.edit),
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.edit),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onEdit()
+            },
+        )
+    }
+
+    if (isYouTubePlaylist) {
+        PopoverMenuItem(
+            title = stringResource(R.string.action_sync),
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.sync),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onSync()
+            },
+        )
+    }
+
+    if (!isGuest) {
+        PopoverMenuItem(
+            title = stringResource(R.string.add_to_queue),
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.queue_music),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onQueue()
+            },
+        )
+    }
+
+    PlaylistPopoverDownloadItems(
+        downloadState = downloadState,
+        showDownloadItem = showDownloadItem,
+        hasCompletedDownloads = hasCompletedDownloads,
+        onDownload = onDownload,
+        onRemoveDownload = onRemoveDownload,
+        onDismiss = onDismiss,
+    )
+
+    if (playlist.playlist.isEditable) {
+        PopoverMenuItem(
+            title = stringResource(R.string.modify_with_ai),
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.sparks),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            onClick = {
+                onDismiss()
+                onModifyWithAi()
+            },
+        )
+    }
+
+    PopoverMenuItem(
+        title = stringResource(R.string.share),
+        leadingIcon = {
+            Icon(
+                painter = painterResource(R.drawable.share),
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
+        },
+        onClick = {
+            val shareText = if (isYouTubePlaylist) {
+                "https://music.youtube.com/playlist?list=${playlist.playlist.browseId}"
+            } else {
+                songs.joinToString("\n") { it.song.song.title }
+            }
+            val sendIntent = Intent().apply {
+                action = Intent.ACTION_SEND
+                putExtra(Intent.EXTRA_TEXT, shareText)
+                type = "text/plain"
+            }
+            context.startActivity(Intent.createChooser(sendIntent, null))
+            onDismiss()
+        },
+    )
+
+    if (playlist.playlist.isEditable) {
+        PopoverDivider()
+        PopoverMenuItem(
+            title = stringResource(R.string.delete),
+            leadingIcon = {
+                Icon(
+                    painter = painterResource(R.drawable.delete),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+            accentColor = Color(0xFFFF6961),
+            onClick = {
+                onDismiss()
+                onDelete()
+            },
+        )
+    }
 }

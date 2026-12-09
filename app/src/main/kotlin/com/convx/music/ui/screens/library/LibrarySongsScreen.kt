@@ -56,6 +56,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.media3.exoplayer.offline.Download
+import com.convx.music.ui.component.LocalDownloads
 import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.LocalPlayerConnection
 import com.convx.music.LocalTabView
@@ -403,6 +405,7 @@ fun LibrarySongsScreen(
                             .padding(horizontal = AppleTokens.Gutter),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        val downloads = LocalDownloads.current
                         val song1 = pair[0]
                         val index1 = rowIndex * 2
                         Box(Modifier.weight(1f)) {
@@ -413,7 +416,8 @@ fun LibrarySongsScreen(
                                 isPlaying = isPlaying,
                                 showIconOnly = libraryIconsOnly,
                                 showLikedIcon = filter != SongFilter.LOCAL,
-                                showDownloadIcon = filter != SongFilter.DOWNLOADED && filter != SongFilter.LOCAL,
+                                showDownloadIcon = filter != SongFilter.LOCAL &&
+                                    (filter != SongFilter.DOWNLOADED || downloads[song1.id]?.state != Download.STATE_COMPLETED),
                                 shape = RoundedCornerShape(12.dp),
                                 trailingContent = {
                                     IconButton(
@@ -461,7 +465,8 @@ fun LibrarySongsScreen(
                                     isPlaying = isPlaying,
                                     showIconOnly = libraryIconsOnly,
                                     showLikedIcon = filter != SongFilter.LOCAL,
-                                    showDownloadIcon = filter != SongFilter.DOWNLOADED && filter != SongFilter.LOCAL,
+                                    showDownloadIcon = filter != SongFilter.LOCAL &&
+                                        (filter != SongFilter.DOWNLOADED || downloads[song2.id]?.state != Download.STATE_COMPLETED),
                                     shape = RoundedCornerShape(12.dp),
                                     trailingContent = {
                                         IconButton(
@@ -509,6 +514,7 @@ fun LibrarySongsScreen(
                     key = { _, item -> item.song.id },
                     contentType = { _, _ -> CONTENT_TYPE_SONG },
                 ) { index, song ->
+                    val downloads = LocalDownloads.current
                     SongListItem(
                         song = song,
                         showInLibraryIcon = true,
@@ -516,7 +522,8 @@ fun LibrarySongsScreen(
                         isPlaying = isPlaying,
                         showIconOnly = libraryIconsOnly,
                         showLikedIcon = filter != SongFilter.LOCAL,
-                        showDownloadIcon = filter != SongFilter.DOWNLOADED && filter != SongFilter.LOCAL,
+                        showDownloadIcon = filter != SongFilter.LOCAL &&
+                            (filter != SongFilter.DOWNLOADED || downloads[song.id]?.state != Download.STATE_COMPLETED),
                         shape = listItemShape(index, filteredSongs.size),
                         trailingContent = {
                             IconButton(

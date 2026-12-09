@@ -156,6 +156,7 @@ fun LibraryPlaylistsScreen(
     val myTopName = stringResource(R.string.my_top)
     val cachedName = stringResource(R.string.cached_playlist)
     val uploadedName = stringResource(R.string.uploaded_playlist)
+    val localName = stringResource(R.string.filter_local)
 
     fun fixedPlaylist(id: String, name: String) =
         Playlist(
@@ -184,11 +185,22 @@ fun LibraryPlaylistsScreen(
         fixedPlaylist(PlaylistEntity.UPLOADED_PLAYLIST_ID, uploadedName)
     }
 
-    val (showLiked) = rememberPreference(ShowLikedPlaylistKey, true)
-    val (showDownloaded) = rememberPreference(ShowDownloadedPlaylistKey, true)
-    val (showTop) = rememberPreference(ShowTopPlaylistKey, true)
-    val (showCached) = rememberPreference(ShowCachedPlaylistKey, true)
-    val (showUploaded) = rememberPreference(ShowUploadedPlaylistKey, true)
+    val localPlaylist = remember(localName) {
+        fixedPlaylist(PlaylistEntity.LOCAL_PLAYLIST_ID, localName)
+    }
+
+    val (localOnly) = rememberPreference(com.convx.music.constants.LocalOnlyModeKey, false)
+    val (showLikedPref) = rememberPreference(ShowLikedPlaylistKey, true)
+    val (showDownloadedPref) = rememberPreference(ShowDownloadedPlaylistKey, true)
+    val (showTopPref) = rememberPreference(ShowTopPlaylistKey, true)
+    val (showCachedPref) = rememberPreference(ShowCachedPlaylistKey, true)
+    val (showUploadedPref) = rememberPreference(ShowUploadedPlaylistKey, true)
+    val (showLocal) = rememberPreference(com.convx.music.constants.ShowLocalPlaylistKey, true)
+    val showLiked = showLikedPref && !localOnly
+    val showDownloaded = showDownloadedPref && !localOnly
+    val showTop = showTopPref && !localOnly
+    val showCached = showCachedPref && !localOnly
+    val showUploaded = showUploadedPref && !localOnly
 
     val lazyListState = rememberLazyListState()
     val lazyGridState = rememberLazyGridState()
@@ -207,7 +219,6 @@ fun LibraryPlaylistsScreen(
     }
 
     val (ytmSync) = rememberPreference(YtmSyncKey, true)
-    val (localOnly) = rememberPreference(com.convx.music.constants.LocalOnlyModeKey, false)
 
     LaunchedEffect(ytmSync, localOnly) {
         if (ytmSync && !localOnly) {
@@ -433,7 +444,23 @@ fun LibraryPlaylistsScreen(
                         }
                     }
 
-                    val anyAutoPlaylistShown = showLiked || showDownloaded || showTop || showCached || showUploaded
+                    if (showLocal) {
+                        item(
+                            key = "localPlaylist",
+                            contentType = CONTENT_TYPE_PLAYLIST,
+                        ) {
+                            AutoPlaylistCard(
+                                playlist = localPlaylist,
+                                grid = false,
+                                onClick = { navController.navigate("auto_playlist/local") },
+                                showIconOnly = libraryIconsOnly,
+                                menuState = menuState,
+                                coroutineScope = coroutineScope,
+                            )
+                        }
+                    }
+
+                    val anyAutoPlaylistShown = showLiked || showDownloaded || showTop || showCached || showUploaded || showLocal
                     if (anyAutoPlaylistShown && visiblePlaylists.isNotEmpty()) {
                         item(
                             key = "user_playlists_header",
@@ -586,7 +613,23 @@ fun LibraryPlaylistsScreen(
                         }
                     }
 
-                    val anyAutoPlaylistShown = showLiked || showDownloaded || showTop || showCached || showUploaded
+                    if (showLocal) {
+                        item(
+                            key = "localPlaylist",
+                            contentType = CONTENT_TYPE_PLAYLIST,
+                        ) {
+                            AutoPlaylistCard(
+                                playlist = localPlaylist,
+                                grid = true,
+                                onClick = { navController.navigate("auto_playlist/local") },
+                                showIconOnly = libraryIconsOnly,
+                                menuState = menuState,
+                                coroutineScope = coroutineScope,
+                            )
+                        }
+                    }
+
+                    val anyAutoPlaylistShown = showLiked || showDownloaded || showTop || showCached || showUploaded || showLocal
                     if (anyAutoPlaylistShown && visiblePlaylists.isNotEmpty()) {
                         item(
                             key = "user_playlists_header",
@@ -693,6 +736,25 @@ private fun AutoPlaylistCard(
                 autoPlaylist = true,
                 showIconOnly = showIconOnly,
                 thumbnailOverrideUrl = override,
+                trailingContent = {
+                    androidx.compose.material3.IconButton(
+                        onClick = {
+                            menuState.show {
+                                PlaylistMenu(
+                                    playlist = playlist,
+                                    coroutineScope = coroutineScope,
+                                    onDismiss = menuState::dismiss,
+                                    autoPlaylist = true,
+                                )
+                            }
+                        }
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.more_vert),
+                            contentDescription = null,
+                        )
+                    }
+                },
                 modifier = clickMod,
             )
         }

@@ -109,6 +109,42 @@ data class DownloadDbReconciliation(
     val idsToMarkDownloadedInDb: List<String>,
 )
 
+/** Global download banner statistics across all Media3 downloads (independent of Room `isDownloaded = 1`). */
+data class GlobalDownloadBannerStats(
+    val activeCount: Int,
+    val failedCount: Int,
+    val completedCount: Int,
+) {
+    val hasActivity: Boolean get() = activeCount > 0 || failedCount > 0
+}
+
+/** Pure global download counter for the Downloaded screen status pill and JVM unit tests. */
+fun summarizeGlobalDownloadStates(downloadStates: Collection<Int>): GlobalDownloadBannerStats {
+    var active = 0
+    var failed = 0
+    var completed = 0
+    for (state in downloadStates) {
+        when (state) {
+            Download.STATE_QUEUED,
+            Download.STATE_DOWNLOADING,
+            Download.STATE_RESTARTING,
+            -> active++
+            Download.STATE_FAILED -> failed++
+            Download.STATE_COMPLETED -> completed++
+        }
+    }
+    return GlobalDownloadBannerStats(
+        activeCount = active,
+        failedCount = failed,
+        completedCount = completed,
+    )
+}
+
+/** Media3-facing overload of [summarizeGlobalDownloadStates]. */
+@UnstableApi
+fun summarizeGlobalDownloads(downloads: Collection<Download>): GlobalDownloadBannerStats =
+    summarizeGlobalDownloadStates(downloads.map { it.state })
+
 internal fun computeAggregateDownloadState(
     downloadableCount: Int,
     completedCount: Int,

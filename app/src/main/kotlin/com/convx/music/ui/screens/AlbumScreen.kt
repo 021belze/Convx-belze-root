@@ -773,9 +773,29 @@ fun AlbumScreen(
                     Spacer(Modifier.height(5.dp))
 
                     val staticDescription = remember(albumWithSongs) {
-                        "${albumWithSongs.album.title} is an album by ${albumWithSongs.artists.joinToString { it.name }}${
-                            if (albumWithSongs.album.year != null) ", released in ${albumWithSongs.album.year}" else ""
-                        }. This collection features ${albumWithSongs.songs.size} tracks showcasing their musical artistry."
+                        val artistNames = albumWithSongs.artists.joinToString { it.name }
+                        val trackCountText = context.resources.getQuantityString(
+                            R.plurals.n_song,
+                            albumWithSongs.songs.size,
+                            albumWithSongs.songs.size,
+                        )
+                        val year = albumWithSongs.album.year
+                        if (year != null) {
+                            context.getString(
+                                R.string.album_description_with_year,
+                                albumWithSongs.album.title,
+                                artistNames,
+                                year,
+                                trackCountText,
+                            )
+                        } else {
+                            context.getString(
+                                R.string.album_description_simple,
+                                albumWithSongs.album.title,
+                                artistNames,
+                                trackCountText,
+                            )
+                        }
                     }
 
                     Column(

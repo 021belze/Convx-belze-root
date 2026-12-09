@@ -308,8 +308,11 @@ import com.convx.music.ui.component.BottomSheetMenu
 import com.convx.music.ui.component.OverlayMenu
 import com.convx.music.ui.component.BottomSheetPage
 import com.convx.music.ui.component.ListenTogetherOverlay
+import com.convx.music.ui.component.LocalAppPopoverHost
 import com.convx.music.ui.component.LocalBottomSheetPageState
 import com.convx.music.ui.component.LocalMenuState
+import com.convx.music.ui.component.PlayerPopoverHostState
+import com.convx.music.ui.component.PlayerPopoverOverlay
 import com.convx.music.ui.component.rememberBottomSheetState
 import com.convx.music.ui.component.shimmer.ShimmerTheme
 import com.convx.music.ui.menu.YouTubeSongMenu
@@ -1643,6 +1646,16 @@ class MainActivity : ComponentActivity() {
                 val hasPlayerDefaultGlass =
                     showBottomSheetPlayer && playerAboveBars && playerBackground == PlayerBackgroundStyle.DEFAULT
                 val chromeVisible = !playerBottomSheetState.isExpanded
+                val (overlayMenuStyle) = rememberPreference(OverlayMenuStyleKey, defaultValue = true)
+                val rootMenuState = LocalMenuState.current
+                val appPopoverHost = remember { PlayerPopoverHostState() }
+                LaunchedEffect(playerBottomSheetState.isExpanded, currentRoute, inWebViewRoute) {
+                    if (appPopoverHost.isVisible) {
+                        appPopoverHost.dismiss()
+                    }
+                }
+                val hasActiveGlassMenu = chromeVisible &&
+                    ((overlayMenuStyle && rootMenuState.isVisible) || appPopoverHost.currentPage != null)
                 val backdropHasConsumer = hasActiveAppBackdropConsumer(
                     config = glassEffectConfig,
                     glassAllowed = glassAllowed,
@@ -1654,6 +1667,7 @@ class MainActivity : ComponentActivity() {
                     isTabletSearchOpen = inSearchScreen && chromeVisible,
                     hasPlayerDefaultGlass = hasPlayerDefaultGlass,
                     hasPhoneMiniPlayer = showPhoneNavBar && hasDockedPlayerAccessory && chromeVisible,
+                    hasActiveGlassMenu = hasActiveGlassMenu,
                 )
                 val appMotionFrozenState = remember(backdropFreeze, playerBottomSheetState) {
                     derivedStateOf {
@@ -1850,6 +1864,7 @@ class MainActivity : ComponentActivity() {
                     LocalGlassEffectConfig provides glassEffectConfig,
                     LocalTabView provides showRail,
                     LocalAppBackdrop provides appBackdrop,
+                    LocalAppPopoverHost provides appPopoverHost,
                     LocalAppBackdropFrozen provides backdropFrozenProvider,
                     LocalAppMotionFrozen provides appMotionFrozenState,
                     LocalAppleMusicUi provides appleMusicUi,
@@ -2764,15 +2779,24 @@ class MainActivity : ComponentActivity() {
                     // One preference decides the presentation for every long-press menu
                     // in the app. Both hosts read the same MenuState, so the ~30 call
                     // sites are untouched either way.
-                    val (overlayMenuStyle) = rememberPreference(OverlayMenuStyleKey, defaultValue = true)
+                    val rootGlassBackdropAllowed = chromeVisible && !inWebViewRoute
                     if (overlayMenuStyle) {
-                        OverlayMenu(state = LocalMenuState.current)
+                        OverlayMenu(
+                            state = rootMenuState,
+                            backdropCaptureAllowed = rootGlassBackdropAllowed,
+                        )
                     } else {
                         BottomSheetMenu(
-                            state = LocalMenuState.current,
+                            state = rootMenuState,
                             modifier = Modifier.align(Alignment.BottomCenter)
                         )
                     }
+
+                    PlayerPopoverOverlay(
+                        state = appPopoverHost,
+                        glassComponent = com.convx.music.ui.component.GlassComponent.NAV_BAR,
+                        backdropCaptureAllowed = rootGlassBackdropAllowed,
+                    )
 
                     BottomSheetPage(
                         state = LocalBottomSheetPageState.current,

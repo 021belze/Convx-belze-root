@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -27,11 +28,16 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
@@ -59,12 +65,33 @@ fun OverlayMenu(
     state: MenuState,
     modifier: Modifier = Modifier,
     background: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    backdropCaptureAllowed: Boolean = true,
 ) {
     val focusManager = LocalFocusManager.current
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val maxHeight = (configuration.screenHeightDp - if (isLandscape) 16 else 32).dp
     val maxWidth = if (isLandscape) 740.dp else MenuMaxWidth
+    val glassConfig = LocalGlassEffectConfig.current
+    val useGlass = isGlassAllowed() &&
+        backdropCaptureAllowed &&
+        glassConfig.style != GlassStyle.TRANSPARENT &&
+        glassConfig.isEnabledFor(GlassComponent.NAV_BAR)
+    val darkGlassConfig = remember(glassConfig) {
+        glassConfig.copy(
+            surfaceTintColor = Color(0xFF18181A),
+            surfaceOpacity = 0.56f,
+        )
+    }
+    val cardShape = ContinuousRoundedRectangle(if (isLandscape) 24.dp else 28.dp)
+    val rimBrush = remember {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.34f),
+                Color.White.copy(alpha = 0.10f),
+            )
+        )
+    }
 
     fun dismiss() {
         focusManager.clearFocus()
@@ -116,33 +143,59 @@ fun OverlayMenu(
                     ) + fadeOut()
                 },
             ) {
-                Column(
-                    modifier = Modifier
-                        .windowInsetsPadding(
-                            if (isLandscape) WindowInsets.systemBars
-                            else WindowInsets.systemBars.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                val surfaceModifier = if (useGlass) {
+                    Modifier
+                        .clip(cardShape)
+                        .liquidGlass(
+                            config = darkGlassConfig,
+                            shape = cardShape,
+                            highlightAlpha = 0.34f,
+                            backdropScale = 0.75f,
                         )
-                        .imePadding()
-                        .padding(horizontal = if (isLandscape) 16.dp else 12.dp, vertical = if (isLandscape) 6.dp else 12.dp)
-                        .widthIn(max = maxWidth)
-                        .heightIn(max = maxHeight)
-                        .fillMaxWidth()
-                        .background(background, ContinuousRoundedRectangle(if (isLandscape) 24.dp else 28.dp))
-                        // Swallows taps so a press on the menu itself does not reach the
-                        // scrim's dismiss handler underneath.
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
+                        .background(Color(0xFF18181A).copy(alpha = 0.54f), cardShape)
+                } else {
+                    Modifier
+                        .shadow(elevation = 16.dp, shape = cardShape, clip = false)
+                        .clip(cardShape)
+                        .background(Color(0xFF1C1C1E).copy(alpha = 0.94f), cardShape)
+                }
+
+                ProvideDarkGlassDialogTheme(darkGlass = true) {
+                    CompositionLocalProvider(
+                        LocalGlassPopupSurface provides true,
+                        LocalDialogDarkGlass provides true,
+                        LocalContentColor provides Color.White,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .windowInsetsPadding(
+                                    if (isLandscape) WindowInsets.systemBars
+                                    else WindowInsets.systemBars.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                                )
+                                .imePadding()
+                                .padding(horizontal = if (isLandscape) 16.dp else 12.dp, vertical = if (isLandscape) 6.dp else 12.dp)
+                                .widthIn(max = maxWidth)
+                                .heightIn(max = maxHeight)
+                                .fillMaxWidth()
+                                .then(surfaceModifier)
+                                .border(width = 0.75.dp, brush = rimBrush, shape = cardShape)
+                                // Swallows taps so a press on the menu itself does not reach the
+                                // scrim's dismiss handler underneath.
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {},
+                                )
+                                // Deliberately NOT verticalScroll: the menus put a LazyColumn inside
+                                // this Column, and a lazy list measured inside a scrolling parent gets
+                                // an infinite height constraint and throws. The menus scroll
+                                // themselves; this Column only has to stay bounded, which the
+                                // fillMaxSize parent and heightIn guarantee.
+                                .padding(horizontal = if (isLandscape) 16.dp else 20.dp, vertical = if (isLandscape) 8.dp else 12.dp),
+                            content = { state.content(this) },
                         )
-                        // Deliberately NOT verticalScroll: the menus put a LazyColumn inside
-                        // this Column, and a lazy list measured inside a scrolling parent gets
-                        // an infinite height constraint and throws. The menus scroll
-                        // themselves; this Column only has to stay bounded, which the
-                        // fillMaxSize parent and heightIn guarantee.
-                        .padding(horizontal = if (isLandscape) 16.dp else 20.dp, vertical = if (isLandscape) 8.dp else 12.dp),
-                    content = { state.content(this) },
-                )
+                    }
+                }
             }
         }
     }

@@ -160,6 +160,7 @@ import com.convx.music.ui.component.ActionPromptDialog
 import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.IconButton
 import com.convx.music.ui.component.LocalAppBackdrop
@@ -330,59 +331,61 @@ fun LocalPlaylistScreen(
             var editDescription by remember {
                 mutableStateOf(TextFieldValue(playlistEntity.description ?: ""))
             }
-            DefaultDialog(
-                onDismiss = { showEditDialog = false },
-                buttons = {
-                    TextButton(onClick = { showEditDialog = false }) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                    TextButton(
-                        onClick = {
-                            val name = editName.text.trim().ifEmpty { playlistEntity.name }
-                            val description = editDescription.text.trim().ifEmpty { null }
-                            database.query {
-                                update(
-                                    playlistEntity.copy(
-                                        name = name,
-                                        description = description,
-                                        lastUpdateTime = LocalDateTime.now()
+            CompositionLocalProvider(com.convx.music.ui.component.LocalDialogDarkGlass provides true) {
+                DefaultDialog(
+                    onDismiss = { showEditDialog = false },
+                    buttons = {
+                        TextButton(onClick = { showEditDialog = false }) {
+                            Text(stringResource(android.R.string.cancel))
+                        }
+                        TextButton(
+                            onClick = {
+                                val name = editName.text.trim().ifEmpty { playlistEntity.name }
+                                val description = editDescription.text.trim().ifEmpty { null }
+                                database.query {
+                                    update(
+                                        playlistEntity.copy(
+                                            name = name,
+                                            description = description,
+                                            lastUpdateTime = LocalDateTime.now()
+                                        )
                                     )
-                                )
-                            }
-                            viewModel.viewModelScope.launch(Dispatchers.IO) {
-                                playlistEntity.browseId?.let { YouTube.renamePlaylist(it, name) }
-                            }
-                            showEditDialog = false
-                        },
-                    ) {
-                        Text(stringResource(android.R.string.ok))
+                                }
+                                viewModel.viewModelScope.launch(Dispatchers.IO) {
+                                    playlistEntity.browseId?.let { YouTube.renamePlaylist(it, name) }
+                                }
+                                showEditDialog = false
+                            },
+                        ) {
+                            Text(stringResource(android.R.string.ok))
+                        }
+                    },
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 24.dp)) {
+                        Text(
+                            text = stringResource(R.string.edit_playlist),
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        )
+                        OutlinedTextField(
+                            value = editName,
+                            onValueChange = { editName = it },
+                            label = { Text(stringResource(R.string.playlist_name)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = editDescription,
+                            onValueChange = { editDescription = it },
+                            label = { Text(stringResource(R.string.playlist_description)) },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                        )
                     }
-                },
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 24.dp)) {
-                    Text(
-                        text = stringResource(R.string.edit_playlist),
-                        style = MaterialTheme.typography.headlineSmall,
-                        modifier = Modifier.padding(vertical = 16.dp),
-                    )
-                    OutlinedTextField(
-                        value = editName,
-                        onValueChange = { editName = it },
-                        label = { Text(stringResource(R.string.playlist_name)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = editDescription,
-                        onValueChange = { editDescription = it },
-                        label = { Text(stringResource(R.string.playlist_description)) },
-                        minLines = 2,
-                        maxLines = 4,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 8.dp),
-                    )
                 }
             }
         }
@@ -393,36 +396,38 @@ fun LocalPlaylistScreen(
     }
 
     if (showRemoveDownloadDialog) {
-        DefaultDialog(
-            onDismiss = { showRemoveDownloadDialog = false },
-            content = {
-                Text(
-                    text = stringResource(
-                        R.string.remove_download_playlist_confirm,
-                        playlist?.playlist?.name.orEmpty()
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                )
-            },
-            buttons = {
-                TextButton(
-                    onClick = { showRemoveDownloadDialog = false },
-                ) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
-
-                TextButton(
-                    onClick = {
-                        showRemoveDownloadDialog = false
-                        val ids = songs.map { it.song }.filterNot { it.song.isLocal }.map { it.id }
-                        removeDownloadsAndClearDb(context, ids, database)
+        CompositionLocalProvider(com.convx.music.ui.component.LocalDialogDarkGlass provides true) {
+            DefaultDialog(
+                onDismiss = { showRemoveDownloadDialog = false },
+                content = {
+                    Text(
+                        text = stringResource(
+                            R.string.remove_download_playlist_confirm,
+                            playlist?.playlist?.name.orEmpty()
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                },
+                buttons = {
+                    TextButton(
+                        onClick = { showRemoveDownloadDialog = false },
+                    ) {
+                        Text(text = stringResource(android.R.string.cancel))
                     }
-                ) {
-                    Text(text = stringResource(android.R.string.ok))
-                }
-            },
-        )
+
+                    TextButton(
+                        onClick = {
+                            showRemoveDownloadDialog = false
+                            val ids = songs.map { it.song }.filterNot { it.song.isLocal }.map { it.id }
+                            removeDownloadsAndClearDb(context, ids, database)
+                        }
+                    ) {
+                        Text(text = stringResource(android.R.string.ok))
+                    }
+                },
+            )
+        }
     }
 
     var showDeletePlaylistDialog by remember {
@@ -433,58 +438,62 @@ fun LocalPlaylistScreen(
     }
     if (showAiModifyDialog && playlist != null) {
         val currentPlaylist = playlist
-        AiModifyPlaylistDialog(
-            playlistId = currentPlaylist?.playlist?.id ?: return,
-            currentSongs = songs,
-            onDismiss = { showAiModifyDialog = false }
-        )
+        CompositionLocalProvider(com.convx.music.ui.component.LocalDialogDarkGlass provides true) {
+            AiModifyPlaylistDialog(
+                playlistId = currentPlaylist?.playlist?.id ?: return@CompositionLocalProvider,
+                currentSongs = songs,
+                onDismiss = { showAiModifyDialog = false }
+            )
+        }
     }
     if (showDeletePlaylistDialog) {
-        DefaultDialog(
-            onDismiss = { showDeletePlaylistDialog = false },
-            content = {
-                Text(
-                    text = stringResource(
-                        R.string.delete_playlist_confirm,
-                        playlist?.playlist?.name.orEmpty()
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 18.dp)
-                )
-            },
-            buttons = {
-                TextButton(
-                    onClick = {
-                        showDeletePlaylistDialog = false
-                    }
-                ) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
-                TextButton(
-                    onClick = {
-                        showDeletePlaylistDialog = false
-                        database.query {
-                            playlist?.let { delete(it.playlist) }
+        CompositionLocalProvider(com.convx.music.ui.component.LocalDialogDarkGlass provides true) {
+            DefaultDialog(
+                onDismiss = { showDeletePlaylistDialog = false },
+                content = {
+                    Text(
+                        text = stringResource(
+                            R.string.delete_playlist_confirm,
+                            playlist?.playlist?.name.orEmpty()
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 18.dp)
+                    )
+                },
+                buttons = {
+                    TextButton(
+                        onClick = {
+                            showDeletePlaylistDialog = false
                         }
-                        val browseId = playlist?.playlist?.browseId
-                        viewModel.viewModelScope.launch(Dispatchers.IO) {
-                            if (browseId == null) return@launch
-                            // Marked pending before the network call: if the delete
-                            // fails, or a library sync races it while it's still in
-                            // flight, the sync sees this browseId as pending and
-                            // won't resurrect the playlist it was just told to remove.
-                            context.dataStore.edit {
-                                it[PendingPlaylistDeletesKey] = (it[PendingPlaylistDeletesKey] ?: emptySet()) + browseId
+                    ) {
+                        Text(text = stringResource(android.R.string.cancel))
+                    }
+                    TextButton(
+                        onClick = {
+                            showDeletePlaylistDialog = false
+                            database.query {
+                                playlist?.let { delete(it.playlist) }
                             }
-                            YouTube.deletePlaylist(browseId)
+                            val browseId = playlist?.playlist?.browseId
+                            viewModel.viewModelScope.launch(Dispatchers.IO) {
+                                if (browseId == null) return@launch
+                                // Marked pending before the network call: if the delete
+                                // fails, or a library sync races it while it's still in
+                                // flight, the sync sees this browseId as pending and
+                                // won't resurrect the playlist it was just told to remove.
+                                context.dataStore.edit {
+                                    it[PendingPlaylistDeletesKey] = (it[PendingPlaylistDeletesKey] ?: emptySet()) + browseId
+                                }
+                                YouTube.deletePlaylist(browseId)
+                            }
+                            navController.popBackStack()
                         }
-                        navController.popBackStack()
+                    ) {
+                        Text(text = stringResource(android.R.string.ok))
                     }
-                ) {
-                    Text(text = stringResource(android.R.string.ok))
                 }
-            }
-        )
+            )
+        }
     }
 
     val headerItems = 2
@@ -1371,78 +1380,110 @@ fun LocalPlaylistHeader(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // More Options Button (Left - Circular)
+                val appPopoverHost = com.convx.music.ui.component.LocalAppPopoverHost.current
+                var moreAnchor by remember {
+                    mutableStateOf(com.convx.music.ui.component.PopoverAnchorRect(0f, 0f, 0f, 0f))
+                }
                 GlassCircleButton(
                     onClick = {
-                        menuState.show {
-                            LocalPlaylistMenu(
-                                playlist = playlist,
-                                songs = songs,
-                                context = context,
-                                downloadState = downloadState,
-                                showDownloadItem = downloadSummary.hasDownloadable,
-                                hasCompletedDownloads = downloadSummary.hasCompleted,
-                                onRemoveDownload = onShowRemoveDownloadDialog,
-                                onEdit = onShowEditDialog,
-                                onSync = {
-                                    val browseId = playlist.playlist.browseId ?: return@LocalPlaylistMenu
-                                    scope.launch(Dispatchers.IO) {
-                                        val playlistPage = YouTube.playlist(browseId)
-                                            .completed()
-                                            .getOrNull() ?: return@launch
-                                        database.withTransaction {
-                                            clearPlaylist(playlist.id)
-                                            playlistPage.songs
-                                                .map(SongItem::toMediaMetadata)
-                                                .onEach(::insert)
-                                                .mapIndexed { position, song ->
-                                                    PlaylistSongMap(
-                                                        songId = song.id,
-                                                        playlistId = playlist.id,
-                                                        position = position,
-                                                        setVideoId = song.setVideoId
-                                                    )
-                                                }
-                                                .forEach(::insert)
-                                        }
-                                        withContext(Dispatchers.Main) {
-                                            snackbarHostState.showSnackbar(context.getString(R.string.playlist_synced))
-                                        }
+                        val onSyncAction = {
+                            val browseId = playlist.playlist.browseId
+                            if (browseId != null) {
+                                scope.launch(Dispatchers.IO) {
+                                    val playlistPage = YouTube.playlist(browseId)
+                                        .completed()
+                                        .getOrNull() ?: return@launch
+                                    database.withTransaction {
+                                        clearPlaylist(playlist.id)
+                                        playlistPage.songs
+                                            .map(SongItem::toMediaMetadata)
+                                            .onEach(::insert)
+                                            .mapIndexed { position, song ->
+                                                PlaylistSongMap(
+                                                    songId = song.id,
+                                                    playlistId = playlist.id,
+                                                    position = position,
+                                                    setVideoId = song.setVideoId
+                                                )
+                                            }
+                                            .forEach(::insert)
                                     }
-                                },
-                                onDelete = onshowDeletePlaylistDialog,
-                                onDownload = {
-                                    val downloadable = songs.map { it.song }.filterNot { it.song.isLocal }
-                                    if (downloadable.isEmpty()) return@LocalPlaylistMenu
-                                    when (downloadState) {
-                                        Download.STATE_COMPLETED -> onShowRemoveDownloadDialog()
-                                        // Cancel, not remove: this used to delete every
-                                        // song in the playlist, finished ones included.
-                                        Download.STATE_DOWNLOADING -> cancelDownloads(
-                                            context,
-                                            downloadable.map { it.id },
-                                            downloads,
-                                        )
-
-                                        else -> downloadSongs(
-                                            context,
-                                            downloadable.map {
-                                                DownloadTarget(it.id, it.song.title)
-                                            },
-                                            downloads,
-                                        )
+                                    withContext(Dispatchers.Main) {
+                                        snackbarHostState.showSnackbar(context.getString(R.string.playlist_synced))
                                     }
-                                },
-                                onQueue = {
-                                    playerConnection.addToQueue(
-                                        items = songs.map { it.song.toMediaItem() }
+                                }
+                            }
+                        }
+                        val onDownloadAction = {
+                            val downloadable = songs.map { it.song }.filterNot { it.song.isLocal }
+                            if (downloadable.isNotEmpty()) {
+                                when (downloadState) {
+                                    Download.STATE_COMPLETED -> onShowRemoveDownloadDialog()
+                                    // Cancel, not remove: this used to delete every
+                                    // song in the list, finished ones included.
+                                    Download.STATE_DOWNLOADING -> cancelDownloads(
+                                        context,
+                                        downloadable.map { it.id },
+                                        downloads,
                                     )
-                                },
-                                onModifyWithAi = onModifyWithAi,
-                                onDismiss = { menuState.dismiss() }
+
+                                    else -> downloadSongs(
+                                        context,
+                                        downloadable.map {
+                                            DownloadTarget(it.id, it.song.title)
+                                        },
+                                        downloads,
+                                    )
+                                }
+                            }
+                        }
+                        val onQueueAction = {
+                            playerConnection.addToQueue(
+                                items = songs.map { it.song.toMediaItem() }
                             )
+                        }
+                        if (appPopoverHost != null) {
+                            appPopoverHost.show(anchor = moreAnchor) { dismiss ->
+                                com.convx.music.ui.menu.LocalPlaylistPopoverContent(
+                                    playlist = playlist,
+                                    songs = songs,
+                                    context = context,
+                                    downloadState = downloadState,
+                                    showDownloadItem = downloadSummary.hasDownloadable,
+                                    hasCompletedDownloads = downloadSummary.hasCompleted,
+                                    onRemoveDownload = onShowRemoveDownloadDialog,
+                                    onEdit = onShowEditDialog,
+                                    onSync = onSyncAction,
+                                    onDelete = onshowDeletePlaylistDialog,
+                                    onDownload = onDownloadAction,
+                                    onQueue = onQueueAction,
+                                    onModifyWithAi = onModifyWithAi,
+                                    onDismiss = dismiss,
+                                )
+                            }
+                        } else {
+                            menuState.show {
+                                LocalPlaylistMenu(
+                                    playlist = playlist,
+                                    songs = songs,
+                                    context = context,
+                                    downloadState = downloadState,
+                                    showDownloadItem = downloadSummary.hasDownloadable,
+                                    hasCompletedDownloads = downloadSummary.hasCompleted,
+                                    onRemoveDownload = onShowRemoveDownloadDialog,
+                                    onEdit = onShowEditDialog,
+                                    onSync = onSyncAction,
+                                    onDelete = onshowDeletePlaylistDialog,
+                                    onDownload = onDownloadAction,
+                                    onQueue = onQueueAction,
+                                    onModifyWithAi = onModifyWithAi,
+                                    onDismiss = { menuState.dismiss() }
+                                )
+                            }
                         }
                     },
                     size = 48.dp,
+                    modifier = Modifier.captureAnchorBounds { moreAnchor = it },
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.more_vert),
@@ -1508,9 +1549,16 @@ fun LocalPlaylistHeader(
             val staticDescription = remember(songCount, playlistLength) {
                 val name = playlist.playlist.name
                 val trackCountText = context.resources.getQuantityString(R.plurals.n_song, songCount, songCount)
-                "$name is a custom playlist featuring $trackCountText.${
-                    if (playlistLength > 0) " Combined duration is ${makeTimeString(playlistLength * 1000L)}." else ""
-                }"
+                if (playlistLength > 0) {
+                    context.getString(
+                        R.string.local_playlist_description_with_duration,
+                        name,
+                        trackCountText,
+                        makeTimeString(playlistLength * 1000L),
+                    )
+                } else {
+                    context.getString(R.string.local_playlist_description, name, trackCountText)
+                }
             }
 
             Column(

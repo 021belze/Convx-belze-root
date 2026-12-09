@@ -204,4 +204,72 @@ class Plan27PerfAndSafetyTest {
         assertEquals(0.30f, glassResolutionScale(8f), 0.001f)
         assertEquals(0.30f, glassResolutionScale(100f), 0.001f)
     }
+
+    @Test
+    fun `hasActiveGlassMenu activates root backdrop only when navBarEnabled and not TRANSPARENT or WebView`() {
+        val liquidNavOn = GlassEffectConfig(
+            globalEnabled = true,
+            style = GlassStyle.LIQUID,
+            navBarEnabled = true,
+            miniPlayerEnabled = false,
+            sidePanelEnabled = false,
+            playerEnabled = false,
+        )
+        assertTrue(
+            hasActiveAppBackdropConsumer(
+                config = liquidNavOn,
+                glassAllowed = true,
+                inWebViewRoute = false,
+                showPhoneNavBar = false,
+                showTabletSidebar = false,
+                hasStandaloneMiniPlayer = false,
+                hasTabletMiniPlayerPill = false,
+                isTabletSearchOpen = false,
+                hasPlayerDefaultGlass = false,
+                hasActiveGlassMenu = true,
+            )
+        )
+        assertFalse(
+            hasActiveAppBackdropConsumer(
+                config = liquidNavOn,
+                glassAllowed = true,
+                inWebViewRoute = true,
+                showPhoneNavBar = false,
+                showTabletSidebar = false,
+                hasStandaloneMiniPlayer = false,
+                hasTabletMiniPlayerPill = false,
+                isTabletSearchOpen = false,
+                hasPlayerDefaultGlass = false,
+                hasActiveGlassMenu = true,
+            )
+        )
+        assertFalse(
+            hasActiveAppBackdropConsumer(
+                config = liquidNavOn.copy(navBarEnabled = false),
+                glassAllowed = true,
+                inWebViewRoute = false,
+                showPhoneNavBar = false,
+                showTabletSidebar = false,
+                hasStandaloneMiniPlayer = false,
+                hasTabletMiniPlayerPill = false,
+                isTabletSearchOpen = false,
+                hasPlayerDefaultGlass = false,
+                hasActiveGlassMenu = true,
+            )
+        )
+        assertFalse(
+            hasActiveAppBackdropConsumer(
+                config = liquidNavOn.copy(style = GlassStyle.TRANSPARENT),
+                glassAllowed = true,
+                inWebViewRoute = false,
+                showPhoneNavBar = false,
+                showTabletSidebar = false,
+                hasStandaloneMiniPlayer = false,
+                hasTabletMiniPlayerPill = false,
+                isTabletSearchOpen = false,
+                hasPlayerDefaultGlass = false,
+                hasActiveGlassMenu = true,
+            )
+        )
+    }
 }

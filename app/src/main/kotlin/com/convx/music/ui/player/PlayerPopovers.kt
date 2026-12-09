@@ -721,7 +721,7 @@ private fun PopoverDownloadItem(
                         modifier = Modifier.size(20.dp),
                     )
                 },
-                accentColor = MaterialTheme.colorScheme.error,
+                accentColor = Color(0xFFFF6961),
                 onClick = onDownload,
             )
         }

@@ -5,6 +5,7 @@
 
 package com.convx.music.ui.screens.playlist
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -42,6 +44,8 @@ import com.convx.music.LocalDatabase
 import com.convx.music.R
 import com.convx.music.ai.AiPlaylistModifier
 import com.convx.music.db.entities.PlaylistSong
+import com.convx.music.ui.component.LocalDialogDarkGlass
+import com.convx.music.ui.component.ProvideDarkGlassDialogTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,6 +64,8 @@ fun AiModifyPlaylistDialog(
     var logs by remember { mutableStateOf("") }
     var isProcessing by remember { mutableStateOf(false) }
 
+    val darkGlass = LocalDialogDarkGlass.current
+
     Dialog(
         onDismissRequest = {
             if (!isProcessing) {
@@ -68,14 +74,16 @@ fun AiModifyPlaylistDialog(
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth(0.9f)
-                .wrapContentHeight(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
-        ) {
+        ProvideDarkGlassDialogTheme(darkGlass) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.9f)
+                    .wrapContentHeight(),
+                shape = RoundedCornerShape(24.dp),
+                color = if (darkGlass) Color(0xFF1C1C1E).copy(alpha = 0.94f) else MaterialTheme.colorScheme.surface,
+                border = if (darkGlass) BorderStroke(0.75.dp, Color.White.copy(alpha = 0.24f)) else null,
+                tonalElevation = if (darkGlass) 0.dp else 6.dp
+            ) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -99,7 +107,7 @@ fun AiModifyPlaylistDialog(
                     )
 
                     if (logs.isNotEmpty()) {
-                        Text(text = "Logs:", style = MaterialTheme.typography.bodyMedium)
+                        Text(text = stringResource(R.string.ai_modify_logs_label), style = MaterialTheme.typography.bodyMedium)
                         val scrollState = rememberScrollState()
                         Text(
                             text = logs,
@@ -125,7 +133,7 @@ fun AiModifyPlaylistDialog(
                             onClick = {
                                 if (prompt.isNotBlank()) {
                                     isProcessing = true
-                                    logs = "Starting modification...\n"
+                                    logs = context.getString(R.string.ai_modify_starting) + "\n"
                                     coroutineScope.launch {
                                         val succeeded = AiPlaylistModifier.modifyPlaylist(
                                             context = context,
@@ -148,7 +156,7 @@ fun AiModifyPlaylistDialog(
                             },
                             enabled = prompt.isNotBlank()
                         ) {
-                            Text("Start")
+                            Text(stringResource(R.string.ai_modify_start))
                         }
                     }
                 } else {
@@ -161,7 +169,8 @@ fun AiModifyPlaylistDialog(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(top = 16.dp)
                         )
-                        val latestLog = logs.split("\n").firstOrNull { it.isNotBlank() } ?: "Processing..."
+                        val processingFallback = stringResource(R.string.ai_modify_processing)
+                        val latestLog = logs.split("\n").firstOrNull { it.isNotBlank() } ?: processingFallback
                         Text(
                             text = latestLog,
                             style = MaterialTheme.typography.bodyMedium,
@@ -171,6 +180,7 @@ fun AiModifyPlaylistDialog(
                     }
                 }
             }
+        }
         }
     }
 }

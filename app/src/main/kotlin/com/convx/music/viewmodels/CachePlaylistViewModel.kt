@@ -44,7 +44,29 @@ data class CachePlaylistUiState(
     val songs: List<Song> = emptyList(),
     val timestamps: Map<String, Long> = emptyMap(),
     val isLoading: Boolean = true,
+    val totalCacheBytes: Long = 0L,
 )
+
+internal fun filterRemovableCacheIds(
+    candidateIds: Collection<String>,
+    protectedMediaIds: Set<String>,
+    activeMediaId: String?,
+): Pair<List<String>, Int> {
+    val blocked = buildSet {
+        addAll(protectedMediaIds)
+        activeMediaId?.let(::add)
+    }
+    val removable = ArrayList<String>(candidateIds.size)
+    var skipped = 0
+    for (id in candidateIds) {
+        if (id in blocked) {
+            skipped++
+        } else {
+            removable.add(id)
+        }
+    }
+    return removable to skipped
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -127,10 +149,12 @@ class CachePlaylistViewModel @Inject constructor(
                             .sortedByDescending { timestamps[it.song.id] ?: 0L }
                             .filterExplicit(hideExplicit)
                             .filterVideoSongs(hideVideoSongs)
+                        val totalBytes = runCatching { playerCache.cacheSpace }.getOrDefault(0L)
                         CachePlaylistUiState(
                             songs = filtered,
                             timestamps = timestamps,
                             isLoading = false,
+                            totalCacheBytes = totalBytes,
                         )
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -153,21 +177,108 @@ class CachePlaylistViewModel @Inject constructor(
         songId: String,
         protectedMediaIds: Set<String> = emptySet(),
         activeMediaId: String? = null,
+        onSkipped: (() -> Unit)? = null,
+    ) {
+        val (removable, skipped) = filterRemovableCacheIds(
+            candidateIds = listOf(songId),
+            protectedMediaIds = protectedMediaIds,
+            activeMediaId = activeMediaId,
+        )
+        if (removable.isEmpty()) {
+            if (skipped > 0) onSkipped?.invoke()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val keys = runCatching { playerCache.keys.toList() }.getOrDefault(emptyList())
+                .filter { it == songId || it.startsWith("$songId#") }
+            var evictorSkipped = false
+            keys.forEach { key ->
+                if (!playerCacheEvictor.isKeyProtected(key)) {
+                    runCatching { playerCache.removeResource(key) }
+                } else {
+                    evictorSkipped = true
+                }
+            }
+            if (evictorSkipped && onSkipped != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onSkipped.invoke()
+                }
+            }
+            refreshNonce.update { it + 1 }
+        }
+    }
+
+    fun removeSongsFromCache(
+        songIds: Collection<String>,
+        protectedMediaIds: Set<String> = emptySet(),
+        activeMediaId: String? = null,
+        onCompleted: ((removedCount: Int, skippedCount: Int) -> Unit)? = null,
+    ) {
+        val distinctIds = songIds.distinct()
+        if (distinctIds.isEmpty()) return
+        val (removable, initialSkipped) = filterRemovableCacheIds(
+            candidateIds = distinctIds,
+            protectedMediaIds = protectedMediaIds,
+            activeMediaId = activeMediaId,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val keySnapshot = runCatching { playerCache.keys.toList() }.getOrDefault(emptyList())
+            var removedCount = 0
+            var skippedCount = initialSkipped
+            for (songId in removable) {
+                val matchingKeys = keySnapshot.filter { it == songId || it.startsWith("$songId#") }
+                var anyProtected = false
+                var anyRemoved = false
+                for (key in matchingKeys) {
+                    if (playerCacheEvictor.isKeyProtected(key)) {
+                        anyProtected = true
+                    } else {
+                        runCatching { playerCache.removeResource(key) }
+                        anyRemoved = true
+                    }
+                }
+                if (anyProtected) {
+                    skippedCount++
+                }
+                if (anyRemoved) {
+                    removedCount++
+                }
+            }
+            refreshNonce.update { it + 1 }
+            if (onCompleted != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onCompleted(removedCount, skippedCount)
+                }
+            }
+        }
+    }
+
+    fun clearAllCache(
+        protectedMediaIds: Set<String> = emptySet(),
+        activeMediaId: String? = null,
+        onCompleted: ((skippedCount: Int) -> Unit)? = null,
     ) {
         val blocked = buildSet {
             addAll(protectedMediaIds)
             activeMediaId?.let(::add)
         }
-        if (songId in blocked) return
         viewModelScope.launch(Dispatchers.IO) {
-            val keys = runCatching { playerCache.keys.toList() }.getOrDefault(emptyList())
-                .filter { it == songId || it.startsWith("$songId#") }
-            keys.forEach { key ->
-                if (!playerCacheEvictor.isKeyProtected(key)) {
+            val keySnapshot = runCatching { playerCache.keys.toList() }.getOrDefault(emptyList())
+            val skippedMediaIds = HashSet<String>()
+            for (key in keySnapshot) {
+                val baseId = key.substringBefore('#')
+                if (baseId in blocked || key in blocked || playerCacheEvictor.isKeyProtected(key)) {
+                    if (baseId.isNotBlank()) skippedMediaIds.add(baseId)
+                } else {
                     runCatching { playerCache.removeResource(key) }
                 }
             }
             refreshNonce.update { it + 1 }
+            if (onCompleted != null) {
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    onCompleted(skippedMediaIds.size)
+                }
+            }
         }
     }
 }

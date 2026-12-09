@@ -185,6 +185,7 @@ fun hasActiveAppBackdropConsumer(
     isTabletSearchOpen: Boolean,
     hasPlayerDefaultGlass: Boolean,
     hasPhoneMiniPlayer: Boolean = false,
+    hasActiveGlassMenu: Boolean = false,
 ): Boolean {
     if (!glassAllowed || inWebViewRoute || !config.requiresBackdropCapture) return false
     val phoneNavNeedsBackdrop = showPhoneNavBar && config.isEnabledFor(GlassComponent.NAV_BAR)
@@ -195,11 +196,13 @@ fun hasActiveAppBackdropConsumer(
     val tabletSearchNeedsBackdrop =
         showTabletSidebar && isTabletSearchOpen && config.isEnabledFor(GlassComponent.NAV_BAR)
     val playerDefaultNeedsBackdrop = hasPlayerDefaultGlass && config.isEnabledFor(GlassComponent.PLAYER)
+    val glassMenuNeedsBackdrop = hasActiveGlassMenu && config.isEnabledFor(GlassComponent.NAV_BAR)
     return phoneNavNeedsBackdrop ||
         tabletSidebarNeedsBackdrop ||
         miniPlayerNeedsBackdrop ||
         tabletSearchNeedsBackdrop ||
-        playerDefaultNeedsBackdrop
+        playerDefaultNeedsBackdrop ||
+        glassMenuNeedsBackdrop
 }
 
 enum class GlassComponent {

@@ -50,6 +50,8 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.ui.Alignment
 import com.convx.music.constants.InnerTubeCookieKey
 import com.convx.music.constants.PendingPlaylistDeletesKey
+import com.convx.music.constants.SongSortType
+import com.convx.music.constants.TopSize
 import com.convx.music.utils.dataStore
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -64,6 +66,7 @@ import com.convx.music.LocalListenTogetherManager
 import com.convx.music.LocalPlayerConnection
 import com.convx.music.R
 import com.convx.music.db.entities.Playlist
+import com.convx.music.db.entities.PlaylistEntity
 import com.convx.music.db.entities.SpeedDialItem
 import com.convx.music.db.entities.PlaylistSong
 import com.convx.music.db.entities.Song
@@ -85,6 +88,7 @@ import com.convx.music.ui.component.PlaylistListItem
 import com.convx.music.ui.component.TextFieldDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -121,16 +125,128 @@ fun PlaylistMenu(
     var syncedCount by remember { mutableIntStateOf(0) }
     var isSyncComplete by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        if (autoPlaylist == false) {
+    val isDownloadedPlaylist = downloadPlaylist == true || playlist.id == PlaylistEntity.DOWNLOADED_PLAYLIST_ID
+    val isLocalPlaylist = playlist.id == PlaylistEntity.LOCAL_PLAYLIST_ID
+    val isCachedPlaylist = playlist.id == PlaylistEntity.CACHED_PLAYLIST_ID
+
+    LaunchedEffect(playlist.id, autoPlaylist, songList) {
+        if (autoPlaylist != true) {
             database.playlistSongs(playlist.id).collect {
                 songs = it.map(PlaylistSong::song)
             }
+        } else if (!songList.isNullOrEmpty()) {
+            songs = songList
         } else {
-            if (songList != null) {
-                songs = songList
+            when (playlist.id) {
+                PlaylistEntity.LIKED_PLAYLIST_ID -> {
+                    database.likedSongs(SongSortType.CREATE_DATE, true).collect { songs = it }
+                }
+                PlaylistEntity.DOWNLOADED_PLAYLIST_ID -> {
+                    database.downloadedSongs(SongSortType.CREATE_DATE, true).collect { songs = it }
+                }
+                PlaylistEntity.TOP_PLAYLIST_ID -> {
+                    val topLimit = runCatching {
+                        context.dataStore.data.first()[TopSize]?.toIntOrNull()
+                    }.getOrNull() ?: 50
+                    database.mostPlayedSongs(0L, limit = topLimit).collect { songs = it }
+                }
+                PlaylistEntity.UPLOADED_PLAYLIST_ID -> {
+                    database.uploadedSongs(SongSortType.CREATE_DATE, true).collect { songs = it }
+                }
+                PlaylistEntity.LOCAL_PLAYLIST_ID -> {
+                    database.localSongs(SongSortType.CREATE_DATE, true).collect { songs = it }
+                }
+                PlaylistEntity.CACHED_PLAYLIST_ID -> {
+                    songs = withContext(Dispatchers.IO) {
+                        val playerCache = playerConnection.service.playerCache
+                        val keySnapshot = runCatching {
+                            playerCache.keys.toList()
+                        }.getOrDefault(emptyList())
+                        val keysByMediaId = keySnapshot
+                            .filter { it.substringBefore('#').isNotBlank() }
+                            .groupBy { it.substringBefore('#') }
+                        val completedDownloadIds = downloadUtil.downloads.value.values
+                            .asSequence()
+                            .filter { it.state == Download.STATE_COMPLETED }
+                            .map { it.request.id }
+                            .toSet()
+                        val pureCacheIds = keysByMediaId.keys.subtract(completedDownloadIds)
+                        if (pureCacheIds.isNotEmpty()) {
+                            database.getSongsByIds(pureCacheIds.toList()).filter { song ->
+                                val candidateKeys = keysByMediaId[song.song.id].orEmpty()
+                                candidateKeys.any { key ->
+                                    val contiguousBytes = runCatching {
+                                        playerCache.getCachedLength(key, 0L, Long.MAX_VALUE)
+                                    }.getOrDefault(0L)
+                                    val matchingFormatLength = song.format?.takeIf { fmt ->
+                                        val isKeyFlac = key.endsWith("#flac")
+                                        val isFormatFlac = fmt.mimeType.contains("flac", ignoreCase = true)
+                                        isKeyFlac == isFormatFlac
+                                    }?.contentLength
+                                    com.convx.music.playback.CacheCompletenessPolicy.isPlayableCachedTrack(
+                                        cachedBytes = contiguousBytes,
+                                        hasHeaderFromByteZero = contiguousBytes > 0L && runCatching {
+                                            playerCache.isCached(key, 0L, 1L)
+                                        }.getOrDefault(false),
+                                        cacheContentLength = runCatching {
+                                            androidx.media3.datasource.cache.ContentMetadata.getContentLength(
+                                                playerCache.getContentMetadata(key)
+                                            )
+                                        }.getOrDefault(-1L),
+                                        formatContentLength = matchingFormatLength,
+                                    )
+                                }
+                            }
+                        } else {
+                            emptyList()
+                        }
+                    }
+                }
+                else -> {
+                    songs = songList.orEmpty()
+                }
             }
         }
+    }
+
+    var showClearCacheDialog by remember { mutableStateOf(false) }
+
+    if (showClearCacheDialog) {
+        DefaultDialog(
+            onDismiss = { showClearCacheDialog = false },
+            content = {
+                Text(
+                    text = stringResource(R.string.clear_song_cache_dialog),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                )
+            },
+            buttons = {
+                TextButton(
+                    onClick = { showClearCacheDialog = false },
+                ) {
+                    Text(text = stringResource(android.R.string.cancel))
+                }
+                TextButton(
+                    onClick = {
+                        showClearCacheDialog = false
+                        val protectedIds = playerConnection.service.liveProtectedMediaIdsSnapshot()
+                        val hasProtectedCached = songs.any { it.id in protectedIds }
+                        playerConnection.service.clearSongCacheSafely()
+                        if (hasProtectedCached) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.cache_skipped_active_song),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                        onDismiss()
+                    },
+                ) {
+                    Text(text = stringResource(android.R.string.ok))
+                }
+            },
+        )
     }
 
     // Collected rather than folded into a LaunchedEffect so the current state of each
@@ -287,7 +403,7 @@ fun PlaylistMenu(
     }
 
     PlaylistListItem(
-        playlist = playlist,
+        playlist = if (autoPlaylist == true && songs.isNotEmpty()) playlist.copy(songCount = songs.size) else playlist,
         trailingContent = {
             if (playlist.playlist.isEditable != true) {
                 IconButton(
@@ -581,7 +697,39 @@ fun PlaylistMenu(
                             }
                         )
                     )
-                    if (downloadPlaylist != true && downloadSummary.hasDownloadable) {
+                    if (isCachedPlaylist && songs.isNotEmpty()) {
+                        add(
+                            Material3MenuItemData(
+                                title = { Text(text = stringResource(R.string.clear_song_cache)) },
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.delete),
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showClearCacheDialog = true
+                                }
+                            )
+                        )
+                    }
+                    if (isDownloadedPlaylist && downloadSummary.hasCompleted) {
+                        add(
+                            Material3MenuItemData(
+                                title = { Text(text = stringResource(R.string.remove_download)) },
+                                icon = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.offline),
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showRemoveDownloadDialog = true
+                                }
+                            )
+                        )
+                    }
+                    if (!isDownloadedPlaylist && !isLocalPlaylist && downloadSummary.hasDownloadable) {
                         val downloadable = songs.filterNot { it.song.isLocal }
                         add(
                             when (downloadState) {
@@ -697,7 +845,7 @@ fun PlaylistMenu(
                         )
                     }
                     val currentBrowseId = dbPlaylist?.playlist?.browseId ?: playlist.playlist.browseId
-                    if (currentBrowseId == null && isSignedIn && !isGuest) {
+                    if (autoPlaylist != true && currentBrowseId == null && isSignedIn && !isGuest) {
                         add(
                             Material3MenuItemData(
                                 title = { Text(text = stringResource(R.string.sync_playlist)) },

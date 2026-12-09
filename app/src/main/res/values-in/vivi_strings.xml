@@ -1230,4 +1230,24 @@
     <string name="test_api_key_desc">Uji validitas kunci API dan koneksi ke penyedia AI</string>
     <string name="test_connection_success">Berhasil terkoneksi!\nRespons tes: %1$s</string>
     <string name="test_connection_failed">Gagal terkoneksi:\n%1$s</string>
+    <string name="selection">Pilihan</string>
+    <string name="cache_skipped_active_song">Lagu yang sedang diputar tetap dipertahankan di cache</string>
+    <string name="no_downloaded_songs">Belum ada lagu yang diunduh</string>
+    <string name="download_status_active">%1$d sedang diunduh</string>
+    <string name="download_status_failed">%1$d gagal diunduh</string>
+    <string name="download_status_active_and_failed">%1$d sedang diunduh • %2$d gagal</string>
+    <string name="auto_playlist_description">%1$s berisi %2$s.</string>
+    <string name="auto_playlist_description_with_duration">%1$s berisi %2$s. Total durasi %3$s.</string>
+    <string name="cache_playlist_description">%1$s adalah koleksi lokal lagu dalam cache yang berisi %2$s. Lagu ini tersimpan sementara di perangkat untuk akses cepat.</string>
+    <string name="cache_playlist_description_with_duration">%1$s adalah koleksi lokal lagu dalam cache yang berisi %2$s. Total durasi %3$s. Lagu ini tersimpan sementara di perangkat untuk akses cepat.</string>
+    <string name="top_playlist_description">%1$s adalah playlist yang menampilkan %2$s teratas yang paling sering kamu putar. Terus dengarkan untuk melihat daftar teratasmu berkembang.</string>
+    <string name="local_playlist_description">%1$s adalah playlist kustom berisi %2$s.</string>
+    <string name="local_playlist_description_with_duration">%1$s adalah playlist kustom berisi %2$s. Total durasi %3$s.</string>
+    <string name="album_description_simple">%1$s adalah album karya %2$s. Koleksi ini berisi %3$s.</string>
+    <string name="album_description_with_year">%1$s adalah album karya %2$s yang dirilis pada %3$d. Koleksi ini berisi %4$s.</string>
+    <string name="more_songs_count">+ %1$d lagu lainnya</string>
+    <string name="ai_modify_logs_label">Log:</string>
+    <string name="ai_modify_starting">Memulai modifikasi…</string>
+    <string name="ai_modify_start">Mulai</string>
+    <string name="ai_modify_processing">Memproses…</string>
 </resources>

@@ -183,39 +183,38 @@ fun LibraryPlaylistListItem(
         androidx.compose.material3.IconButton(
             onClick = {
                 menuState.show {
-                    if (playlist.playlist.isEditable || playlist.songCount != 0) {
+                    val browseId = playlist.playlist.browseId
+                    if (playlist.playlist.isEditable || playlist.songCount != 0 || browseId == null) {
                         PlaylistMenu(
                             playlist = playlist,
                             coroutineScope = coroutineScope,
                             onDismiss = menuState::dismiss
                         )
                     } else {
-                        playlist.playlist.browseId?.let { browseId ->
-                            YouTubePlaylistMenu(
-                                playlist = PlaylistItem(
-                                    id = browseId,
-                                    title = playlist.playlist.name,
-                                    author = null,
-                                    songCountText = null,
-                                    thumbnail = playlist.thumbnails.getOrNull(0) ?: "",
-                                    playEndpoint = WatchEndpoint(
-                                        playlistId = browseId,
-                                        params = playlist.playlist.playEndpointParams
-                                    ),
-                                    shuffleEndpoint = WatchEndpoint(
-                                        playlistId = browseId,
-                                        params = playlist.playlist.shuffleEndpointParams
-                                    ),
-                                    radioEndpoint = WatchEndpoint(
-                                        playlistId = "RDAMPL$browseId",
-                                        params = playlist.playlist.radioEndpointParams
-                                    ),
-                                    isEditable = false
+                        YouTubePlaylistMenu(
+                            playlist = PlaylistItem(
+                                id = browseId,
+                                title = playlist.playlist.name,
+                                author = null,
+                                songCountText = null,
+                                thumbnail = playlist.thumbnails.getOrNull(0) ?: "",
+                                playEndpoint = WatchEndpoint(
+                                    playlistId = browseId,
+                                    params = playlist.playlist.playEndpointParams
                                 ),
-                                coroutineScope = coroutineScope,
-                                onDismiss = menuState::dismiss
-                            )
-                        }
+                                shuffleEndpoint = WatchEndpoint(
+                                    playlistId = browseId,
+                                    params = playlist.playlist.shuffleEndpointParams
+                                ),
+                                radioEndpoint = WatchEndpoint(
+                                    playlistId = "RDAMPL$browseId",
+                                    params = playlist.playlist.radioEndpointParams
+                                ),
+                                isEditable = false
+                            ),
+                            coroutineScope = coroutineScope,
+                            onDismiss = menuState::dismiss
+                        )
                     }
                 }
             }
@@ -260,39 +259,38 @@ fun LibraryPlaylistGridItem(
             },
             onLongClick = {
                 menuState.show {
-                    if (playlist.playlist.isEditable || playlist.songCount != 0) {
+                    val browseId = playlist.playlist.browseId
+                    if (playlist.playlist.isEditable || playlist.songCount != 0 || browseId == null) {
                         PlaylistMenu(
                             playlist = playlist,
                             coroutineScope = coroutineScope,
                             onDismiss = menuState::dismiss
                         )
                     } else {
-                        playlist.playlist.browseId?.let { browseId ->
-                            YouTubePlaylistMenu(
-                                playlist = PlaylistItem(
-                                    id = browseId,
-                                    title = playlist.playlist.name,
-                                    author = null,
-                                    songCountText = null,
-                                    thumbnail = playlist.thumbnails.getOrNull(0) ?: "",
-                                    playEndpoint = WatchEndpoint(
-                                        playlistId = browseId,
-                                        params = playlist.playlist.playEndpointParams
-                                    ),
-                                    shuffleEndpoint = WatchEndpoint(
-                                        playlistId = browseId,
-                                        params = playlist.playlist.shuffleEndpointParams
-                                    ),
-                                    radioEndpoint = WatchEndpoint(
-                                        playlistId = "RDAMPL$browseId",
-                                        params = playlist.playlist.radioEndpointParams
-                                    ),
-                                    isEditable = false
+                        YouTubePlaylistMenu(
+                            playlist = PlaylistItem(
+                                id = browseId,
+                                title = playlist.playlist.name,
+                                author = null,
+                                songCountText = null,
+                                thumbnail = playlist.thumbnails.getOrNull(0) ?: "",
+                                playEndpoint = WatchEndpoint(
+                                    playlistId = browseId,
+                                    params = playlist.playlist.playEndpointParams
                                 ),
-                                coroutineScope = coroutineScope,
-                                onDismiss = menuState::dismiss
-                            )
-                        }
+                                shuffleEndpoint = WatchEndpoint(
+                                    playlistId = browseId,
+                                    params = playlist.playlist.shuffleEndpointParams
+                                ),
+                                radioEndpoint = WatchEndpoint(
+                                    playlistId = "RDAMPL$browseId",
+                                    params = playlist.playlist.radioEndpointParams
+                                ),
+                                isEditable = false
+                            ),
+                            coroutineScope = coroutineScope,
+                            onDismiss = menuState::dismiss
+                        )
                     }
                 }
             }

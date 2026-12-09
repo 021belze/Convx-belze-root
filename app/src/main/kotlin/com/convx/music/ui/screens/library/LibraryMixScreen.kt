@@ -481,6 +481,25 @@ fun LibraryMixScreen(
                                     flat = true,
                                     showIconOnly = libraryIconsOnly,
                                     thumbnailOverrideUrl = likedThumbnail.takeIf { it.isNotBlank() },
+                                    trailingContent = {
+                                        IconButton(
+                                            onClick = {
+                                                menuState.show {
+                                                    PlaylistMenu(
+                                                        playlist = likedPlaylist,
+                                                        coroutineScope = coroutineScope,
+                                                        onDismiss = menuState::dismiss,
+                                                        autoPlaylist = true,
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.more_vert),
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    },
                                     modifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -515,6 +534,25 @@ fun LibraryMixScreen(
                                     flat = true,
                                     showIconOnly = libraryIconsOnly,
                                     thumbnailOverrideUrl = downloadThumbnail.takeIf { it.isNotBlank() },
+                                    trailingContent = {
+                                        IconButton(
+                                            onClick = {
+                                                menuState.show {
+                                                    PlaylistMenu(
+                                                        playlist = downloadPlaylist,
+                                                        coroutineScope = coroutineScope,
+                                                        onDismiss = menuState::dismiss,
+                                                        autoPlaylist = true,
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.more_vert),
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    },
                                     modifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -549,6 +587,25 @@ fun LibraryMixScreen(
                                     flat = true,
                                     showIconOnly = libraryIconsOnly,
                                     thumbnailOverrideUrl = topThumbnail.takeIf { it.isNotBlank() },
+                                    trailingContent = {
+                                        IconButton(
+                                            onClick = {
+                                                menuState.show {
+                                                    PlaylistMenu(
+                                                        playlist = topPlaylist,
+                                                        coroutineScope = coroutineScope,
+                                                        onDismiss = menuState::dismiss,
+                                                        autoPlaylist = true,
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.more_vert),
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    },
                                     modifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -583,6 +640,25 @@ fun LibraryMixScreen(
                                     flat = true,
                                     showIconOnly = libraryIconsOnly,
                                     thumbnailOverrideUrl = cacheThumbnail.takeIf { it.isNotBlank() },
+                                    trailingContent = {
+                                        IconButton(
+                                            onClick = {
+                                                menuState.show {
+                                                    PlaylistMenu(
+                                                        playlist = cachePlaylist,
+                                                        coroutineScope = coroutineScope,
+                                                        onDismiss = menuState::dismiss,
+                                                        autoPlaylist = true,
+                                                    )
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.more_vert),
+                                                contentDescription = null,
+                                            )
+                                        }
+                                    },
                                     modifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -617,6 +693,25 @@ fun LibraryMixScreen(
                                 flat = true,
                                 showIconOnly = true,
                                 thumbnailOverrideUrl = uploadedThumbnail.takeIf { it.isNotBlank() },
+                                trailingContent = {
+                                    IconButton(
+                                        onClick = {
+                                            menuState.show {
+                                                PlaylistMenu(
+                                                    playlist = uploadedPlaylist,
+                                                    coroutineScope = coroutineScope,
+                                                    onDismiss = menuState::dismiss,
+                                                    autoPlaylist = true,
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.more_vert),
+                                            contentDescription = null,
+                                        )
+                                    }
+                                },
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
@@ -651,6 +746,25 @@ fun LibraryMixScreen(
                                 flat = true,
                                 showIconOnly = true,
                                 thumbnailOverrideUrl = localThumbnail.takeIf { it.isNotBlank() },
+                                trailingContent = {
+                                    IconButton(
+                                        onClick = {
+                                            menuState.show {
+                                                PlaylistMenu(
+                                                    playlist = localPlaylist,
+                                                    coroutineScope = coroutineScope,
+                                                    onDismiss = menuState::dismiss,
+                                                    autoPlaylist = true,
+                                                )
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.more_vert),
+                                            contentDescription = null,
+                                        )
+                                    }
+                                },
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()

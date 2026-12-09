@@ -249,6 +249,7 @@ class PlayerPopoverHostState {
 }
 
 val LocalPlayerPopoverHost = staticCompositionLocalOf<PlayerPopoverHostState?> { null }
+val LocalAppPopoverHost = staticCompositionLocalOf<PlayerPopoverHostState?> { null }
 
 /**
  * Captures the element's bounds in root/window coordinates so a trigger click can pass its
@@ -279,6 +280,8 @@ private val PopoverCardShape = ContinuousRoundedRectangle(24.dp)
 fun PlayerPopoverOverlay(
     state: PlayerPopoverHostState,
     modifier: Modifier = Modifier,
+    glassComponent: GlassComponent = GlassComponent.PLAYER,
+    backdropCaptureAllowed: Boolean = true,
 ) {
     if (state.currentPage == null) return
     val scaleAnim = remember { Animatable(0f) }
@@ -339,7 +342,16 @@ fun PlayerPopoverOverlay(
     val marginPx = with(density) { 14.dp.roundToPx() }
     val gapPx = with(density) { 10.dp.roundToPx() }
     val glassConfig = LocalGlassEffectConfig.current
-    val useGlass = isGlassAllowed() && glassConfig.isEnabledFor(GlassComponent.PLAYER)
+    val useGlass = isGlassAllowed() &&
+        backdropCaptureAllowed &&
+        glassConfig.style != GlassStyle.TRANSPARENT &&
+        glassConfig.isEnabledFor(glassComponent)
+    val darkGlassConfig = remember(glassConfig) {
+        glassConfig.copy(
+            surfaceTintColor = Color(0xFF18181A),
+            surfaceOpacity = 0.56f,
+        )
+    }
     var overlayOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
     BoxWithConstraints(
@@ -422,7 +434,7 @@ fun PlayerPopoverOverlay(
             Modifier
                 .clip(PopoverCardShape)
                 .liquidGlass(
-                    config = glassConfig,
+                    config = darkGlassConfig,
                     shape = PopoverCardShape,
                     highlightAlpha = 0.34f,
                     backdropScale = 0.75f,
@@ -432,7 +444,7 @@ fun PlayerPopoverOverlay(
             Modifier
                 .shadow(elevation = 16.dp, shape = PopoverCardShape, clip = false)
                 .clip(PopoverCardShape)
-                .background(Color(0xFF1C1C1E).copy(alpha = 0.92f), PopoverCardShape)
+                .background(Color(0xFF1C1C1E).copy(alpha = 0.94f), PopoverCardShape)
         }
 
         val rimBrush = remember {
@@ -473,31 +485,36 @@ fun PlayerPopoverOverlay(
                     onClick = {},
                 )
         ) {
-            CompositionLocalProvider(LocalContentColor provides Color.White) {
-                AnimatedContent(
-                    targetState = state.currentPageEntry,
-                    contentKey = { it?.id },
-                    transitionSpec = {
-                        val forward = state.navDirection >= 0
-                        (slideInHorizontally(animationSpec = tween(220, easing = FluidMotion.Travel)) { width ->
-                            if (forward) width / 3 else -width / 3
-                        } + fadeIn(tween(200, easing = FluidMotion.Travel))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(180, easing = FluidMotion.Travel)) { width ->
-                                if (forward) -width / 3 else width / 3
-                            } + fadeOut(tween(150, easing = FluidMotion.Travel)))
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)),
-                    label = "PopoverSubpage",
-                ) { pageEntry ->
-                    Column(
+            ProvideDarkGlassDialogTheme(darkGlass = true) {
+                CompositionLocalProvider(
+                    LocalDialogDarkGlass provides true,
+                    LocalContentColor provides Color.White,
+                ) {
+                    AnimatedContent(
+                        targetState = state.currentPageEntry,
+                        contentKey = { it?.id },
+                        transitionSpec = {
+                            val forward = state.navDirection >= 0
+                            (slideInHorizontally(animationSpec = tween(220, easing = FluidMotion.Travel)) { width ->
+                                if (forward) width / 3 else -width / 3
+                            } + fadeIn(tween(200, easing = FluidMotion.Travel))) togetherWith
+                                (slideOutHorizontally(animationSpec = tween(180, easing = FluidMotion.Travel)) { width ->
+                                    if (forward) -width / 3 else width / 3
+                                } + fadeOut(tween(150, easing = FluidMotion.Travel)))
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(vertical = 8.dp),
-                    ) {
-                        pageEntry?.content?.invoke(state::dismiss)
+                            .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)),
+                        label = "PopoverSubpage",
+                    ) { pageEntry ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp),
+                        ) {
+                            pageEntry?.content?.invoke(state::dismiss)
+                        }
                     }
                 }
             }

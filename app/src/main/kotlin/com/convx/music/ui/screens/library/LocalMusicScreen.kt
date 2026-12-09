@@ -421,7 +421,7 @@ fun LocalMusicScreen(
         if (displaySongs.isNotEmpty()) {
             item(key = "songs_header") {
                 SectionHeader(
-                    title = "Songs",
+                    title = stringResource(R.string.songs),
                     count = displaySongs.size,
                 )
             }
@@ -455,7 +455,7 @@ fun LocalMusicScreen(
             if (displaySongs.size > LocalMusicSongRowCap) {
                 item(key = "songs_more") {
                     Text(
-                        text = "+ ${displaySongs.size - LocalMusicSongRowCap} more songs",
+                        text = stringResource(R.string.more_songs_count, displaySongs.size - LocalMusicSongRowCap),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
@@ -473,7 +473,7 @@ fun LocalMusicScreen(
         if (displayAlbums.isNotEmpty()) {
             item(key = "albums_header") {
                 SectionHeader(
-                    title = "Albums",
+                    title = stringResource(R.string.albums),
                     count = displayAlbums.size,
                 )
             }
@@ -497,7 +497,7 @@ fun LocalMusicScreen(
         if (displayArtists.isNotEmpty()) {
             item(key = "artists_header") {
                 SectionHeader(
-                    title = "Artists",
+                    title = stringResource(R.string.artists),
                     count = displayArtists.size,
                 )
             }
@@ -610,7 +610,7 @@ private fun SongListItem(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             )
             Text(
-                text = song.artists.joinToString { it.name }.ifEmpty { "Unknown Artist" },
+                text = song.artists.joinToString { it.name }.ifEmpty { stringResource(R.string.unknown_artist) },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -669,7 +669,19 @@ private fun AlbumListItem(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
             )
             Text(
-                text = "${album.album.songCount} songs${if (album.album.year != null) " \u00b7 ${album.album.year}" else ""}",
+                text = buildString {
+                    append(
+                        androidx.compose.ui.res.pluralStringResource(
+                            R.plurals.n_song,
+                            album.album.songCount,
+                            album.album.songCount,
+                        )
+                    )
+                    if (album.album.year != null) {
+                        append(" \u00b7 ")
+                        append(album.album.year)
+                    }
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

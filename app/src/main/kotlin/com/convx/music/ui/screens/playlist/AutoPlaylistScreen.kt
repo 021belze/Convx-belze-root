@@ -116,6 +116,7 @@ import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.ExpandableText
 import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.rememberChromeScrimProgress
 import com.convx.music.ui.component.HeroBackground
@@ -339,6 +340,10 @@ fun AutoPlaylistScreen(
             // layer.record { drawContent() } records a single drawRenderNode
             // instead of re-issuing every op in the list.
             .graphicsLayer()) {
+                val globalDownloads = com.convx.music.ui.component.LocalDownloads.current
+                val globalDownloadStats = remember(globalDownloads) {
+                    com.convx.music.playback.summarizeGlobalDownloads(globalDownloads.values)
+                }
                 LazyColumn(
                     state = lazyListState,
                     // No bounce here: the top pull drives the hero zoom instead.
@@ -350,11 +355,82 @@ fun AutoPlaylistScreen(
                         Spacer(Modifier.height(40.dp))
                     }
 
+                    if (viewModel.playlist == "downloaded" && globalDownloadStats.hasActivity) {
+                        item(key = "global_download_status_pill") {
+                                val statusText = when {
+                                    globalDownloadStats.activeCount > 0 && globalDownloadStats.failedCount > 0 ->
+                                        stringResource(
+                                            R.string.download_status_active_and_failed,
+                                            globalDownloadStats.activeCount,
+                                            globalDownloadStats.failedCount,
+                                        )
+                                    globalDownloadStats.activeCount > 0 ->
+                                        stringResource(
+                                            R.string.download_status_active,
+                                            globalDownloadStats.activeCount,
+                                        )
+                                    else ->
+                                        stringResource(
+                                            R.string.download_status_failed,
+                                            globalDownloadStats.failedCount,
+                                        )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = Color(0xFF1C1C1E).copy(alpha = 0.72f),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            0.75.dp,
+                                            Color.White.copy(alpha = 0.22f),
+                                        ),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        ) {
+                                            if (globalDownloadStats.activeCount > 0) {
+                                                CircularProgressIndicator(
+                                                    color = Color.White,
+                                                    strokeWidth = 2.dp,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.error),
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFFF6961),
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = statusText,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                     if (filteredSongs.isEmpty() && !isSearching) {
                         item(key = "empty_placeholder") {
                             EmptyPlaceholder(
                                 icon = iconRes,
-                                text = stringResource(R.string.playlist_is_empty),
+                                text = stringResource(
+                                    if (viewModel.playlist == "downloaded") {
+                                        R.string.no_downloaded_songs
+                                    } else {
+                                        R.string.playlist_is_empty
+                                    }
+                                ),
                                 modifier = Modifier.padding(top = 100.dp),
                             )
                         }
@@ -761,33 +837,35 @@ private fun AutoPlaylistHeader(
 
     var showRemoveDownloadDialog by remember { mutableStateOf(false) }
     if (showRemoveDownloadDialog) {
-        DefaultDialog(
-            onDismiss = { showRemoveDownloadDialog = false },
-            content = {
-                Text(
-                    text = stringResource(
-                        R.string.remove_download_playlist_confirm,
-                        stringResource(titleRes)
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(horizontal = 18.dp),
-                )
-            },
-            buttons = {
-                TextButton(onClick = { showRemoveDownloadDialog = false }) {
-                    Text(text = stringResource(android.R.string.cancel))
-                }
-                TextButton(
-                    onClick = {
-                        showRemoveDownloadDialog = false
-                        val ids = songs.filterNot { it.song.isLocal }.map { it.id }
-                        removeDownloadsAndClearDb(context, ids, database)
-                    },
-                ) {
-                    Text(text = stringResource(android.R.string.ok))
-                }
-            },
-        )
+        CompositionLocalProvider(com.convx.music.ui.component.LocalDialogDarkGlass provides true) {
+            DefaultDialog(
+                onDismiss = { showRemoveDownloadDialog = false },
+                content = {
+                    Text(
+                        text = stringResource(
+                            R.string.remove_download_playlist_confirm,
+                            stringResource(titleRes)
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                    )
+                },
+                buttons = {
+                    TextButton(onClick = { showRemoveDownloadDialog = false }) {
+                        Text(text = stringResource(android.R.string.cancel))
+                    }
+                    TextButton(
+                        onClick = {
+                            showRemoveDownloadDialog = false
+                            val ids = songs.filterNot { it.song.isLocal }.map { it.id }
+                            removeDownloadsAndClearDb(context, ids, database)
+                        },
+                    ) {
+                        Text(text = stringResource(android.R.string.ok))
+                    }
+                },
+            )
+        }
     }
 
     val heroUrl = songs.firstOrNull()?.thumbnailUrl
@@ -831,6 +909,10 @@ private fun AutoPlaylistHeader(
                 if (totalLength > 0) {
                     append(" • ")
                     append(makeTimeString(totalLength * 1000L))
+                }
+                if (isDownloaded && downloadSummary.totalBytesDownloaded > 0L) {
+                    append(" • ")
+                    append(android.text.format.Formatter.formatShortFileSize(context, downloadSummary.totalBytesDownloaded))
                 }
             },
             style = MaterialTheme.typography.bodyMedium,
@@ -931,49 +1013,66 @@ private fun AutoPlaylistHeader(
                 }
             }
 
-            Surface(
+            val appPopoverHost = com.convx.music.ui.component.LocalAppPopoverHost.current
+            val playlistTitle = stringResource(titleRes)
+            var moreAnchor by remember {
+                mutableStateOf(com.convx.music.ui.component.PopoverAnchorRect(0f, 0f, 0f, 0f))
+            }
+            GlassCircleButton(
                 onClick = {
-                    menuState.show {
-                        AutoPlaylistMenu(
-                            downloadState = downloadState,
-                            showDownloadItem = downloadSummary.hasDownloadable || isDownloaded,
-                            hasCompletedDownloads = downloadSummary.hasCompleted || (isDownloaded && songs.isNotEmpty()),
-                            onRemoveDownload = { showRemoveDownloadDialog = true },
-                            onQueue = {
-                                playerConnection.addToQueue(songs.map { it.toMediaItem() })
-                            },
-                            onDownload = {
-                                val downloadable = songs.filterNot { it.song.isLocal }
-                                if (downloadable.isEmpty()) return@AutoPlaylistMenu
-                                when (downloadState) {
-                                    Download.STATE_COMPLETED -> showRemoveDownloadDialog = true
-                                    Download.STATE_DOWNLOADING -> cancelDownloads(context, downloadable.map { it.id }, downloads)
-                                    else -> downloadSongs(
-                                        context,
-                                        downloadable.map { DownloadTarget(it.id, it.song.title) },
-                                        downloads,
-                                    )
-                                }
-                            },
-                            onDismiss = { menuState.dismiss() },
-                        )
+                    val onDownloadAction = {
+                        val downloadable = songs.filterNot { it.song.isLocal }
+                        if (downloadable.isNotEmpty()) {
+                            when (downloadState) {
+                                Download.STATE_COMPLETED -> showRemoveDownloadDialog = true
+                                Download.STATE_DOWNLOADING -> cancelDownloads(context, downloadable.map { it.id }, downloads)
+                                else -> downloadSongs(
+                                    context,
+                                    downloadable.map { DownloadTarget(it.id, it.song.title) },
+                                    downloads,
+                                )
+                            }
+                        }
+                    }
+                    if (appPopoverHost != null) {
+                        appPopoverHost.show(anchor = moreAnchor) { dismiss ->
+                            com.convx.music.ui.menu.AutoPlaylistPopoverContent(
+                                title = playlistTitle,
+                                downloadState = downloadState,
+                                showDownloadItem = downloadSummary.hasDownloadable || isDownloaded,
+                                hasCompletedDownloads = downloadSummary.hasCompleted || (isDownloaded && songs.isNotEmpty()),
+                                onRemoveDownload = { showRemoveDownloadDialog = true },
+                                onQueue = {
+                                    playerConnection.addToQueue(songs.map { it.toMediaItem() })
+                                },
+                                onDownload = onDownloadAction,
+                                onDismiss = dismiss,
+                            )
+                        }
+                    } else {
+                        menuState.show {
+                            AutoPlaylistMenu(
+                                downloadState = downloadState,
+                                showDownloadItem = downloadSummary.hasDownloadable || isDownloaded,
+                                hasCompletedDownloads = downloadSummary.hasCompleted || (isDownloaded && songs.isNotEmpty()),
+                                onRemoveDownload = { showRemoveDownloadDialog = true },
+                                onQueue = {
+                                    playerConnection.addToQueue(songs.map { it.toMediaItem() })
+                                },
+                                onDownload = onDownloadAction,
+                                onDismiss = { menuState.dismiss() },
+                            )
+                        }
                     }
                 },
-                shape = CircleShape,
-                color = LocalContentColor.current.copy(alpha = 0.15f),
-                modifier = Modifier.size(48.dp),
+                size = 48.dp,
+                modifier = Modifier.captureAnchorBounds { moreAnchor = it },
             ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.more_vert),
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = LocalContentColor.current,
-                    )
-                }
+                Icon(
+                    painter = painterResource(R.drawable.more_vert),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
 
@@ -982,9 +1081,16 @@ private fun AutoPlaylistHeader(
         val staticDescription = remember(songs.size, totalLength) {
             val name = context.getString(titleRes)
             val trackCountText = context.resources.getQuantityString(R.plurals.n_song, songs.size, songs.size)
-            "$name features $trackCountText.${
-                if (totalLength > 0) " Combined duration is ${makeTimeString(totalLength * 1000L)}." else ""
-            }"
+            if (totalLength > 0) {
+                context.getString(
+                    R.string.auto_playlist_description_with_duration,
+                    name,
+                    trackCountText,
+                    makeTimeString(totalLength * 1000L),
+                )
+            } else {
+                context.getString(R.string.auto_playlist_description, name, trackCountText)
+            }
         }
 
         Column(
@@ -993,7 +1099,7 @@ private fun AutoPlaylistHeader(
                 .padding(horizontal = 20.dp),
         ) {
             Text(
-                text = stringResource(R.string.about_album),
+                text = stringResource(R.string.about_playlist),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = onTint,

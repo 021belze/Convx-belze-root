@@ -183,8 +183,17 @@ fun NewActionGrid(
                 }
             }
 
-            val bgColor = if (action.backgroundColor != Color.Unspecified) action.backgroundColor else MaterialTheme.colorScheme.surfaceVariant
-            val contentCol = if (action.contentColor != Color.Unspecified) action.contentColor else MaterialTheme.colorScheme.onSurfaceVariant
+            val isGlassPopup = LocalGlassPopupSurface.current
+            val bgColor = when {
+                action.backgroundColor != Color.Unspecified -> action.backgroundColor
+                isGlassPopup -> Color.White.copy(alpha = 0.12f)
+                else -> MaterialTheme.colorScheme.surfaceVariant
+            }
+            val contentCol = when {
+                action.contentColor != Color.Unspecified -> action.contentColor
+                isGlassPopup -> Color.White
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
 
             ToggleButton(
                 checked = false,

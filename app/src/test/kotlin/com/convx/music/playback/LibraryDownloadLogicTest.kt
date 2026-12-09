@@ -150,4 +150,40 @@ class LibraryDownloadLogicTest {
         assertTrue(isLocalSongId("/storage/emulated/0/song.mp3"))
         assertFalse(isLocalSongId("dQw4w9WgXcQ"))
     }
+
+    @Test
+    fun `summarizeGlobalDownloadStates counts active and failed even with zero completed`() {
+        val empty = summarizeGlobalDownloadStates(emptyList())
+        assertEquals(0, empty.activeCount)
+        assertEquals(0, empty.failedCount)
+        assertEquals(0, empty.completedCount)
+        assertFalse(empty.hasActivity)
+
+        val activeOnly = summarizeGlobalDownloadStates(
+            listOf(Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING)
+        )
+        assertEquals(3, activeOnly.activeCount)
+        assertEquals(0, activeOnly.failedCount)
+        assertEquals(0, activeOnly.completedCount)
+        assertTrue(activeOnly.hasActivity)
+
+        val mixed = summarizeGlobalDownloadStates(
+            listOf(Download.STATE_COMPLETED, Download.STATE_FAILED, Download.STATE_DOWNLOADING)
+        )
+        assertEquals(1, mixed.activeCount)
+        assertEquals(1, mixed.failedCount)
+        assertEquals(1, mixed.completedCount)
+        assertTrue(mixed.hasActivity)
+    }
+
+    @Test
+    fun `filterRemovableCacheIds protects active and crossfade tracks and counts skipped`() {
+        val (removable, skipped) = com.convx.music.viewmodels.filterRemovableCacheIds(
+            candidateIds = listOf("song_active", "song_crossfade", "song_idle_1", "song_idle_2"),
+            protectedMediaIds = setOf("song_crossfade"),
+            activeMediaId = "song_active",
+        )
+        assertEquals(listOf("song_idle_1", "song_idle_2"), removable)
+        assertEquals(2, skipped)
+    }
 }

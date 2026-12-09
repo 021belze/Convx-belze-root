@@ -24,6 +24,7 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -42,13 +43,19 @@ fun Material3MenuGroup(
                 else -> RoundedCornerShape(6.dp)
             }
 
+            val isGlassPopup = LocalGlassPopupSurface.current
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize(),
                 shape = shape,
                 colors = item.cardColors ?: CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                    containerColor = if (isGlassPopup) {
+                        Color.White.copy(alpha = 0.08f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                    },
+                    contentColor = if (isGlassPopup) Color.White else MaterialTheme.colorScheme.onSurface,
                 ),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
