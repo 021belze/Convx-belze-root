@@ -477,12 +477,11 @@ fun HomeBackgroundControls() {
     }
 
     if (showBlurDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(blur) }
+        var tempValue by rememberSaveable(blur) { mutableFloatStateOf(blur) }
         DefaultDialog(
             onDismiss = { tempValue = blur; showBlurDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 20f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onBlurChange(20f); showBlurDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = blur; showBlurDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onBlurChange(tempValue); showBlurDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -496,12 +495,11 @@ fun HomeBackgroundControls() {
     }
 
     if (showDimDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(dim) }
+        var tempValue by rememberSaveable(dim) { mutableFloatStateOf(dim) }
         DefaultDialog(
             onDismiss = { tempValue = dim; showDimDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.4f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onDimChange(0.4f); showDimDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = dim; showDimDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onDimChange(tempValue); showDimDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -515,12 +513,11 @@ fun HomeBackgroundControls() {
     }
 
     if (showQualityDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(quality) }
+        var tempValue by rememberSaveable(quality) { mutableFloatStateOf(quality) }
         DefaultDialog(
             onDismiss = { tempValue = quality; showQualityDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 1f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onQualityChange(1f); showQualityDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = quality; showQualityDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onQualityChange(tempValue); showQualityDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }

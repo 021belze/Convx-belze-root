@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,10 +50,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +63,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.datastore.preferences.core.edit
 import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import com.convx.music.LocalPlayerAwareWindowInsets
@@ -86,12 +90,14 @@ import com.convx.music.constants.LiquidGlassSurfaceOpacityKey
 import com.convx.music.constants.LiquidGlassPuckColorKey
 import com.convx.music.constants.LiquidGlassPuckOpacityKey
 import com.convx.music.constants.LiquidGlassStyleKey
+import com.convx.music.constants.LiquidGlassGlobalEnabledKey
 import com.convx.music.constants.LiquidGlassHighlightColorKey
 import com.convx.music.constants.LiquidGlassHighlightOpacityKey
 import com.convx.music.constants.LiquidGlassSurfaceTintColorKey
 import com.convx.music.constants.LiquidGlassAdaptiveContrastKey
 import com.convx.music.constants.LiquidGlassTextColorKey
 import com.convx.music.constants.LiquidGlassVibrancyKey
+import com.convx.music.constants.PresetKeys
 import com.convx.music.models.MediaMetadata
 import com.convx.music.ui.component.GlassStyle
 import com.convx.music.ui.component.ColorPickerDialog
@@ -99,6 +105,7 @@ import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.GlassEffectConfig
 import com.convx.music.ui.component.glassContentColorFor
 import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.LocalAppBackdropFrozen
 import com.convx.music.ui.component.LocalAppleMusicUi
 import com.convx.music.ui.screens.Screens
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
@@ -111,9 +118,11 @@ import com.convx.music.ui.component.Material3SettingsGroup
 import com.convx.music.ui.component.Material3SettingsItem
 import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
+import com.convx.music.utils.dataStore
 import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.utils.rememberPreference
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -177,11 +186,17 @@ fun GlassEffectSettings(
     val (highlightOpacity, onHighlightOpacityChange) = rememberPreference(
         LiquidGlassHighlightOpacityKey, defaultValue = 0.55f
     )
-    val adaptiveTintColor = if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val adaptiveTintColor = if (isLightSurface) {
         Color(0xFFFAFAFA)
     } else {
         Color(0xFF4A4A4E)
     }
+    val adaptivePuckColor = if (isLightSurface) Color(0xFFF2F2F2) else Color(0xFF1C1B1C)
+    val resolvedPuckColor = if (puckColorInt == 0) adaptivePuckColor else Color(puckColorInt)
+    val resolvedHighlightColor = if (highlightColorInt == 0) Color.White else Color(highlightColorInt)
     val surfaceTintColor = if (surfaceTintColorInt == 0) {
         adaptiveTintColor
     } else {
@@ -274,6 +289,7 @@ fun GlassEffectSettings(
     var showSidePanelSurfaceOpacityDialog by rememberSaveable { mutableStateOf(false) }
     var showSidePanelTextColorDialog by rememberSaveable { mutableStateOf(false) }
     var showTextColorDialog by rememberSaveable { mutableStateOf(false) }
+    var showResetAllDialog by rememberSaveable { mutableStateOf(false) }
 
     // Live sample of the dials below. Built from the in-screen values rather than
     // LocalGlassEffectConfig so it updates as the user drags, without waiting for
@@ -313,6 +329,7 @@ fun GlassEffectSettings(
     ) {
         GlassLivePreview(
             config = previewConfig,
+            navBarEnabled = navBarEnabled,
             // The settings Column insets everything by 16dp, which left the preview
             // narrower than the bar it is previewing. Bleed most of that back out.
             modifier = Modifier
@@ -454,6 +471,7 @@ fun GlassEffectSettings(
                     icon = painterResource(R.drawable.palette),
                     title = { Text(stringResource(R.string.liquid_glass_puck_color)) },
                     description = { Text(stringResource(R.string.liquid_glass_puck_color_desc)) },
+                    trailingContent = { ColorSwatch(resolvedPuckColor) },
                     onClick = { showPuckColorDialog = true }
                 ),
                 Material3SettingsItem(
@@ -466,6 +484,7 @@ fun GlassEffectSettings(
                     icon = painterResource(R.drawable.palette),
                     title = { Text(stringResource(R.string.liquid_glass_highlight_color)) },
                     description = { Text(stringResource(R.string.liquid_glass_highlight_color_desc)) },
+                    trailingContent = { ColorSwatch(resolvedHighlightColor) },
                     onClick = { showHighlightColorDialog = true }
                 ),
                 Material3SettingsItem(
@@ -618,28 +637,43 @@ fun GlassEffectSettings(
                         title = { Text(stringResource(R.string.liquid_glass_surface_opacity)) },
                         onClick = { showSidePanelSurfaceOpacityDialog = true }
                     ),
-                    Material3SettingsItem(
-                        icon = painterResource(R.drawable.palette),
-                        title = { Text(stringResource(R.string.liquid_glass_text_color)) },
-                        description = { Text(stringResource(R.string.liquid_glass_side_panel_text_color_desc)) },
-                        trailingContent = { ColorSwatch(sidePanelTextColor) },
-                        onClick = { showSidePanelTextColorDialog = true }
-                    ),
+                    if (adaptiveContrast) {
+                        null
+                    } else {
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.palette),
+                            title = { Text(stringResource(R.string.liquid_glass_text_color)) },
+                            description = { Text(stringResource(R.string.liquid_glass_side_panel_text_color_desc)) },
+                            trailingContent = { ColorSwatch(sidePanelTextColor) },
+                            onClick = { showSidePanelTextColorDialog = true }
+                        )
+                    },
                 )
             )
         }
 
+        Spacer(modifier = Modifier.height(27.dp))
+
+        Material3SettingsGroup(
+            items = listOf(
+                Material3SettingsItem(
+                    icon = painterResource(R.drawable.replay),
+                    title = { Text(stringResource(R.string.liquid_glass_reset_all)) },
+                    description = { Text(stringResource(R.string.liquid_glass_reset_all_desc)) },
+                    onClick = { showResetAllDialog = true }
+                )
+            )
+        )
 
         Spacer(modifier = Modifier.height(16.dp))
     }
 
     if (showVibrancyDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(vibrancy) }
+        var tempValue by rememberSaveable(vibrancy) { mutableFloatStateOf(vibrancy) }
         DefaultDialog(
             onDismiss = { tempValue = vibrancy; showVibrancyDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 1.2f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onVibrancyChange(1.2f); showVibrancyDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = vibrancy; showVibrancyDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onVibrancyChange(tempValue); showVibrancyDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -653,12 +687,11 @@ fun GlassEffectSettings(
     }
 
     if (showBlurRadiusDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(blurRadius) }
+        var tempValue by rememberSaveable(blurRadius) { mutableFloatStateOf(blurRadius) }
         DefaultDialog(
             onDismiss = { tempValue = blurRadius; showBlurRadiusDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 2f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onBlurRadiusChange(2f); showBlurRadiusDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = blurRadius; showBlurRadiusDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onBlurRadiusChange(tempValue); showBlurRadiusDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -672,31 +705,29 @@ fun GlassEffectSettings(
     }
 
     if (showLensHeightDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(lensHeight.coerceIn(0f, 0.6f)) }
+        var tempValue by rememberSaveable(lensHeight) { mutableFloatStateOf(lensHeight.coerceIn(0f, 0.8f)) }
         DefaultDialog(
-            onDismiss = { tempValue = lensHeight.coerceIn(0f, 0.6f); showLensHeightDialog = false },
+            onDismiss = { tempValue = lensHeight.coerceIn(0f, 0.8f); showLensHeightDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.4f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
-                TextButton(onClick = { tempValue = lensHeight.coerceIn(0f, 0.6f); showLensHeightDialog = false }) { Text(stringResource(android.R.string.cancel)) }
+                TextButton(onClick = { onLensHeightChange(0.4f); showLensHeightDialog = false }) { Text(stringResource(R.string.reset)) }
+                TextButton(onClick = { tempValue = lensHeight.coerceIn(0f, 0.8f); showLensHeightDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onLensHeightChange(tempValue); showLensHeightDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(16.dp)) {
                 Text(text = stringResource(R.string.liquid_glass_lens_height), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(bottom = 16.dp))
                 Text(text = "%.2f".format(tempValue), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(bottom = 16.dp))
-                Slider(value = tempValue, onValueChange = { tempValue = it }, valueRange = 0f..0.6f, modifier = Modifier.fillMaxWidth())
+                Slider(value = tempValue, onValueChange = { tempValue = it }, valueRange = 0f..0.8f, modifier = Modifier.fillMaxWidth())
             }
         }
     }
 
     if (showLensAmountDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(lensAmount) }
+        var tempValue by rememberSaveable(lensAmount) { mutableFloatStateOf(lensAmount) }
         DefaultDialog(
             onDismiss = { tempValue = lensAmount; showLensAmountDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.6f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onLensAmountChange(0.6f); showLensAmountDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = lensAmount; showLensAmountDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onLensAmountChange(tempValue); showLensAmountDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -710,12 +741,11 @@ fun GlassEffectSettings(
     }
 
     if (showSidePanelVibrancyDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(sidePanelVibrancy) }
+        var tempValue by rememberSaveable(sidePanelVibrancy) { mutableFloatStateOf(sidePanelVibrancy) }
         DefaultDialog(
             onDismiss = { tempValue = sidePanelVibrancy; showSidePanelVibrancyDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 1.2f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onSidePanelVibrancyChange(1.2f); showSidePanelVibrancyDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = sidePanelVibrancy; showSidePanelVibrancyDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onSidePanelVibrancyChange(tempValue); showSidePanelVibrancyDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -729,12 +759,11 @@ fun GlassEffectSettings(
     }
 
     if (showSidePanelBlurRadiusDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(sidePanelBlurRadius) }
+        var tempValue by rememberSaveable(sidePanelBlurRadius) { mutableFloatStateOf(sidePanelBlurRadius) }
         DefaultDialog(
             onDismiss = { tempValue = sidePanelBlurRadius; showSidePanelBlurRadiusDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 2f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onSidePanelBlurRadiusChange(2f); showSidePanelBlurRadiusDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = sidePanelBlurRadius; showSidePanelBlurRadiusDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onSidePanelBlurRadiusChange(tempValue); showSidePanelBlurRadiusDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -748,12 +777,11 @@ fun GlassEffectSettings(
     }
 
     if (showSidePanelLensHeightDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(sidePanelLensHeight.coerceIn(0f, 0.8f)) }
+        var tempValue by rememberSaveable(sidePanelLensHeight) { mutableFloatStateOf(sidePanelLensHeight.coerceIn(0f, 0.8f)) }
         DefaultDialog(
             onDismiss = { tempValue = sidePanelLensHeight.coerceIn(0f, 0.8f); showSidePanelLensHeightDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.4f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onSidePanelLensHeightChange(0.4f); showSidePanelLensHeightDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = sidePanelLensHeight.coerceIn(0f, 0.8f); showSidePanelLensHeightDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onSidePanelLensHeightChange(tempValue); showSidePanelLensHeightDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -767,12 +795,11 @@ fun GlassEffectSettings(
     }
 
     if (showSidePanelLensAmountDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(sidePanelLensAmount) }
+        var tempValue by rememberSaveable(sidePanelLensAmount) { mutableFloatStateOf(sidePanelLensAmount) }
         DefaultDialog(
             onDismiss = { tempValue = sidePanelLensAmount; showSidePanelLensAmountDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.6f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onSidePanelLensAmountChange(0.6f); showSidePanelLensAmountDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = sidePanelLensAmount; showSidePanelLensAmountDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onSidePanelLensAmountChange(tempValue); showSidePanelLensAmountDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -787,12 +814,11 @@ fun GlassEffectSettings(
     }
 
     if (showSidePanelSurfaceOpacityDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(sidePanelSurfaceOpacity) }
+        var tempValue by rememberSaveable(sidePanelSurfaceOpacity) { mutableFloatStateOf(sidePanelSurfaceOpacity) }
         DefaultDialog(
             onDismiss = { tempValue = sidePanelSurfaceOpacity; showSidePanelSurfaceOpacityDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.5f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onSidePanelSurfaceOpacityChange(0.5f); showSidePanelSurfaceOpacityDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = sidePanelSurfaceOpacity; showSidePanelSurfaceOpacityDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onSidePanelSurfaceOpacityChange(tempValue); showSidePanelSurfaceOpacityDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -838,12 +864,11 @@ fun GlassEffectSettings(
     }
 
     if (showSurfaceOpacityDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(surfaceOpacity) }
+        var tempValue by rememberSaveable(surfaceOpacity) { mutableFloatStateOf(surfaceOpacity) }
         DefaultDialog(
             onDismiss = { tempValue = surfaceOpacity; showSurfaceOpacityDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.5f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onSurfaceOpacityChange(0.5f); showSurfaceOpacityDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = surfaceOpacity; showSurfaceOpacityDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onSurfaceOpacityChange(tempValue); showSurfaceOpacityDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -860,6 +885,7 @@ fun GlassEffectSettings(
         DefaultDialog(
             onDismiss = { showGlassStyleDialog = false },
             buttons = {
+                TextButton(onClick = { onGlassStyleChange(GlassStyle.LIQUID); showGlassStyleDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { showGlassStyleDialog = false }) { Text(stringResource(android.R.string.cancel)) }
             }
         ) {
@@ -903,7 +929,7 @@ fun GlassEffectSettings(
 
     if (showPuckColorDialog) {
         ColorPickerDialog(
-            initialColor = if (puckColorInt == 0) Color(0xFF1C1B1C) else Color(puckColorInt),
+            initialColor = resolvedPuckColor,
             title = stringResource(R.string.liquid_glass_puck_color),
             onDismiss = { showPuckColorDialog = false },
             onConfirm = { color ->
@@ -919,12 +945,11 @@ fun GlassEffectSettings(
     }
 
     if (showPuckOpacityDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(puckOpacity) }
+        var tempValue by rememberSaveable(puckOpacity) { mutableFloatStateOf(puckOpacity) }
         DefaultDialog(
             onDismiss = { tempValue = puckOpacity; showPuckOpacityDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.8f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onPuckOpacityChange(0.8f); showPuckOpacityDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = puckOpacity; showPuckOpacityDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onPuckOpacityChange(tempValue); showPuckOpacityDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -939,7 +964,7 @@ fun GlassEffectSettings(
 
     if (showHighlightColorDialog) {
         ColorPickerDialog(
-            initialColor = if (highlightColorInt == 0) Color.White else Color(highlightColorInt),
+            initialColor = resolvedHighlightColor,
             title = stringResource(R.string.liquid_glass_highlight_color),
             onDismiss = { showHighlightColorDialog = false },
             onConfirm = { color ->
@@ -954,12 +979,11 @@ fun GlassEffectSettings(
     }
 
     if (showHighlightOpacityDialog) {
-        var tempValue by rememberSaveable { mutableFloatStateOf(highlightOpacity) }
+        var tempValue by rememberSaveable(highlightOpacity) { mutableFloatStateOf(highlightOpacity) }
         DefaultDialog(
             onDismiss = { tempValue = highlightOpacity; showHighlightOpacityDialog = false },
             buttons = {
-                TextButton(onClick = { tempValue = 0.55f }) { Text(stringResource(R.string.reset)) }
-                Spacer(modifier = Modifier.width(8.dp))
+                TextButton(onClick = { onHighlightOpacityChange(0.55f); showHighlightOpacityDialog = false }) { Text(stringResource(R.string.reset)) }
                 TextButton(onClick = { tempValue = highlightOpacity; showHighlightOpacityDialog = false }) { Text(stringResource(android.R.string.cancel)) }
                 TextButton(onClick = { onHighlightOpacityChange(tempValue); showHighlightOpacityDialog = false }) { Text(stringResource(android.R.string.ok)) }
             }
@@ -1005,6 +1029,43 @@ fun GlassEffectSettings(
         )
     }
 
+    if (showResetAllDialog) {
+        DefaultDialog(
+            onDismiss = { showResetAllDialog = false },
+            buttons = {
+                TextButton(onClick = { showResetAllDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+                TextButton(
+                    onClick = {
+                        showResetAllDialog = false
+                        coroutineScope.launch {
+                            context.dataStore.edit { prefs ->
+                                PresetKeys.GLASS.forEach { prefs.remove(it) }
+                                prefs[LiquidGlassGlobalEnabledKey] = true
+                            }
+                        }
+                    }
+                ) {
+                    Text(stringResource(R.string.reset))
+                }
+            }
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    text = stringResource(R.string.liquid_glass_reset_all),
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                Text(
+                    text = stringResource(R.string.liquid_glass_reset_all_confirm),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
     TopAppBar(
         windowInsets = appTopBarWindowInsets(),
         title = { Text(stringResource(R.string.liquid_glass_settings)) },
@@ -1037,6 +1098,7 @@ fun GlassEffectSettings(
 @Composable
 private fun GlassLivePreview(
     config: GlassEffectConfig,
+    navBarEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val previewBackdrop = rememberLayerBackdrop()
@@ -1110,16 +1172,50 @@ private fun GlassLivePreview(
             }
         }
 
-        CompositionLocalProvider(LocalAppBackdrop provides previewBackdrop) {
-            // Built once and applied to both surfaces: a Modifier chain is an
-            // immutable description, and each node it is attached to gets its own
-            // state. Cannot be a local helper function — liquidGlass is @Composable.
-            val previewGlass = if (isGlassAllowed()) {
-                Modifier.liquidGlass(config = config, shape = pillShape, highlightAlpha = 0.3f)
+        CompositionLocalProvider(
+            LocalAppBackdrop provides previewBackdrop,
+            LocalAppBackdropFrozen provides { false },
+        ) {
+            val isLight = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+            val fallbackTint = if (config.surfaceTintColor.isSpecified) {
+                config.surfaceTintColor
+            } else if (isLight) {
+                Color(0xFFFAFAFA)
             } else {
-                // Same fallback every other glass call site uses when the device
-                // can't run the RenderEffect chain.
-                Modifier.background(Color.White.copy(alpha = config.surfaceOpacity), pillShape)
+                Color(0xFF4A4A4E)
+            }
+            val solidSurface = MaterialTheme.colorScheme.surfaceContainerHigh
+            val previewContentColor = if (navBarEnabled) config.textColor else MaterialTheme.colorScheme.onSurface
+            val previewPuckColor = if (config.puckColor.isSpecified) {
+                config.puckColor
+            } else if (isLight) {
+                Color(0xFFF2F2F2)
+            } else {
+                Color(28, 27, 28)
+            }
+            val previewPuckAlpha = if (navBarEnabled) config.puckOpacity.coerceIn(0f, 1f) else 0.14f
+
+            // Separate modifier instances for the two differently-sized surfaces so
+            // ShapeProvider / DrawBackdropNode never thrash across nodes.
+            val barSurfaceModifier = when {
+                !navBarEnabled -> Modifier.background(solidSurface, pillShape)
+                isGlassAllowed() -> Modifier.liquidGlass(
+                    config = config,
+                    shape = pillShape,
+                    highlightAlpha = 0.3f,
+                    frozen = { false },
+                )
+                else -> Modifier.background(fallbackTint.copy(alpha = config.surfaceOpacity.coerceIn(0f, 1f)), pillShape)
+            }
+            val searchSurfaceModifier = when {
+                !navBarEnabled -> Modifier.background(solidSurface, pillShape)
+                isGlassAllowed() -> Modifier.liquidGlass(
+                    config = config,
+                    shape = pillShape,
+                    highlightAlpha = 0.3f,
+                    frozen = { false },
+                )
+                else -> Modifier.background(fallbackTint.copy(alpha = config.surfaceOpacity.coerceIn(0f, 1f)), pillShape)
             }
 
             Row(
@@ -1135,7 +1231,7 @@ private fun GlassLivePreview(
                 Row(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = previewGlass
+                    modifier = barSurfaceModifier
                         .weight(1f)
                         .padding(4.dp),
                 ) {
@@ -1146,7 +1242,20 @@ private fun GlassLivePreview(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy((-2).dp, Alignment.CenterVertically),
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (selected) {
+                                        Modifier.background(
+                                            color = (if (navBarEnabled) previewPuckColor else previewContentColor)
+                                                .copy(alpha = previewPuckAlpha),
+                                            shape = pillShape,
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
                         ) {
                             // Icon and label sizes mirror the real FloatingNavBar so
                             // the preview reports the bar's true proportions.
@@ -1155,12 +1264,12 @@ private fun GlassLivePreview(
                                     screen.icon(appleMusicUi)
                                 ),
                                 contentDescription = null,
-                                tint = if (selected) config.textColor else config.textColor.copy(alpha = 0.72f),
+                                tint = if (selected) previewContentColor else previewContentColor.copy(alpha = 0.72f),
                                 modifier = Modifier.size(30.dp),
                             )
                             Text(
                                 text = stringResource(screen.titleId),
-                                color = if (selected) config.textColor else config.textColor.copy(alpha = 0.72f),
+                                color = if (selected) previewContentColor else previewContentColor.copy(alpha = 0.72f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontSize = 10.sp,
@@ -1176,13 +1285,13 @@ private fun GlassLivePreview(
                     modifier = Modifier
                         .fillMaxHeight()
                         .aspectRatio(1f, matchHeightConstraintsFirst = true)
-                        .then(previewGlass),
+                        .then(searchSurfaceModifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         painter = painterResource(Screens.Search.icon(appleMusicUi)),
                         contentDescription = null,
-                        tint = config.textColor,
+                        tint = previewContentColor,
                         modifier = Modifier.size(26.dp),
                     )
                 }

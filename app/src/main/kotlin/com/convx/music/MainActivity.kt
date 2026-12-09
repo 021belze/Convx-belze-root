@@ -302,6 +302,8 @@ import com.convx.music.ui.component.SideBarMargin
 import com.convx.music.ui.component.SideBarCollapsedWidth
 import com.convx.music.ui.component.SideBarLink
 import com.convx.music.ui.component.SideBarSection
+import com.convx.music.ui.component.LibraryShortcutAction
+import com.convx.music.ui.component.TabletSidebarNavigationPolicy
 import com.convx.music.ui.component.TabletWidthThreshold
 import com.convx.music.ui.component.AppNavigationRail
 import com.convx.music.ui.component.BottomSheetMenu
@@ -401,6 +403,8 @@ private val SidebarExcludedRoutes = setOf(
     "listen_together/chat",
     "wrapped",
     "update",
+    "login",
+    "channel_picker",
 )
 
 private const val DIAG_DISABLE_BACKDROP = false
@@ -1329,6 +1333,7 @@ class MainActivity : ComponentActivity() {
                 val isTablet = androidConfiguration.smallestScreenWidthDp >= 600
                 val isWideScreen = isTablet && configuration.containerDpSize.width >= TabletWidthThreshold
                 val showRail = forceTabletLayout || isWideScreen
+                val showTabletSidebar = showRail && currentRoute !in SidebarExcludedRoutes
                 val canExpandSideBar = configuration.containerDpSize.width >= 600.dp
                 val (sideBarCollapsed, onSideBarCollapsedChange) = rememberPreference(SideBarCollapsedKey, defaultValue = false)
                 val effectiveCollapsed = effectiveSideBarCollapsed(
@@ -1336,7 +1341,7 @@ class MainActivity : ComponentActivity() {
                     containerWidthDp = configuration.containerDpSize.width.value,
                 )
                 val sideBarContentInset by animateDpAsState(
-                    targetValue = if (showRail) {
+                    targetValue = if (showTabletSidebar) {
                         if (effectiveCollapsed) SideBarCollapsedWidth + SideBarMargin * 2 else SideBarContentInset
                     } else {
                         0.dp
@@ -1396,6 +1401,7 @@ class MainActivity : ComponentActivity() {
                 val hasDockedPlayerAccessory =
                     playerMediaMetadata != null && !showRail && shouldShowNavigationBar &&
                         (!inSearchScreen || !searchKeyboardActive)
+                val hasTabletMiniPlayerPill = showTabletSidebar && !inSearchScreen && playerMediaMetadata != null
                 // Only reserve standalone MiniPlayerHeight when collapsedBound sits above dismissedBound;
                 // otherwise opening/closing the player flips isDismissed and re-layouts the whole page (~125ms freeze).
                 val reservesStandaloneMini =
@@ -1406,9 +1412,13 @@ class MainActivity : ComponentActivity() {
                     shouldShowNavigationBar,
                     reservesStandaloneMini,
                     showRail,
+                    showTabletSidebar,
                     hasDockedPlayerAccessory,
+                    hasTabletMiniPlayerPill,
                     sideBarContentInset,
+                    inSearchScreen,
                     inSearchInputScreen,
+                    effectiveRoute,
                 ) {
                     var bottom = bottomInset
                     if (shouldShowNavigationBar && !showRail) {
@@ -1416,9 +1426,25 @@ class MainActivity : ComponentActivity() {
                     }
                     if (reservesStandaloneMini && !inSearchInputScreen) bottom += MiniPlayerHeight
                     if (hasDockedPlayerAccessory) bottom += DockedAccessoryHeight
+                    bottom += TabletSidebarNavigationPolicy.computeTabletBottomInset(
+                        showTabletSidebar = showTabletSidebar,
+                        hasTabletMiniPlayerPill = hasTabletMiniPlayerPill,
+                        inSearchScreen = inSearchScreen,
+                    )
+                    val topBarInset = if (
+                        TabletSidebarNavigationPolicy.shouldReserveTopAppBarInset(
+                            showRail = showRail,
+                            effectiveRoute = effectiveRoute,
+                            topLevelScreens = topLevelScreens,
+                        )
+                    ) {
+                        AppBarHeight
+                    } else {
+                        0.dp
+                    }
                     windowsInsets
                         .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
-                        .add(WindowInsets(top = AppBarHeight, bottom = bottom))
+                        .add(WindowInsets(top = topBarInset, bottom = bottom))
                         // Space for the floating side bar, carried the same way the
                         // bottom bar's space is: screens spend this as list content
                         // padding, so rows start clear of the panel but the list
@@ -1569,7 +1595,11 @@ class MainActivity : ComponentActivity() {
                     historyButtonEnabled && !(pauseListenHistory && eventCount == 0)
                 }
 
-                val baseBg = if (pureBlack) Color.Black else MaterialTheme.colorScheme.surfaceContainer
+                val baseBg = when {
+                    appBackgroundColorInt != 0 -> Color(appBackgroundColorInt)
+                    pureBlack -> Color.Black
+                    else -> MaterialTheme.colorScheme.surfaceContainer
+                }
 
                 // Remember the draw lambda so rememberLayerBackdrop (which keys on it)
                 // isn't recreated on every app recomposition, forcing a full backdrop
@@ -1635,14 +1665,17 @@ class MainActivity : ComponentActivity() {
                 )
                 val showPhoneNavBar = !showRail && !showSettingDialoge &&
                     currentRoute?.startsWith("settings/") != true &&
-                    currentRoute !in setOf("wrapped", "update", "listen_together/chat", "login", "equalizer", "ambient_mode")
+                    currentRoute !in setOf("wrapped", "update", "listen_together/chat", "login", "channel_picker", "equalizer", "ambient_mode")
+                LaunchedEffect(showPhoneNavBar, effectiveRoute) {
+                    if (showPhoneNavBar) {
+                        floatingNavBarScrollConnection.expand()
+                    }
+                }
                 val showBottomSheetPlayer = currentRoute != "wrapped" &&
                     currentRoute != "update" &&
                     currentRoute != "listen_together/chat" &&
                     currentRoute != "ambient_mode"
-                val showTabletSidebar = showRail && currentRoute !in SidebarExcludedRoutes
                 val hasStandaloneMiniPlayer = showBottomSheetPlayer && reservesStandaloneMini && !inSearchInputScreen
-                val hasTabletMiniPlayerPill = showTabletSidebar && !inSearchScreen && playerMediaMetadata != null
                 val hasPlayerDefaultGlass =
                     showBottomSheetPlayer && playerAboveBars && playerBackground == PlayerBackgroundStyle.DEFAULT
                 val chromeVisible = !playerBottomSheetState.isExpanded
@@ -2193,25 +2226,6 @@ class MainActivity : ComponentActivity() {
                                             .widthIn(max = 500.dp)
                                             .padding(horizontal = 16.dp)
                                             .padding(bottom = bottomInset + 8.dp)
-                                            .graphicsLayer {
-                                                // The floating bar (especially with the docked
-                                                // player accessory) is taller than the classic
-                                                // nav bar, so hide it by its own measured height
-                                                // instead of the fixed nav bar height.
-                                                val hiddenOffset =
-                                                    size.height + (bottomInset + 8.dp).toPx()
-                                                val navBarHeightPx = navigationBarHeight.toPx()
-                                                // Held still for the whole gesture -- see the
-                                                // classic bar above. The pill docks in here, so
-                                                // a bar that slides drags the morph's source
-                                                // rect along with it.
-                                                translationY = if (navBarHeightPx == 0f) {
-                                                    hiddenOffset
-                                                } else {
-                                                    hiddenOffset * (1 - navBarHeightPx / NavigationBarHeight.toPx())
-                                                }
-
-                                            }
                                     )
                                     }
                                 }
@@ -2281,6 +2295,9 @@ class MainActivity : ComponentActivity() {
                                             }
                                         } else {
                                             val now = SystemClock.elapsedRealtime()
+                                            if (effectiveRoute != lastNavRoute) {
+                                                lastNavRoute = null
+                                            }
                                             if (screen.route != lastNavRoute || now - lastNavTimeMs >= NavDebounceMs) {
                                                 lastNavRoute = screen.route
                                                 lastNavTimeMs = now
@@ -2354,7 +2371,13 @@ class MainActivity : ComponentActivity() {
                                         .nestedScroll(backdropFreezeConnection)
                                         .nestedScroll(topBarChrome.connection)
                                         .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection)
-                                        .nestedScroll(floatingNavBarScrollConnection)
+                                        .then(
+                                            if (showPhoneNavBar) {
+                                                Modifier.nestedScroll(floatingNavBarScrollConnection)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                 ) {
                                 // NavHost with animations (Material 3 Expressive style)
                                 CompositionLocalProvider(
@@ -2524,6 +2547,46 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }.collectAsStateWithLifecycle(initialValue = emptyList())
                                 val listenTogetherAvailable = LocalListenTogetherManager.current != null
+                                val activeLocalPlaylistId = TabletSidebarNavigationPolicy.resolveActiveLocalPlaylistId(
+                                    effectiveRoute = effectiveRoute,
+                                    argumentPlaylistId = navBackStackEntry?.arguments?.getString("playlistId"),
+                                )
+                                val navigateToLibraryFilter: (LibraryFilter) -> Unit = { targetFilter ->
+                                    if (playerBottomSheetState.isExpanded) {
+                                        playerBottomSheetState.collapseSoft()
+                                    }
+                                    if (searchOverlayOpen) dismissSearchOverlay()
+                                    onLibraryFilterChange(targetFilter)
+                                    val inLibraryTree = com.convx.music.ui.component.isRouteSelected(
+                                        currentRoute = currentRoute,
+                                        screenRoute = Screens.Library.route,
+                                        navigationItems = navigationItems,
+                                    )
+                                    when (
+                                        TabletSidebarNavigationPolicy.decideLibraryShortcutAction(
+                                            currentRoute = currentRoute,
+                                            isInsideLibraryHierarchy = inLibraryTree,
+                                        )
+                                    ) {
+                                        LibraryShortcutAction.NONE -> Unit
+                                        LibraryShortcutAction.POP_TO_LIBRARY,
+                                        LibraryShortcutAction.NAVIGATE_FRESH_LIBRARY -> {
+                                            val popped = navController.popBackStack(
+                                                Screens.Library.route,
+                                                inclusive = false,
+                                            )
+                                            if (!popped) {
+                                                navController.navigate(Screens.Library.route) {
+                                                    popUpTo(navController.graph.startDestinationId) {
+                                                        saveState = true
+                                                    }
+                                                    launchSingleTop = true
+                                                    restoreState = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 val sidebarSections = remember(
                                     showHistoryButton,
                                     showStatsButton,
@@ -2531,7 +2594,11 @@ class MainActivity : ComponentActivity() {
                                     listenTogetherAvailable,
                                     sidebarPlaylists,
                                     effectiveRoute,
+                                    activeLocalPlaylistId,
                                     currentLibraryFilter,
+                                    navigationItems,
+                                    searchOverlayOpen,
+                                    dismissSearchOverlay,
                                 ) {
                                     buildList {
                                         val quick = buildList {
@@ -2543,7 +2610,11 @@ class MainActivity : ComponentActivity() {
                                                         isSelected = effectiveRoute == "history",
                                                         onClick = {
                                                             if (searchOverlayOpen) dismissSearchOverlay()
-                                                            navController.navigate("history")
+                                                            if (effectiveRoute != "history") {
+                                                                navController.navigate("history") {
+                                                                    launchSingleTop = true
+                                                                }
+                                                            }
                                                         },
                                                     )
                                                 )
@@ -2556,7 +2627,11 @@ class MainActivity : ComponentActivity() {
                                                         isSelected = effectiveRoute == "stats",
                                                         onClick = {
                                                             if (searchOverlayOpen) dismissSearchOverlay()
-                                                            navController.navigate("stats")
+                                                            if (effectiveRoute != "stats") {
+                                                                navController.navigate("stats") {
+                                                                    launchSingleTop = true
+                                                                }
+                                                            }
                                                         },
                                                     )
                                                 )
@@ -2569,7 +2644,11 @@ class MainActivity : ComponentActivity() {
                                                         isSelected = effectiveRoute == "listen_together_from_topbar" || effectiveRoute == Screens.ListenTogether.route,
                                                         onClick = {
                                                             if (searchOverlayOpen) dismissSearchOverlay()
-                                                            navController.navigate("listen_together_from_topbar")
+                                                            if (effectiveRoute != "listen_together_from_topbar" && effectiveRoute != Screens.ListenTogether.route) {
+                                                                navController.navigate("listen_together_from_topbar") {
+                                                                    launchSingleTop = true
+                                                                }
+                                                            }
                                                         },
                                                     )
                                                 )
@@ -2584,41 +2663,25 @@ class MainActivity : ComponentActivity() {
                                                 label = getString(R.string.filter_playlists),
                                                 iconRes = R.drawable.playlist_play,
                                                 isSelected = isLibraryRoute && currentLibraryFilter == LibraryFilter.PLAYLISTS,
-                                                onClick = {
-                                                    if (searchOverlayOpen) dismissSearchOverlay()
-                                                    onLibraryFilterChange(LibraryFilter.PLAYLISTS)
-                                                    if (!isLibraryRoute) onRailItemClick(Screens.Library, false)
-                                                },
+                                                onClick = { navigateToLibraryFilter(LibraryFilter.PLAYLISTS) },
                                             ),
                                             SideBarLink(
                                                 label = getString(R.string.filter_songs),
                                                 iconRes = R.drawable.music_note,
                                                 isSelected = isLibraryRoute && currentLibraryFilter == LibraryFilter.SONGS,
-                                                onClick = {
-                                                    if (searchOverlayOpen) dismissSearchOverlay()
-                                                    onLibraryFilterChange(LibraryFilter.SONGS)
-                                                    if (!isLibraryRoute) onRailItemClick(Screens.Library, false)
-                                                },
+                                                onClick = { navigateToLibraryFilter(LibraryFilter.SONGS) },
                                             ),
                                             SideBarLink(
                                                 label = getString(R.string.filter_albums),
                                                 iconRes = R.drawable.album,
                                                 isSelected = isLibraryRoute && currentLibraryFilter == LibraryFilter.ALBUMS,
-                                                onClick = {
-                                                    if (searchOverlayOpen) dismissSearchOverlay()
-                                                    onLibraryFilterChange(LibraryFilter.ALBUMS)
-                                                    if (!isLibraryRoute) onRailItemClick(Screens.Library, false)
-                                                },
+                                                onClick = { navigateToLibraryFilter(LibraryFilter.ALBUMS) },
                                             ),
                                             SideBarLink(
                                                 label = getString(R.string.filter_artists),
                                                 iconRes = R.drawable.artist,
                                                 isSelected = isLibraryRoute && currentLibraryFilter == LibraryFilter.ARTISTS,
-                                                onClick = {
-                                                    if (searchOverlayOpen) dismissSearchOverlay()
-                                                    onLibraryFilterChange(LibraryFilter.ARTISTS)
-                                                    if (!isLibraryRoute) onRailItemClick(Screens.Library, false)
-                                                },
+                                                onClick = { navigateToLibraryFilter(LibraryFilter.ARTISTS) },
                                             ),
                                         )
                                         add(
@@ -2639,10 +2702,14 @@ class MainActivity : ComponentActivity() {
                                                         SideBarLink(
                                                             label = playlist.playlist.name,
                                                             thumbnailUrl = playlist.thumbnails.firstOrNull(),
-                                                            isSelected = effectiveRoute == route,
+                                                            isSelected = activeLocalPlaylistId == playlist.id,
                                                             onClick = {
                                                                 if (searchOverlayOpen) dismissSearchOverlay()
-                                                                navController.navigate(route)
+                                                                if (activeLocalPlaylistId != playlist.id) {
+                                                                    navController.navigate(route) {
+                                                                        launchSingleTop = true
+                                                                    }
+                                                                }
                                                             },
                                                         )
                                                     },
@@ -2661,15 +2728,18 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.align(Alignment.CenterStart),
                             ) {
                                 CompositionLocalProvider(
-                                    LocalDynamicPlayerThemeColor provides themeColor
+                                    LocalDynamicPlayerThemeColor provides themeColor,
+                                    LocalPooledGlass provides pooledGlass,
                                 ) {
                                     AppFloatingSideBar(
                                         navigationItems = navigationItems,
                                         currentRoute = effectiveRoute,
                                         onItemClick = onRailItemClick,
+                                        onSearchLongClick = onRailSearchLongClick,
                                         sections = sidebarSections,
                                         pureBlack = pureBlack,
                                         collapsed = effectiveCollapsed,
+                                        canExpand = canExpandSideBar,
                                         onToggleCollapsed = {
                                             if (canExpandSideBar) {
                                                 onSideBarCollapsedChange(!sideBarCollapsed)

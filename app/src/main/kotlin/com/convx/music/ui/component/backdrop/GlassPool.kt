@@ -262,6 +262,23 @@ private class GlassPoolNode(
         pooled.geometryChanged()
     }
 
+    private var observedSource: LayerBackdrop? = null
+    private val sourceGeometryListener: () -> Unit = {
+        captureDirty = true
+        if (isAttached) invalidateDraw()
+    }
+
+    private fun syncSourceListener() {
+        val next = source as? LayerBackdrop
+        if (observedSource !== next) {
+            observedSource?.geometryListeners?.remove(sourceGeometryListener)
+            observedSource = next
+        }
+        if (isAttached) {
+            observedSource?.geometryListeners?.add(sourceGeometryListener)
+        }
+    }
+
     fun update(
         source: Backdrop,
         pooled: LayerBackdrop,
@@ -272,6 +289,7 @@ private class GlassPoolNode(
         if (this.pooled !== pooled) {
             if (this.pooled.coverageRequest === coverage) this.pooled.coverageRequest = null
             if (this.pooled.lensRequest === lensRequest) this.pooled.lensRequest = null
+            this.pooled.layerCoordinates = null
             lensTargets.clear()
             region = Rect.Zero
             this.pooled.sourceOrigin = Offset.Zero
@@ -287,6 +305,7 @@ private class GlassPoolNode(
         this.effects = effects
         this.scale = scale
         this.coverageMarginDp = coverageMarginDp
+        syncSourceListener()
         if (marginChanged) {
             recomputeRegionForNewMargin()
         }
@@ -296,14 +315,8 @@ private class GlassPoolNode(
     }
 
     private fun recomputeRegionForNewMargin() {
-        if (!isAttached || lensTargets.isEmpty()) {
-            region = Rect.Zero
-            return
-        }
-        val bounds = coordinates?.takeIf { it.isAttached }?.size ?: run {
-            region = Rect.Zero
-            return
-        }
+        if (!isAttached || lensTargets.isEmpty()) return
+        val bounds = coordinates?.takeIf { it.isAttached }?.size ?: return
         val margin = requireDensity().run { coverageMarginDp.dp.toPx() }
         val boundsRect = Rect(0f, 0f, bounds.width.toFloat(), bounds.height.toFloat())
         var union = Rect.Zero
@@ -315,7 +328,9 @@ private class GlassPoolNode(
                 maxOf(union.right, want.right), maxOf(union.bottom, want.bottom),
             )
         }
-        region = union
+        if (!union.isEmpty) {
+            region = union
+        }
     }
 
     override fun ContentDrawScope.draw() {
@@ -359,8 +374,12 @@ private class GlassPoolNode(
         pooled.contentRecorded()
         pooled.geometryChanged()
 
+        val sourceLayer = source as? LayerBackdrop
+        val sourceReady = sourceLayer == null ||
+            (sourceLayer.layerCoordinates?.isAttached == true && sourceLayer.hasRecording)
+
         recordedSourceVersion = sourceGeometry
-        captureDirty = false
+        captureDirty = !sourceReady
     }
 
     /**
@@ -431,13 +450,17 @@ private class GlassPoolNode(
     override fun onAttach() {
         captureLayer = requireGraphicsContext().createGraphicsLayer()
         captureDirty = true
+        syncSourceListener()
     }
 
     override fun onDetach() {
+        observedSource?.geometryListeners?.remove(sourceGeometryListener)
+        observedSource = null
         captureLayer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
         captureLayer = null
         if (pooled.coverageRequest === coverage) pooled.coverageRequest = null
         if (pooled.lensRequest === lensRequest) pooled.lensRequest = null
+        pooled.layerCoordinates = null
         lensTargets.clear()
         baseEffect = null
         region = Rect.Zero

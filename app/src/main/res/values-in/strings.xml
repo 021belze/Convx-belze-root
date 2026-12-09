@@ -589,5 +589,8 @@
         <item quantity="other">%d APK ditemukan</item>
     </plurals>
     <string name="more_options">Opsi lainnya</string>
+    <string name="liquid_glass_reset_all">Atur ulang semua efek Liquid Glass</string>
+    <string name="liquid_glass_reset_all_desc">Kembalikan semua efek kaca, warna, dan pengaturan panel samping ke bawaan</string>
+    <string name="liquid_glass_reset_all_confirm">Kembalikan semua slider, warna, dan tombol Liquid Glass ke pengaturan bawaan?</string>
 </resources>
 

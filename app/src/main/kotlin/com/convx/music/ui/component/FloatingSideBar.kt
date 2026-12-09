@@ -19,8 +19,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -204,6 +206,8 @@ fun AppFloatingSideBar(
     onToggleCollapsed: () -> Unit,
     modifier: Modifier = Modifier,
     pureBlack: Boolean = false,
+    canExpand: Boolean = true,
+    onSearchLongClick: (() -> Unit)? = null,
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.SIDE_PANEL) && isGlassAllowed()
@@ -308,18 +312,20 @@ fun AppFloatingSideBar(
                     color = panelContentColor,
                 )
             }
-            Icon(
-                painter = painterResource(if (collapsed) R.drawable.chevron_right_px else R.drawable.chevron_leftpx),
-                contentDescription = stringResource(
-                    if (collapsed) R.string.expand_side_panel else R.string.collapse_side_panel
-                ),
-                tint = panelContentColor.copy(alpha = 0.7f),
-                modifier = Modifier
-                    .padding(end = if (collapsed) 0.dp else 16.dp)
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onToggleCollapsed),
-            )
+            if (canExpand || !collapsed) {
+                Icon(
+                    painter = painterResource(if (collapsed) R.drawable.chevron_right_px else R.drawable.chevron_leftpx),
+                    contentDescription = stringResource(
+                        if (collapsed) R.string.expand_side_panel else R.string.collapse_side_panel
+                    ),
+                    tint = panelContentColor.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .padding(end = if (collapsed) 0.dp else 16.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleCollapsed),
+                )
+            }
         }
 
         // Pinned above the scroll area: the primary tabs stay reachable however
@@ -328,6 +334,7 @@ fun AppFloatingSideBar(
             navigationItems = navigationItems,
             currentRoute = currentRoute,
             onItemClick = onItemClick,
+            onSearchLongClick = onSearchLongClick,
             useGlass = useGlass,
             backgroundColor = backgroundColor,
             contentColor = panelContentColor,
@@ -374,11 +381,13 @@ fun AppFloatingSideBar(
  * every row has exactly one icon on screen: sampling icon art through a lens at
  * this row width read as a smeared ghost, not as material.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SideNavTabs(
     navigationItems: List<Screens>,
     currentRoute: String?,
     onItemClick: (Screens, Boolean) -> Unit,
+    onSearchLongClick: (() -> Unit)?,
     useGlass: Boolean,
     backgroundColor: Color,
     contentColor: Color,
@@ -422,11 +431,13 @@ private fun SideNavTabs(
     if (tabsCount == 0) return
 
     val density = LocalDensity.current
-    val backdrop = if (useGlass && !shouldUseTranslucentGlassFallback(glassConfig.style, isRenderEffectSupported())) {
-        LocalAppBackdrop.current
-    } else {
-        null
-    }
+    val useTranslucentFallback = shouldUseTranslucentGlassFallback(glassConfig.style, isRenderEffectSupported())
+    // SideNavTabs's puck sits INSIDE AppFloatingSideBar, which already registers its outer
+    // panel rect in LocalPooledGlass. MultiRefractionShaderString returns on the first
+    // matching rect, so registering an inner puck rect in the same GlassPool would be
+    // shadowed by the outer panel while churning lensTargets every frame of puckPosition.
+    // Sample LocalAppBackdrop directly (matching FloatingNavBar's selection puck).
+    val backdrop = if (useGlass && !useTranslucentFallback) LocalAppBackdrop.current else null
     val plainBlur = glassConfig.style == GlassStyle.BLUR
     val puckScale = glassResolutionScale(glassConfig.sidePanelBlurRadius)
     val tabHeightPx = with(density) { SideTabHeight.toPx() }
@@ -514,6 +525,17 @@ private fun SideNavTabs(
                 .padding(SideBarContentPadding),
         ) {
             tabs.forEach { tab ->
+                val isSearchWithLongClick = tab.screen == Screens.Search && onSearchLongClick != null
+                val rowClickModifier = if (isSearchWithLongClick) {
+                    Modifier.combinedClickable(
+                        onClick = tab.onClick,
+                        onLongClick = onSearchLongClick,
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                    )
+                } else {
+                    Modifier.tapClickable(onClick = tab.onClick)
+                }
                 SideTabRow(
                     tab = tab,
                     appleMusicUi = appleMusicUi,
@@ -524,7 +546,7 @@ private fun SideNavTabs(
                         .fillMaxWidth()
                         .height(SideTabHeight)
                         .clip(SideRowShape)
-                        .tapClickable(onClick = tab.onClick),
+                        .then(rowClickModifier),
                 )
             }
         }

@@ -628,4 +628,7 @@
     <string name="popover_tempo">Tempo</string>
     <string name="popover_pitch">Pitch</string>
     <string name="popover_custom">Custom</string>
+    <string name="liquid_glass_reset_all">Reset all Liquid Glass settings</string>
+    <string name="liquid_glass_reset_all_desc">Restore every glass effect, color, and side panel override to default</string>
+    <string name="liquid_glass_reset_all_confirm">Reset all Liquid Glass sliders, colors, and component toggles back to their default values?</string>
 </resources>
