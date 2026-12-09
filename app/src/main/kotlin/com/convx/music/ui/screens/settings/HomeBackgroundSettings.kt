@@ -299,7 +299,12 @@ fun HomeBackgroundControls() {
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         ) {
             if (enabled && path.isNotEmpty() && isVideo) {
-                HomeVideoBackground(path = path, blur = blur, dim = dim)
+                HomeVideoBackground(
+                    path = path,
+                    blur = blur,
+                    dim = dim,
+                    priority = com.convx.music.ui.player.CanvasDecoderPriority.FOREGROUND_SCREEN,
+                )
             } else if (path.isNotEmpty()) {
                 // Mirrors HomeImageBackground's own steady state: a real live
                 // RenderEffect blur, same as what the home screen actually shows.

@@ -33,6 +33,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -217,7 +218,9 @@ import com.convx.music.ui.utils.pressWobble
 import com.convx.music.utils.ComposeToImage
 import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.utils.rememberPreference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -889,13 +892,44 @@ fun Lyrics(
         }
     }
 
-    LaunchedEffect(isSeeking, lastPreviewTime) {
+    val isListDragged by lazyListState.interactionSource.collectIsDraggedAsState()
+    var pendingSnapBack by remember { mutableStateOf(false) }
+    var activeScrollJob by remember { mutableStateOf<Job?>(null) }
+    var lastScrollTargetIndex by remember { mutableIntStateOf(-1) }
+
+    fun cancelActiveScroll() {
+        activeScrollJob?.cancel()
+        activeScrollJob = null
+        lastScrollTargetIndex = -1
+    }
+
+    LaunchedEffect(mediaMetadata?.id) {
+        cancelActiveScroll()
+        lastPreviewTime = 0L
+        pendingSnapBack = false
+        previousLineIndex = -1
+    }
+
+    LaunchedEffect(isListDragged) {
+        if (isListDragged) {
+            isAutoScrollEnabled = false
+            pendingSnapBack = false
+            cancelActiveScroll()
+            if (!isSelectionModeActive) {
+                lastPreviewTime = System.currentTimeMillis()
+            }
+        }
+    }
+
+    LaunchedEffect(mediaMetadata?.id, isSeeking, lastPreviewTime, isListDragged) {
         if (isSeeking) {
             lastPreviewTime = 0L
-        } else if (lastPreviewTime != 0L) {
+            pendingSnapBack = false
+        } else if (lastPreviewTime != 0L && !isListDragged) {
             delay(LyricsPreviewTime)
             lastPreviewTime = 0L
             isAutoScrollEnabled = true
+            pendingSnapBack = true
         }
     }
 
@@ -919,36 +953,86 @@ fun Lyrics(
                 // Item is not visible, scroll directly to keep up with fast rap transitions
                 lazyListState.scrollToItem(lookUpIndex)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
         }
     }
-    LaunchedEffect(currentLineIndex, lastPreviewTime, initialScrollDone, isAutoScrollEnabled) {
-        if (!isSynced) return@LaunchedEffect
-        if (isAutoScrollEnabled) {
-        if((currentLineIndex == 0 && shouldScrollToFirstLine) || !initialScrollDone) {
-            shouldScrollToFirstLine = false
-            // Initial scroll to center the first line with medium animation (550ms)
-            val initialCenterIndex = kotlin.math.max(0, currentLineIndex)
-            performSmoothPageScroll(initialCenterIndex, 550)
-            if(!isAppMinimized) {
-                initialScrollDone = true
-            }
-        } else if (currentLineIndex != -1) {
-            deferredCurrentLineIndex = currentLineIndex
-            if (isSeeking) {
-                // Fast scroll for seeking to center the target line (300ms)
-                val seekCenterIndex = kotlin.math.max(0, currentLineIndex)
-                performSmoothPageScroll(seekCenterIndex, 350)
-            } else if ((lastPreviewTime == 0L || currentLineIndex != previousLineIndex) && scrollLyrics) {
-                // Auto-scroll when lyrics settings allow it (550ms responsive timing for rap / high-BPM)
-                if (currentLineIndex != previousLineIndex) {
-                    val centerTargetIndex = currentLineIndex
-                    performSmoothPageScroll(centerTargetIndex, 550)
+
+    fun followLyricLine(targetIndex: Int, duration: Int = 550) {
+        if (targetIndex < 0) return
+        if (activeScrollJob?.isActive == true && lastScrollTargetIndex == targetIndex) return
+        activeScrollJob?.cancel()
+        lastScrollTargetIndex = targetIndex
+        val launchedJob = scope.launch {
+            try {
+                performSmoothPageScroll(targetIndex, duration)
+            } finally {
+                if (lastScrollTargetIndex == targetIndex) {
+                    lastScrollTargetIndex = -1
                 }
             }
         }
+        activeScrollJob = launchedJob
+    }
+
+    LaunchedEffect(
+        currentLineIndex,
+        lastPreviewTime,
+        initialScrollDone,
+        isAutoScrollEnabled,
+        isListDragged,
+        pendingSnapBack,
+        isSeeking,
+        scrollLyrics,
+    ) {
+        if (!isSynced) return@LaunchedEffect
+        val action = LyricsScrollPolicy.decideAutoScrollAction(
+            isSynced = isSynced,
+            isAutoScrollEnabled = isAutoScrollEnabled,
+            isDragged = isListDragged,
+            scrollLyrics = scrollLyrics,
+            lastPreviewTime = lastPreviewTime,
+            currentLineIndex = currentLineIndex,
+            previousLineIndex = previousLineIndex,
+            initialScrollDone = initialScrollDone,
+            shouldScrollToFirstLine = shouldScrollToFirstLine,
+            isSeeking = isSeeking,
+            pendingSnapBack = pendingSnapBack,
+        )
+        when (action) {
+            LyricsScrollAction.INITIAL -> {
+                shouldScrollToFirstLine = false
+                pendingSnapBack = false
+                if (!isAppMinimized) {
+                    initialScrollDone = true
+                }
+                val initialCenterIndex = kotlin.math.max(0, currentLineIndex)
+                followLyricLine(initialCenterIndex, 550)
+            }
+            LyricsScrollAction.SEEK -> {
+                deferredCurrentLineIndex = currentLineIndex
+                pendingSnapBack = false
+                val seekCenterIndex = kotlin.math.max(0, currentLineIndex)
+                followLyricLine(seekCenterIndex, 350)
+            }
+            LyricsScrollAction.SNAP_BACK -> {
+                deferredCurrentLineIndex = currentLineIndex
+                pendingSnapBack = false
+                followLyricLine(currentLineIndex, 550)
+            }
+            LyricsScrollAction.FOLLOW -> {
+                deferredCurrentLineIndex = currentLineIndex
+                pendingSnapBack = false
+                followLyricLine(currentLineIndex, 550)
+            }
+            LyricsScrollAction.NONE -> {
+                if (currentLineIndex != -1 && isAutoScrollEnabled && !isListDragged) {
+                    deferredCurrentLineIndex = currentLineIndex
+                }
+            }
         }
-        if(currentLineIndex > 0) {
+        if (currentLineIndex > 0) {
             shouldScrollToFirstLine = true
         }
         previousLineIndex = currentLineIndex
@@ -1150,10 +1234,12 @@ fun Lyrics(
                             available: Offset,
                             source: NestedScrollSource
                         ): Offset {
-                            if (source == NestedScrollSource.UserInput) {
+                            if (LyricsScrollPolicy.shouldPauseAutoScroll(source)) {
                                 isAutoScrollEnabled = false
+                                pendingSnapBack = false
+                                cancelActiveScroll()
                             }
-                            if (!isSelectionModeActive) { // Only update preview time if not selecting
+                            if (LyricsScrollPolicy.shouldUpdatePreviewTime(source, isSelectionModeActive)) { // Only update preview time on user input when not selecting
                                 lastPreviewTime = System.currentTimeMillis()
                             }
                             return super.onPostScroll(consumed, available, source)
@@ -1164,6 +1250,8 @@ fun Lyrics(
                             available: Velocity
                         ): Velocity {
                             isAutoScrollEnabled = false
+                            pendingSnapBack = false
+                            cancelActiveScroll()
                             if (!isSelectionModeActive) { // Only update preview time if not selecting
                                 lastPreviewTime = System.currentTimeMillis()
                             }
@@ -1273,7 +1361,8 @@ fun Lyrics(
                                     playerConnection.seekTo((item.time - lyricsOffset).coerceAtLeast(0))
                                     isAutoScrollEnabled = true
                                     lastPreviewTime = 0L
-                                    scope.launch { performSmoothPageScroll(index, 550) }
+                                    pendingSnapBack = false
+                                    followLyricLine(index, 550)
                                 }
                             },
                             onLongClick = {
@@ -1334,7 +1423,8 @@ fun Lyrics(
                                     playerConnection.seekTo((item.time - lyricsOffset).coerceAtLeast(0))
                                     isAutoScrollEnabled = true
                                     lastPreviewTime = 0L
-                                    scope.launch { performSmoothPageScroll(index, 550) }
+                                    pendingSnapBack = false
+                                    followLyricLine(index, 550)
                                 }
                             },
                             onLongClick = {
@@ -1377,7 +1467,8 @@ fun Lyrics(
                                     playerConnection.seekTo((item.time - lyricsOffset).coerceAtLeast(0))
                                     isAutoScrollEnabled = true
                                     lastPreviewTime = 0L
-                                    scope.launch { performSmoothPageScroll(index, 550) }
+                                    pendingSnapBack = false
+                                    followLyricLine(index, 550)
                                 }
                             },
                             onLongClick = {
@@ -2190,10 +2281,10 @@ fun Lyrics(
             ) {
                 LyricsGlassCircleButton(
                     onClick = {
-                        scope.launch {
-                            performSmoothPageScroll(currentLineIndex, 550)
-                        }
+                        lastPreviewTime = 0L
+                        pendingSnapBack = false
                         isAutoScrollEnabled = true
+                        followLyricLine(currentLineIndex, 550)
                     },
                     darkGlass = darkGlass,
                     contentDescription = stringResource(R.string.auto_scroll),

@@ -9,9 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -30,17 +32,16 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
-import okhttp3.OkHttpClient
+import com.convx.music.ui.player.CanvasDecoderArbitrator
+import com.convx.music.ui.player.CanvasDecoderPriority
+import com.convx.music.ui.player.SharedCanvasHttpClient
 import java.util.Locale
-
-private object SharedArtistVideoHttpClient {
-    val client: OkHttpClient by lazy { OkHttpClient.Builder().build() }
-}
 
 @Composable
 fun ArtistVideo(
     videoUrl: String,
     modifier: Modifier = Modifier,
+    priority: CanvasDecoderPriority = CanvasDecoderPriority.FOREGROUND_SCREEN,
     onClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -62,7 +63,24 @@ fun ArtistVideo(
 
     var isVideoReady by remember(videoUrl) { mutableStateOf(false) }
 
-    val okHttpClient = remember { SharedArtistVideoHttpClient.client }
+    val pausedByOverlay = LocalHomeVideoBackgroundPaused.current
+    val decoderOwnerId = remember { CanvasDecoderArbitrator.nextOwnerId() }
+    val activeDecoderOwnerId by CanvasDecoderArbitrator.activeOwnerId.collectAsState()
+    val wantsPlayback = inForeground && !pausedByOverlay && videoUrl.isNotBlank()
+    DisposableEffect(decoderOwnerId, priority, wantsPlayback) {
+        if (wantsPlayback) {
+            CanvasDecoderArbitrator.acquire(decoderOwnerId, priority)
+        } else {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
+        }
+        onDispose {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
+        }
+    }
+    val hasLease = wantsPlayback && activeDecoderOwnerId == decoderOwnerId
+    val currentHasLease by rememberUpdatedState(hasLease)
+
+    val okHttpClient = remember { SharedCanvasHttpClient.get() }
     val mediaSourceFactory =
         remember(okHttpClient) {
             DefaultMediaSourceFactory(
@@ -97,26 +115,29 @@ fun ArtistVideo(
                 }
         }
 
-    LaunchedEffect(inForeground, exoPlayer) {
-        if (exoPlayer.playWhenReady != inForeground) {
-            exoPlayer.playWhenReady = inForeground
-        }
-    }
-
     DisposableEffect(exoPlayer, videoUrl) {
         val listener =
             object : Player.Listener {
                 override fun onRenderedFirstFrame() {
-                    isVideoReady = true
+                    if (currentHasLease) {
+                        isVideoReady = true
+                    }
                 }
             }
         exoPlayer.addListener(listener)
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    LaunchedEffect(videoUrl, exoPlayer) {
+    LaunchedEffect(videoUrl, exoPlayer, hasLease) {
+        if (!hasLease) {
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            isVideoReady = false
+            return@LaunchedEffect
+        }
         val normalized = videoUrl.trim()
         if (normalized.isBlank()) {
+            exoPlayer.playWhenReady = false
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
             isVideoReady = false
@@ -139,7 +160,7 @@ fun ArtistVideo(
         isVideoReady = false
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = inForeground
+        exoPlayer.playWhenReady = true
     }
 
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
@@ -156,6 +177,7 @@ fun ArtistVideo(
                     tv.tag = null
                 }
             }
+            exoPlayer.stop()
             exoPlayer.release()
         }
     }

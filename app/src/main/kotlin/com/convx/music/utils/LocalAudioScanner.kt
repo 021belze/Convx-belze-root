@@ -147,6 +147,11 @@ object LocalAudioScanner {
                 }
             }
 
+            val existingLocalIds = database.localSongIds().toHashSet()
+            val missingInLibraryIds = database.localSongIdsMissingInLibrary().toHashSet()
+            val queuedNewIds = HashSet<String>()
+            val excludedIdsToDelete = ArrayList<String>()
+
             collections.forEach { collection ->
             context.contentResolver.query(
                 collection,
@@ -200,9 +205,6 @@ object LocalAudioScanner {
 
                     val songId = contentUri
 
-                    // Check if song already exists
-                    val existingSong = database.getSongById(songId)
-
                     // Prefix match, not equality: excluding "Music/Podcasts" has to take
                     // its subfolders with it, and a folder picked by hand in settings is
                     // usually a parent of the ones MediaStore actually reports.
@@ -213,11 +215,13 @@ object LocalAudioScanner {
                         // Already imported from a folder that's since been excluded —
                         // remove it so toggling the folder off actually takes effect,
                         // not just "no new songs from here" going forward.
-                        if (existingSong != null) database.delete(existingSong.song)
+                        if (existingLocalIds.remove(songId)) {
+                            excludedIdsToDelete.add(songId)
+                        }
                         continue
                     }
 
-                    if (existingSong != null) {
+                    if (songId in existingLocalIds) {
                         foundSongIds.add(songId)
                         // Rows written before the scanner recorded DATE_ADDED have a null
                         // inLibrary, and this branch used to skip them forever — so
@@ -225,24 +229,31 @@ object LocalAudioScanner {
                         // scanned by an older build, however many times they rescanned.
                         // Backfill the dates only; everything else about the row is left
                         // alone so a rescan never clobbers user edits.
-                        if (existingSong.song.inLibrary == null) {
-                            runCatching {
-                                database.withTransaction {
-                                    upsert(
-                                        existingSong.song.copy(
-                                            inLibrary = java.time.Instant.ofEpochSecond(dateAdded)
-                                                .atZone(java.time.ZoneId.systemDefault())
-                                                .toLocalDateTime(),
-                                            dateModified = existingSong.song.dateModified
-                                                ?: java.time.Instant.ofEpochSecond(dateModified)
+                        if (missingInLibraryIds.remove(songId)) {
+                            val existingSong = database.getSongById(songId)
+                            if (existingSong != null && existingSong.song.inLibrary == null) {
+                                runCatching {
+                                    database.withTransaction {
+                                        upsert(
+                                            existingSong.song.copy(
+                                                inLibrary = java.time.Instant.ofEpochSecond(dateAdded)
                                                     .atZone(java.time.ZoneId.systemDefault())
                                                     .toLocalDateTime(),
-                                        ),
-                                    )
+                                                dateModified = existingSong.song.dateModified
+                                                    ?: java.time.Instant.ofEpochSecond(dateModified)
+                                                        .atZone(java.time.ZoneId.systemDefault())
+                                                        .toLocalDateTime(),
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
                         skippedExisting++
+                        continue
+                    }
+
+                    if (!queuedNewIds.add(songId)) {
                         continue
                     }
 
@@ -313,14 +324,23 @@ object LocalAudioScanner {
             }
             flushPendingBatch()
 
-            val existingLocalSongs = if (queriedAnyCollection) database.localSongsByRowIdAsc().first() else emptyList()
+            if (excludedIdsToDelete.isNotEmpty()) {
+                excludedIdsToDelete.chunked(50).forEach { chunk ->
+                    runCatching {
+                        database.withTransaction {
+                            chunk.forEach { id -> deleteSongById(id) }
+                        }
+                    }
+                }
+            }
+
             if (queriedAnyCollection) {
-                val staleSongs = existingLocalSongs.filter { it.id !in foundSongIds }
-                if (staleSongs.isNotEmpty()) {
-                    staleSongs.chunked(50).forEach { chunk ->
+                val staleSongIds = existingLocalIds.filter { it !in foundSongIds }
+                if (staleSongIds.isNotEmpty()) {
+                    staleSongIds.chunked(50).forEach { chunk ->
                         runCatching {
                             database.withTransaction {
-                                chunk.forEach { song -> delete(song.song) }
+                                chunk.forEach { id -> deleteSongById(id) }
                             }
                         }
                     }

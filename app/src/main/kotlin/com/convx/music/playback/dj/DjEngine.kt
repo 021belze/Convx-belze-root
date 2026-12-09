@@ -32,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import timber.log.Timber
 
 /** Everything known about one track for mixing purposes. */
@@ -109,17 +110,17 @@ class DjEngine(
         get() = creativePref && enabled
         set(value) { creativePref = value }
 
-    private val analyses = HashMap<String, TrackAnalysis>()
-    private val analyzers = HashMap<Player, TrackAnalyzerAudioProcessor>()
-    private val filters = HashMap<Player, DjFilterAudioProcessor>()
-    private val tails = HashMap<Player, DjTailAudioProcessor>()
+    private val analyses = ConcurrentHashMap<String, TrackAnalysis>()
+    private val analyzers = ConcurrentHashMap<Player, TrackAnalyzerAudioProcessor>()
+    private val filters = ConcurrentHashMap<Player, DjFilterAudioProcessor>()
+    private val tails = ConcurrentHashMap<Player, DjTailAudioProcessor>()
     /** Which track each player's analyzer is currently accumulating for.
      *  Per-player, not a single field on the service: the crossfade swaps which
      *  ExoPlayer object is "the" player, so one shared "previous media id"
      *  would end up filing the new player's energy profile under the old
      *  track. */
-    private val analyzingMediaId = HashMap<Player, String>()
-    private val delays = HashMap<Player, DelayAudioProcessor>()
+    private val analyzingMediaId = ConcurrentHashMap<Player, String>()
+    private val delays = ConcurrentHashMap<Player, DelayAudioProcessor>()
 
     /** Most-recent-first, so the selector can avoid repeating itself. */
     private val recentStyles = ArrayDeque<TransitionStyle>()

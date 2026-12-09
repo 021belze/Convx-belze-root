@@ -27,6 +27,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -106,15 +107,17 @@ constructor(
         }
 
         val isLocal = isLocalMediaId(mediaMetadata.id)
+        val eligibleProviders = providers.filterNot {
+            isLocal && (it === YouTubeLyricsProvider || it === YouTubeSubtitleLyricsProvider)
+        }
         lateinit var deferred: Deferred<LyricsWithProvider>
         deferred = helperScope.async(start = CoroutineStart.LAZY) {
             var hadTransientError = false
-            var attemptedAnyProvider = false
+            val attemptedAnyProvider = eligibleProviders.isNotEmpty()
             try {
-                for (provider in providers) {
-                    if (isLocal && (provider === YouTubeLyricsProvider || provider === YouTubeSubtitleLyricsProvider)) continue
-                    attemptedAnyProvider = true
+                suspend fun attemptProvider(provider: LyricsProvider): Pair<LyricsWithProvider?, Boolean> {
                     val timeoutMs = if (provider === LrcLibLyricsProvider) 10_000L else 6_000L
+                    var transient = false
                     try {
                         val primaryResult = withTimeoutOrNull(timeoutMs) {
                             provider.getLyrics(
@@ -126,36 +129,70 @@ constructor(
                             )
                         }
                         if (primaryResult == null) {
-                            hadTransientError = true
-                            continue
+                            return null to true
                         }
-
+                        var matched: LyricsWithProvider? = null
                         primaryResult.onSuccess { lyrics ->
                             if (lyrics.isNotBlank() && lyrics != LYRICS_NOT_FOUND) {
                                 val isSynced = LyricsUtils.TIME_REGEX.containsMatchIn(lyrics)
                                 if (isSynced && mediaMetadata.duration > 0 && !LyricsUtils.isValidLrcForDuration(lyrics, mediaMetadata.duration)) {
                                     Timber.w("Lyrics from ${provider.name} failed strict duration validation for ${mediaMetadata.title} (dur: ${mediaMetadata.duration}s), skipping...")
                                 } else {
-                                    val found = LyricsWithProvider(lyrics, provider.name)
-                                    val resultList = listOf(LyricsResult(provider.name, lyrics))
-                                    cache.put(autoIdKey, resultList)
-                                    return@async found
+                                    matched = LyricsWithProvider(lyrics, provider.name)
                                 }
                             }
                         }.onFailure {
                             if (it is CancellationException) throw it
                             if (isTransientLyricsError(it)) {
-                                hadTransientError = true
+                                transient = true
                             }
                             reportException(it)
                         }
+                        return matched to transient
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         if (isTransientLyricsError(e)) {
-                            hadTransientError = true
+                            transient = true
                         }
                         reportException(e)
+                        return null to transient
+                    }
+                }
+
+                val primaryProvider = eligibleProviders.firstOrNull()
+                if (primaryProvider != null) {
+                    val (matched, transient) = attemptProvider(primaryProvider)
+                    if (transient) hadTransientError = true
+                    if (matched != null) {
+                        cache.put(autoIdKey, listOf(LyricsResult(matched.provider, matched.lyrics)))
+                        return@async matched
+                    }
+                }
+
+                val fallbackProviders = eligibleProviders.drop(1)
+                if (fallbackProviders.isNotEmpty()) {
+                    val fallbackMatch = coroutineScope {
+                        val tasks = fallbackProviders.map { provider ->
+                            async { attemptProvider(provider) }
+                        }
+                        var winner: LyricsWithProvider? = null
+                        for (i in tasks.indices) {
+                            val (matched, transient) = tasks[i].await()
+                            if (transient) hadTransientError = true
+                            if (matched != null) {
+                                winner = matched
+                                for (j in (i + 1) until tasks.size) {
+                                    tasks[j].cancel()
+                                }
+                                break
+                            }
+                        }
+                        winner
+                    }
+                    if (fallbackMatch != null) {
+                        cache.put(autoIdKey, listOf(LyricsResult(fallbackMatch.provider, fallbackMatch.lyrics)))
+                        return@async fallbackMatch
                     }
                 }
 

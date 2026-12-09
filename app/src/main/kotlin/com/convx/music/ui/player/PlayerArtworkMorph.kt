@@ -223,6 +223,23 @@ fun PlayerArtworkMorphOverlay(
     val density = LocalDensity.current
     val sideDp = with(density) { side.toDp() }
     val heroFade = if (full.heroMask) remember { heroFadeInverseStops() } else null
+    val heroFadeBrush = if (heroFade != null) {
+        val topPx = (side - target.height) / 2f
+        remember(heroFade, topPx, target.height) {
+            Brush.verticalGradient(
+                colorStops = heroFade,
+                startY = topPx,
+                endY = topPx + target.height,
+            )
+        }
+    } else {
+        null
+    }
+    // Ping-pong two pre-allocated shapes so graphicsLayer sees a distinct reference
+    // each frame (triggering OutlineDirty) without heap allocations during 120Hz flight.
+    val windowShapeA = remember { CenteredWindowShape() }
+    val windowShapeB = remember { CenteredWindowShape() }
+    val shapeToggle = remember { booleanArrayOf(false) }
 
     Box(
         modifier = Modifier
@@ -252,28 +269,24 @@ fun PlayerArtworkMorphOverlay(
                 translationX = window.center.x - target.center.x
                 translationY = window.center.y - target.center.y
                 val radius = lerp(mini.radiusPx, full.radiusPx * shrink, fraction)
-                shape = CenteredWindowShape(
-                    windowWidth = window.width / scale,
-                    windowHeight = window.height / scale,
-                    radius = radius / scale,
+                val nextShape = if (shapeToggle[0]) windowShapeA else windowShapeB
+                shapeToggle[0] = !shapeToggle[0]
+                shape = nextShape.update(
+                    w = window.width / scale,
+                    h = window.height / scale,
+                    r = radius / scale,
                 )
                 clip = true
                 shadowElevation = full.shadowPx * fraction
-                compositingStrategy = if (heroFade != null) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+                compositingStrategy = if (heroFadeBrush != null) CompositingStrategy.Offscreen else CompositingStrategy.Auto
             }
             .then(
-                if (heroFade != null) {
+                if (heroFadeBrush != null) {
                     Modifier.drawWithContent {
                         drawContent()
                         val fraction = progress().coerceIn(0f, 1f)
-                        // Target rect inside this square, in local px (pre-scale).
-                        val top = (size.height - target.height) / 2f
                         drawRect(
-                            brush = Brush.verticalGradient(
-                                colorStops = heroFade,
-                                startY = top,
-                                endY = top + target.height,
-                            ),
+                            brush = heroFadeBrush,
                             alpha = fraction,
                             blendMode = BlendMode.DstOut,
                         )
@@ -348,10 +361,17 @@ private fun Rect.scaledAboutCenter(factor: Float): Rect =
 
 /** Rounded window of the given size centred in the layer (layer-local px). */
 private class CenteredWindowShape(
-    private val windowWidth: Float,
-    private val windowHeight: Float,
-    private val radius: Float,
+    private var windowWidth: Float = 0f,
+    private var windowHeight: Float = 0f,
+    private var radius: Float = 0f,
 ) : Shape {
+    fun update(w: Float, h: Float, r: Float): CenteredWindowShape {
+        windowWidth = w
+        windowHeight = h
+        radius = r
+        return this
+    }
+
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val left = (size.width - windowWidth) / 2f
         val top = (size.height - windowHeight) / 2f
@@ -394,6 +414,7 @@ private fun FancyArtworkFadeOverlay(
     val boxWidthDp = with(density) { mini.rect.width.toDp() }
     val boxHeightDp = with(density) { mini.rect.height.toDp() }
     val miniRadiusDp = with(density) { mini.radiusPx.toDp() }
+    val miniShape = remember(miniRadiusDp) { RoundedCornerShape(miniRadiusDp) }
     Box(
         modifier = Modifier
             .offset { IntOffset(mini.rect.left.roundToInt(), mini.rect.top.roundToInt()) }
@@ -410,7 +431,7 @@ private fun FancyArtworkFadeOverlay(
                 scaleX = shrinkScale
                 scaleY = shrinkScale
                 transformOrigin = TransformOrigin.Center
-                shape = RoundedCornerShape(miniRadiusDp)
+                shape = miniShape
                 clip = true
             },
     ) {

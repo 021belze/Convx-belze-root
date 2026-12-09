@@ -61,6 +61,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.layout.height
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -214,7 +215,7 @@ fun FloatingMiniPlayer(
     val miniShadowPx = with(density) { 8.dp.toPx() }
     SideEffect { PlayerMorph.miniShadowElevationPx = miniShadowPx }
     LaunchedEffect(Unit) {
-        snapshotFlow { PlayerMorph.active || PlayerMorph.landingActive }.collect { flying ->
+        snapshotFlow { PlayerMorph.active || PlayerMorph.landingActive }.collectLatest { flying ->
             if (flying) {
                 PlayerMorph.pillShadow.snapTo(0f)
             } else if (PlayerMorph.pillShadow.value < 1f) {

@@ -106,7 +106,7 @@ interface DatabaseDao {
     fun songsByCreateDateAsc(): Flow<List<Song>>
 
     @Transaction
-    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY title")
+    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY title COLLATE NOCASE")
     fun songsByNameAsc(): Flow<List<Song>>
 
     @Transaction
@@ -119,12 +119,7 @@ interface DatabaseDao {
         descending: Boolean,
     ) = when (sortType) {
         SongSortType.CREATE_DATE -> songsByCreateDateAsc()
-        SongSortType.NAME ->
-            songsByNameAsc().map { songs ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                songs.sortedWith(compareBy(collator) { it.song.title })
-            }
+        SongSortType.NAME -> songsByNameAsc()
 
         SongSortType.ARTIST ->
             songsByRowIdAsc().map { songs ->
@@ -176,7 +171,7 @@ interface DatabaseDao {
     fun likedSongsByCreateDateAsc(): Flow<List<Song>>
 
     @Transaction
-    @Query("SELECT * FROM song WHERE liked ORDER BY title")
+    @Query("SELECT * FROM song WHERE liked ORDER BY title COLLATE NOCASE")
     fun likedSongsByNameAsc(): Flow<List<Song>>
 
     @Transaction
@@ -195,12 +190,7 @@ interface DatabaseDao {
         descending: Boolean,
     ) = when (sortType) {
         SongSortType.CREATE_DATE -> likedSongsByCreateDateAsc()
-        SongSortType.NAME ->
-            likedSongsByNameAsc().map { songs ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                songs.sortedWith(compareBy(collator) { it.song.title })
-            }
+        SongSortType.NAME -> likedSongsByNameAsc()
 
         SongSortType.ARTIST ->
             likedSongsByRowIdAsc().map { songs ->
@@ -245,7 +235,7 @@ interface DatabaseDao {
 
     @Transaction
     @Query(
-        "SELECT song.* FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = :artistId AND inLibrary IS NOT NULL ORDER BY title",
+        "SELECT song.* FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = :artistId AND inLibrary IS NOT NULL ORDER BY title COLLATE NOCASE",
     )
     fun artistSongsByNameAsc(artistId: String): Flow<List<Song>>
 
@@ -265,12 +255,7 @@ interface DatabaseDao {
     ): Flow<List<Song>> {
         val songsFlow = when (sortType) {
             ArtistSongSortType.CREATE_DATE -> artistSongsByCreateDateAsc(artistId)
-            ArtistSongSortType.NAME ->
-                artistSongsByNameAsc(artistId).map { artistSongs ->
-                    val collator = Collator.getInstance(Locale.getDefault())
-                    collator.strength = Collator.PRIMARY
-                    artistSongs.sortedWith(compareBy(collator) { it.song.title })
-                }
+            ArtistSongSortType.NAME -> artistSongsByNameAsc(artistId)
 
             ArtistSongSortType.PLAY_TIME -> {
                 if (fromTimeStamp != null && toTimeStamp != null) {
@@ -653,6 +638,14 @@ interface DatabaseDao {
 
     @Transaction
     @Query("SELECT * FROM song WHERE id IN (:songIds)")
+    fun getSongsByIdsBlockingChunk(songIds: List<String>): List<Song>
+
+    fun getSongsByIdsBlocking(songIds: List<String>): List<Song> =
+        if (songIds.isEmpty()) emptyList()
+        else songIds.distinct().chunked(900).flatMap { getSongsByIdsBlockingChunk(it) }
+
+    @Transaction
+    @Query("SELECT * FROM song WHERE id IN (:songIds)")
     suspend fun getSongsByIdsChunk(songIds: List<String>): List<Song>
 
     suspend fun getSongsByIds(songIds: List<String>): List<Song> =
@@ -745,7 +738,7 @@ interface DatabaseDao {
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query("SELECT *, (SELECT COUNT(1) FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = artist.id AND song.inLibrary IS NOT NULL) AS songCount FROM artist WHERE songCount > 0 ORDER BY name")
+    @Query("SELECT *, (SELECT COUNT(1) FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = artist.id AND song.inLibrary IS NOT NULL) AS songCount FROM artist WHERE songCount > 0 ORDER BY name COLLATE NOCASE")
     fun artistsByNameAsc(): Flow<List<Artist>>
 
     @Transaction
@@ -783,7 +776,7 @@ interface DatabaseDao {
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query("SELECT *, (SELECT COUNT(1) FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = artist.id AND song.inLibrary IS NOT NULL) AS songCount FROM artist WHERE bookmarkedAt IS NOT NULL ORDER BY name")
+    @Query("SELECT *, (SELECT COUNT(1) FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = artist.id AND song.inLibrary IS NOT NULL) AS songCount FROM artist WHERE bookmarkedAt IS NOT NULL ORDER BY name COLLATE NOCASE")
     fun artistsBookmarkedByNameAsc(): Flow<List<Artist>>
 
     @Transaction
@@ -857,7 +850,7 @@ interface DatabaseDao {
                       ORDER BY totalPlayTime)
                      ON artist.id = artistId
         WHERE artist.isLocal = 1
-        ORDER BY artist.name
+        ORDER BY artist.name COLLATE NOCASE
     """
     )
     fun artistsLocalByNameAsc(): Flow<List<Artist>>
@@ -913,7 +906,7 @@ interface DatabaseDao {
                       ORDER BY totalPlayTime)
                      ON artist.id = artistId
         WHERE isLocal = 1
-        ORDER BY artist.name DESC
+        ORDER BY artist.name COLLATE NOCASE DESC
     """
     )
     fun artistsLocalByNameDesc(): Flow<List<Artist>>
@@ -1033,7 +1026,7 @@ interface DatabaseDao {
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query("SELECT * FROM album WHERE EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND song.inLibrary IS NOT NULL) ORDER BY title")
+    @Query("SELECT * FROM album WHERE EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND song.inLibrary IS NOT NULL) ORDER BY title COLLATE NOCASE")
     fun albumsByNameAsc(): Flow<List<Album>>
 
     @Transaction
@@ -1073,7 +1066,7 @@ interface DatabaseDao {
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query("SELECT * FROM album WHERE bookmarkedAt IS NOT NULL ORDER BY title")
+    @Query("SELECT * FROM album WHERE bookmarkedAt IS NOT NULL ORDER BY title COLLATE NOCASE")
     fun albumsLikedByNameAsc(): Flow<List<Album>>
 
     @Transaction
@@ -1113,7 +1106,7 @@ interface DatabaseDao {
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query("SELECT * FROM album WHERE isUploaded = 1 ORDER BY title")
+    @Query("SELECT * FROM album WHERE isUploaded = 1 ORDER BY title COLLATE NOCASE")
     fun albumsUploadedByNameAsc(): Flow<List<Album>>
 
     @Transaction
@@ -1151,12 +1144,7 @@ interface DatabaseDao {
         descending: Boolean,
     ) = when (sortType) {
         AlbumSortType.CREATE_DATE -> albumsByCreateDateAsc()
-        AlbumSortType.NAME ->
-            albumsByNameAsc().map { albums ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                albums.sortedWith(compareBy(collator) { it.album.title })
-            }
+        AlbumSortType.NAME -> albumsByNameAsc()
 
         AlbumSortType.ARTIST ->
             albumsByCreateDateAsc().map { albums ->
@@ -1177,12 +1165,7 @@ interface DatabaseDao {
         descending: Boolean,
     ) = when (sortType) {
         AlbumSortType.CREATE_DATE -> albumsLikedByCreateDateAsc()
-        AlbumSortType.NAME ->
-            albumsLikedByNameAsc().map { albums ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                albums.sortedWith(compareBy(collator) { it.album.title })
-            }
+        AlbumSortType.NAME -> albumsLikedByNameAsc()
 
         AlbumSortType.ARTIST ->
             albumsLikedByCreateDateAsc().map { albums ->
@@ -1203,12 +1186,7 @@ interface DatabaseDao {
         descending: Boolean,
     ) = when (sortType) {
         AlbumSortType.CREATE_DATE -> albumsUploadedByCreateDateAsc()
-        AlbumSortType.NAME ->
-            albumsUploadedByNameAsc().map { albums ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                albums.sortedWith(compareBy(collator) { it.album.title })
-            }
+        AlbumSortType.NAME -> albumsUploadedByNameAsc()
 
         AlbumSortType.ARTIST ->
             albumsUploadedByCreateDateAsc().map { albums ->
@@ -1226,12 +1204,12 @@ interface DatabaseDao {
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query("SELECT * FROM album WHERE isLocal = 1 ORDER BY title")
+    @Query("SELECT * FROM album WHERE isLocal = 1 ORDER BY title COLLATE NOCASE")
     fun albumsLocalByNameAsc(): Flow<List<Album>>
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
-    @Query("SELECT * FROM album WHERE isLocal = 1 ORDER BY title DESC")
+    @Query("SELECT * FROM album WHERE isLocal = 1 ORDER BY title COLLATE NOCASE DESC")
     fun albumsLocalByNameDesc(): Flow<List<Album>>
 
     @Transaction
@@ -1303,12 +1281,7 @@ interface DatabaseDao {
         descending: Boolean,
     ) = when (sortType) {
         AlbumSortType.CREATE_DATE -> albumsLocalByRowIdAsc()
-        AlbumSortType.NAME ->
-            albumsLocalByNameAsc().map { albums ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                albums.sortedWith(compareBy(collator) { it.album.title })
-            }
+        AlbumSortType.NAME -> albumsLocalByNameAsc()
 
         AlbumSortType.ARTIST ->
             albumsLocalByRowIdAsc().map { albums ->
@@ -1348,11 +1321,11 @@ interface DatabaseDao {
     fun playlistsByUpdatedDateAsc(): Flow<List<Playlist>>
 
     @Transaction
-    @Query("SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY name")
+    @Query("SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY name COLLATE NOCASE")
     fun playlistsByNameAsc(): Flow<List<Playlist>>
 
     @Transaction
-    @Query("SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE isEditable AND bookmarkedAt IS NOT NULL ORDER BY name")
+    @Query("SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE isEditable AND bookmarkedAt IS NOT NULL ORDER BY name COLLATE NOCASE")
     fun editablePlaylistsByNameAsc(): Flow<List<Playlist>>
 
     @Transaction
@@ -1364,12 +1337,7 @@ interface DatabaseDao {
         descending: Boolean,
     ) = when (sortType) {
         PlaylistSortType.CREATE_DATE -> playlistsByCreateDateAsc()
-        PlaylistSortType.NAME ->
-            playlistsByNameAsc().map { playlists ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                playlists.sortedWith(compareBy(collator) { it.playlist.name })
-            }
+        PlaylistSortType.NAME -> playlistsByNameAsc()
 
         PlaylistSortType.SONG_COUNT -> playlistsBySongCountAsc()
         PlaylistSortType.LAST_UPDATED -> playlistsByUpdatedDateAsc()
@@ -1430,11 +1398,7 @@ interface DatabaseDao {
         descending: Boolean
     ): Flow<List<Song>> = when (sortType) {
         SongSortType.CREATE_DATE -> downloadedSongsByCreateDateAsc()
-        SongSortType.NAME -> downloadedSongsByNameAsc().map { songs ->
-            val collator = Collator.getInstance(Locale.getDefault())
-            collator.strength = Collator.PRIMARY
-            songs.sortedWith(compareBy(collator) { it.song.title })
-        }
+        SongSortType.NAME -> downloadedSongsByNameAsc()
 
         SongSortType.ARTIST -> downloadedSongsByNameAsc().map { songs ->
             val collator = Collator.getInstance(Locale.getDefault())
@@ -1453,7 +1417,7 @@ interface DatabaseDao {
     fun downloadedSongsByCreateDateAsc(): Flow<List<Song>>
 
     @Transaction
-    @Query("SELECT * FROM song WHERE isDownloaded = 1 ORDER BY title")
+    @Query("SELECT * FROM song WHERE isDownloaded = 1 ORDER BY title COLLATE NOCASE")
     fun downloadedSongsByNameAsc(): Flow<List<Song>>
 
     @Transaction
@@ -1493,7 +1457,7 @@ interface DatabaseDao {
     fun uploadedSongsByCreateDateAsc(): Flow<List<Song>>
 
     @Transaction
-    @Query("SELECT * FROM song WHERE isUploaded = 1 ORDER BY title")
+    @Query("SELECT * FROM song WHERE isUploaded = 1 ORDER BY title COLLATE NOCASE")
     fun uploadedSongsByNameAsc(): Flow<List<Song>>
 
     @Transaction
@@ -1509,12 +1473,7 @@ interface DatabaseDao {
         descending: Boolean,
     ) = when (sortType) {
         SongSortType.CREATE_DATE -> uploadedSongsByCreateDateAsc()
-        SongSortType.NAME ->
-            uploadedSongsByNameAsc().map { songs ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                songs.sortedWith(compareBy(collator) { it.song.title })
-            }
+        SongSortType.NAME -> uploadedSongsByNameAsc()
 
         SongSortType.ARTIST ->
             uploadedSongsByRowIdAsc().map { songs ->
@@ -1547,7 +1506,7 @@ interface DatabaseDao {
     fun localSongsByCreateDateAsc(): Flow<List<Song>>
 
     @Transaction
-    @Query("SELECT * FROM song WHERE isLocal = 1 ORDER BY title")
+    @Query("SELECT * FROM song WHERE isLocal = 1 ORDER BY title COLLATE NOCASE")
     fun localSongsByNameAsc(): Flow<List<Song>>
 
     @Transaction
@@ -1558,17 +1517,21 @@ interface DatabaseDao {
     @Query("SELECT * FROM song WHERE isLocal = 1 ORDER BY rowId")
     fun localSongsByRowIdAsc(): Flow<List<Song>>
 
+    @Query("SELECT id FROM song WHERE isLocal = 1")
+    suspend fun localSongIds(): List<String>
+
+    @Query("SELECT id FROM song WHERE isLocal = 1 AND inLibrary IS NULL")
+    suspend fun localSongIdsMissingInLibrary(): List<String>
+
+    @Query("DELETE FROM song WHERE id = :songId")
+    suspend fun deleteSongById(songId: String)
+
     fun localSongs(
         sortType: SongSortType,
         descending: Boolean,
     ) = when (sortType) {
         SongSortType.CREATE_DATE -> localSongsByCreateDateAsc()
-        SongSortType.NAME ->
-            localSongsByNameAsc().map { songs ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                songs.sortedWith(compareBy(collator) { it.song.title })
-            }
+        SongSortType.NAME -> localSongsByNameAsc()
 
         SongSortType.ARTIST ->
             localSongsByRowIdAsc().map { songs ->
@@ -1893,21 +1856,24 @@ interface DatabaseDao {
         ) {
             return
         }
-        albumPage.songs
-            .map(SongItem::toMediaMetadata)
-            .onEach(::insert)
-            .onEach {
-                val existingSong = getSongByIdBlocking(it.id)
-                if (existingSong != null) {
-                    update(existingSong, it)
-                }
-            }.mapIndexed { index, song ->
-                SongAlbumMap(
-                    songId = song.id,
-                    albumId = albumPage.album.browseId,
-                    index = index,
-                )
-            }.forEach(::upsert)
+        val mediaSongs = albumPage.songs.map(SongItem::toMediaMetadata)
+        val existingById = getSongsByIdsBlocking(mediaSongs.map { it.id }).associateBy { it.id }
+        val insertedNewIds = HashSet<String>()
+        mediaSongs.forEach { songMeta ->
+            val existingSong = existingById[songMeta.id]
+            if (existingSong != null) {
+                update(existingSong, songMeta)
+            } else if (insertedNewIds.add(songMeta.id)) {
+                insert(songMeta)
+            }
+        }
+        mediaSongs.mapIndexed { index, song ->
+            SongAlbumMap(
+                songId = song.id,
+                albumId = albumPage.album.browseId,
+                index = index,
+            )
+        }.forEach(::upsert)
         albumPage.album.artists
             ?.map { artist ->
                 val artistId = artist.id ?: resolveArtistId(artist.name) ?: ArtistEntity.generateArtistId()
@@ -2021,21 +1987,24 @@ interface DatabaseDao {
                 description = albumPage.description ?: album.description,
             ),
         )
-        albumPage.songs
-            .map(SongItem::toMediaMetadata)
-            .onEach(::insert)
-            .onEach {
-                val existingSong = getSongByIdBlocking(it.id)
-                if (existingSong != null) {
-                    update(existingSong, it)
-                }
-            }.mapIndexed { index, song ->
-                SongAlbumMap(
-                    songId = song.id,
-                    albumId = albumPage.album.browseId,
-                    index = index,
-                )
-            }.forEach(::upsert)
+        val mediaSongs = albumPage.songs.map(SongItem::toMediaMetadata)
+        val existingById = getSongsByIdsBlocking(mediaSongs.map { it.id }).associateBy { it.id }
+        val insertedNewIds = HashSet<String>()
+        mediaSongs.forEach { songMeta ->
+            val existingSong = existingById[songMeta.id]
+            if (existingSong != null) {
+                update(existingSong, songMeta)
+            } else if (insertedNewIds.add(songMeta.id)) {
+                insert(songMeta)
+            }
+        }
+        mediaSongs.mapIndexed { index, song ->
+            SongAlbumMap(
+                songId = song.id,
+                albumId = albumPage.album.browseId,
+                index = index,
+            )
+        }.forEach(::upsert)
 
         albumPage.album.artists?.let { artists ->
             // Recreate album artists

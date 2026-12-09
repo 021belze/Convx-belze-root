@@ -780,9 +780,13 @@ private fun ThumbnailItem(
         contentAlignment = Alignment.Center
     ) {
         val artworkDensity = androidx.compose.ui.platform.LocalDensity.current
-        Box(
-            modifier = Modifier
-                .size(dimensions.thumbnailSize)
+        val morphModifier = when {
+            !isCurrentItem -> Modifier
+            hidePlayerThumbnail -> Modifier.fullArtworkMorphTarget(
+                cornerRadiusPx = 0f,
+                travels = false,
+            )
+            else -> Modifier
                 // Target end of the mini-to-full cover morph, registered on the node that
                 // KNOWS the shape: a vinyl or clover is a circle for morph purposes (half
                 // its size), a card is its own corner radius. Also the copy that has to be
@@ -798,6 +802,11 @@ private fun ThumbnailItem(
                     travels = artworkStyle == PlayerArtworkStyle.CARD,
                 )
                 .then(if (artworkStyle == PlayerArtworkStyle.CARD) Modifier.hideWhileMorphing() else Modifier)
+        }
+        Box(
+            modifier = Modifier
+                .size(dimensions.thumbnailSize)
+                .then(morphModifier)
                 .graphicsLayer {
                     rotationZ = rotation.value
                 }

@@ -16,9 +16,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -44,6 +46,8 @@ import java.io.File
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.convx.music.ui.player.CanvasDecoderArbitrator
+import com.convx.music.ui.player.CanvasDecoderPriority
 
 /**
  * Looping, muted, no-controls video loop for the Home background — the video
@@ -64,6 +68,7 @@ fun BoxScope.HomeVideoBackground(
     blur: Float,
     dim: Float,
     withGradient: Boolean = false,
+    priority: CanvasDecoderPriority = CanvasDecoderPriority.HOME_BACKGROUND,
 ) {
     if (path.isBlank() || !remember(path) { File(path).exists() }) return
 
@@ -130,6 +135,23 @@ fun BoxScope.HomeVideoBackground(
         }
     }
 
+    val videoPaused = LocalHomeVideoBackgroundPaused.current
+    val decoderOwnerId = remember { CanvasDecoderArbitrator.nextOwnerId() }
+    val activeDecoderOwnerId by CanvasDecoderArbitrator.activeOwnerId.collectAsState()
+    val wantsPlayback = inForeground && !videoPaused && path.isNotBlank()
+    DisposableEffect(decoderOwnerId, priority, wantsPlayback) {
+        if (wantsPlayback) {
+            CanvasDecoderArbitrator.acquire(decoderOwnerId, priority)
+        } else {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
+        }
+        onDispose {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
+        }
+    }
+    val hasLease = wantsPlayback && activeDecoderOwnerId == decoderOwnerId
+    val currentHasLease by rememberUpdatedState(hasLease)
+
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
 
     DisposableEffect(exoPlayer) {
@@ -141,10 +163,13 @@ fun BoxScope.HomeVideoBackground(
             }
 
             override fun onRenderedFirstFrame() {
-                isReady = true
+                if (currentHasLease) {
+                    isReady = true
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (!currentHasLease) return
                 isReady = false
             }
         }
@@ -154,6 +179,7 @@ fun BoxScope.HomeVideoBackground(
             tv.tag = exoPlayer
         }
         onDispose {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
             exoPlayer.removeListener(listener)
             textureViewRef?.let { tv ->
                 if (tv.tag === exoPlayer) {
@@ -167,11 +193,9 @@ fun BoxScope.HomeVideoBackground(
     }
 
     // Only keep a hardware video decoder prepared while this screen is actually in the foreground
-    // and not covered by Search or the expanded Player; covered screens release their codec immediately.
-    val videoPaused = LocalHomeVideoBackgroundPaused.current
-    val shouldPlay = inForeground && !videoPaused
-    LaunchedEffect(path, shouldPlay) {
-        if (!shouldPlay) {
+    // and holds the single-slot decoder lease; covered or preempted screens release their codec immediately.
+    LaunchedEffect(path, hasLease) {
+        if (!hasLease) {
             isReady = false
             exoPlayer.playWhenReady = false
             exoPlayer.stop()

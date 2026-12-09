@@ -476,6 +476,7 @@ fun AlbumScreen(
                                     primaryUrl = canvasArtwork.animated,
                                     fallbackUrl = canvasArtwork.videoUrl,
                                     isPlaying = !pausedByOverlay,
+                                    priority = com.convx.music.ui.player.CanvasDecoderPriority.FOREGROUND_SCREEN,
                                     onExhausted = albumCanvas.onError,
                                     onReady = albumCanvas.onReady,
                                     modifier = Modifier.fillMaxSize()

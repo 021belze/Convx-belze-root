@@ -1519,19 +1519,22 @@ fun BottomSheetPlayer(
                                             alpha = clearArtworkAlpha
                                             compositingStrategy = CompositingStrategy.Offscreen
                                         }
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    colorStops = arrayOf(
-                                                        0.00f to Color.Black,
-                                                        0.75f to Color.Black,
-                                                        0.92f to Color.Black.copy(alpha = 0.4f),
-                                                        1.00f to Color.Transparent,
-                                                    )
-                                                ),
-                                                blendMode = BlendMode.DstIn
+                                        .drawWithCache {
+                                            val fadeMaskBrush = Brush.verticalGradient(
+                                                colorStops = arrayOf(
+                                                    0.00f to Color.Black,
+                                                    0.75f to Color.Black,
+                                                    0.92f to Color.Black.copy(alpha = 0.4f),
+                                                    1.00f to Color.Transparent,
+                                                )
                                             )
+                                            onDrawWithContent {
+                                                drawContent()
+                                                drawRect(
+                                                    brush = fadeMaskBrush,
+                                                    blendMode = BlendMode.DstIn
+                                                )
+                                            }
                                         }
                                 ) {
                                     BackgroundVideoView(
@@ -3937,6 +3940,22 @@ private fun BackgroundVideoView(
     val currentOnError by rememberUpdatedState(onError)
     val currentOnReady by rememberUpdatedState(onReady)
 
+    val decoderOwnerId = remember { CanvasDecoderArbitrator.nextOwnerId() }
+    val activeDecoderOwnerId by CanvasDecoderArbitrator.activeOwnerId.collectAsState()
+    val wantsPlayback = isPlaying && isAppForeground && currentUrl.isNotBlank()
+    DisposableEffect(decoderOwnerId, wantsPlayback) {
+        if (wantsPlayback) {
+            CanvasDecoderArbitrator.acquire(decoderOwnerId, CanvasDecoderPriority.PLAYER)
+        } else {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
+        }
+        onDispose {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
+        }
+    }
+    val hasLease = wantsPlayback && activeDecoderOwnerId == decoderOwnerId
+    val currentHasLease by rememberUpdatedState(hasLease)
+
     val trackSelector = remember {
         DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
@@ -3979,12 +3998,12 @@ private fun BackgroundVideoView(
                 repeatMode = Player.REPEAT_MODE_ONE
                 volume = 0f
                 videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
-                playWhenReady = isPlaying && isAppForeground
+                playWhenReady = false
             }
     }
 
-    if (loopClock != null && isAppForeground && isPlaying) {
-        LaunchedEffect(exoPlayer, loopClock, isAppForeground, isPlaying) {
+    if (loopClock != null && hasLease) {
+        LaunchedEffect(exoPlayer, loopClock, hasLease) {
             while (isActive) {
                 loopClock.update(exoPlayer.currentPosition, exoPlayer.duration)
                 delay(VideoLoopBucketMs)
@@ -4009,10 +4028,13 @@ private fun BackgroundVideoView(
                 }
             }
             override fun onRenderedFirstFrame() {
-                isVideoReady = true
-                currentOnReady()
+                if (currentHasLease) {
+                    isVideoReady = true
+                    currentOnReady()
+                }
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (!currentHasLease) return
                 println("BackgroundVideoView: E: failed to play '$currentUrl': ${error.errorCodeName} ${error.message}")
                 if (currentUrl == primaryUrl && !secondaryUrl.isNullOrBlank()) {
                     currentUrl = secondaryUrl
@@ -4026,8 +4048,15 @@ private fun BackgroundVideoView(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    LaunchedEffect(currentUrl, mediaId) {
+    LaunchedEffect(currentUrl, mediaId, hasLease) {
+        if (!hasLease) {
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            isVideoReady = false
+            return@LaunchedEffect
+        }
         if (currentUrl.isBlank()) {
+            exoPlayer.playWhenReady = false
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
             isVideoReady = false
@@ -4044,10 +4073,7 @@ private fun BackgroundVideoView(
         exoPlayer.stop()
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
-    }
-
-    LaunchedEffect(isPlaying, isAppForeground) {
-        exoPlayer.playWhenReady = isPlaying && isAppForeground
+        exoPlayer.playWhenReady = true
     }
 
     DisposableEffect(exoPlayer) {
@@ -4056,6 +4082,7 @@ private fun BackgroundVideoView(
             tv.tag = exoPlayer
         }
         onDispose {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
             textureViewRef?.let { tv ->
                 if (tv.tag === exoPlayer) {
                     runCatching { exoPlayer.clearVideoTextureView(tv) }

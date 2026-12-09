@@ -166,7 +166,7 @@ abstract class InternalDatabase : RoomDatabase() {
         const val DB_NAME = "song.db"
 
         fun newInstance(context: Context): MusicDatabase {
-            val transactionExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
+            val transactionExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
             val queryExecutor = java.util.concurrent.Executors.newFixedThreadPool(4)
             return MusicDatabase(
                 delegate =
@@ -179,7 +179,7 @@ abstract class InternalDatabase : RoomDatabase() {
                         MIGRATION_24_25,
                         MIGRATION_35_36,
                     )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
                     .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
                     .setTransactionExecutor(transactionExecutor)
                     .setQueryExecutor(queryExecutor)
@@ -525,8 +525,10 @@ class Migration5To6 : AutoMigrationSpec {
     override fun onPostMigrate(db: SupportSQLiteDatabase) {
         db.query("SELECT id FROM playlist WHERE id NOT LIKE 'LP%'").use { cursor ->
             while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
                 db.execSQL(
-                    "UPDATE playlist SET browseId = '${cursor.getString(0)}' WHERE id = '${cursor.getString(0)}'"
+                    "UPDATE playlist SET browseId = ? WHERE id = ?",
+                    arrayOf<Any?>(id, id),
                 )
             }
         }
@@ -537,8 +539,11 @@ class Migration6To7 : AutoMigrationSpec {
     override fun onPostMigrate(db: SupportSQLiteDatabase) {
         db.query("SELECT id, createDate FROM song").use { cursor ->
             while (cursor.moveToNext()) {
+                val id = cursor.getString(0)
+                val createDate = cursor.getLong(1)
                 db.execSQL(
-                    "UPDATE song SET inLibrary = ${cursor.getLong(1)} WHERE id = '${cursor.getString(0)}'"
+                    "UPDATE song SET inLibrary = ? WHERE id = ?",
+                    arrayOf<Any?>(createDate, id),
                 )
             }
         }

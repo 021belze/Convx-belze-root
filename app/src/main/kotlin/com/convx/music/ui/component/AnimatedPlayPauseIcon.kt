@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -40,13 +41,18 @@ fun AnimatedPlayPauseIcon(
             label = "play_pause",
         ) { playing ->
             val res = if (playing) R.drawable.pause else R.drawable.play
-            val iconSize = if (playing) size * 0.88f else size
 
             Icon(
                 painter = painterResource(res),
                 contentDescription = null,
                 tint = tint,
-                modifier = Modifier.size(iconSize),
+                modifier = Modifier
+                    .size(size)
+                    .graphicsLayer {
+                        val s = if (playing) 0.88f else 1f
+                        scaleX = s
+                        scaleY = s
+                    },
             )
         }
     }

@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,6 +120,7 @@ fun CanvasArtworkPlayer(
     // even when one exists — it always re-fetches over the network, which
     // fails outright offline and can flicker/drop the overlay on a hiccup.
     mediaId: String? = null,
+    priority: CanvasDecoderPriority = CanvasDecoderPriority.PLAYER,
     onExhausted: () -> Unit = {},
     onReady: () -> Unit = {},
 ) {
@@ -152,6 +154,22 @@ fun CanvasArtworkPlayer(
     var isVideoReady by remember(initial) { mutableStateOf(false) }
     val currentOnExhausted by rememberUpdatedState(onExhausted)
     val currentOnReady by rememberUpdatedState(onReady)
+
+    val decoderOwnerId = remember { CanvasDecoderArbitrator.nextOwnerId() }
+    val activeDecoderOwnerId by CanvasDecoderArbitrator.activeOwnerId.collectAsState()
+    val wantsPlayback = shouldPlay && currentUrl.isNotBlank()
+    DisposableEffect(decoderOwnerId, priority, wantsPlayback) {
+        if (wantsPlayback) {
+            CanvasDecoderArbitrator.acquire(decoderOwnerId, priority)
+        } else {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
+        }
+        onDispose {
+            CanvasDecoderArbitrator.release(decoderOwnerId)
+        }
+    }
+    val hasLease = wantsPlayback && activeDecoderOwnerId == decoderOwnerId
+    val currentHasLease by rememberUpdatedState(hasLease)
 
     val okHttpClient = remember { SharedCanvasHttpClient.get() }
     val mediaSourceFactory =
@@ -189,16 +207,11 @@ fun CanvasArtworkPlayer(
             }
         }
 
-    LaunchedEffect(shouldPlay, exoPlayer) {
-        if (exoPlayer.playWhenReady != shouldPlay) {
-            exoPlayer.playWhenReady = shouldPlay
-        }
-    }
-
     DisposableEffect(exoPlayer, primary, fallback) {
         val listener =
             object : Player.Listener {
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                    if (!currentHasLease) return
                     val next =
                         when (currentUrl) {
                             primary -> fallback
@@ -216,16 +229,31 @@ fun CanvasArtworkPlayer(
                 }
 
                 override fun onRenderedFirstFrame() {
-                    isVideoReady = true
-                    currentOnReady()
+                    if (currentHasLease) {
+                        isVideoReady = true
+                        currentOnReady()
+                    }
                 }
             }
         exoPlayer.addListener(listener)
         onDispose { exoPlayer.removeListener(listener) }
     }
 
-    LaunchedEffect(currentUrl, exoPlayer) {
+    LaunchedEffect(currentUrl, exoPlayer, hasLease) {
+        if (!hasLease) {
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            isVideoReady = false
+            return@LaunchedEffect
+        }
         val normalized = currentUrl.trim()
+        if (normalized.isBlank()) {
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            isVideoReady = false
+            return@LaunchedEffect
+        }
         val mimeType =
             when {
                 normalized.contains(".m3u8", ignoreCase = true) || 
@@ -254,7 +282,7 @@ fun CanvasArtworkPlayer(
         isVideoReady = false
         exoPlayer.setMediaItem(mediaItem)
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = shouldPlay
+        exoPlayer.playWhenReady = true
     }
 
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
@@ -271,6 +299,7 @@ fun CanvasArtworkPlayer(
                     tv.tag = null
                 }
             }
+            exoPlayer.stop()
             exoPlayer.release()
         }
     }
