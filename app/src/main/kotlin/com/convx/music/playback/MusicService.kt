@@ -65,9 +65,6 @@ import com.convx.music.lyrics.LyricsUtils
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.exoplayer.analytics.PlaybackStats
-import androidx.media3.exoplayer.analytics.PlaybackStatsListener
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -99,6 +96,7 @@ import com.convx.music.constants.LyricsCacheEpochKey
 import com.convx.music.constants.LyricsProviderOrderKey
 import com.convx.music.constants.AudioNormalizationKey
 import com.convx.music.constants.AudioOffload
+import com.convx.music.constants.AudioQuality
 import com.convx.music.constants.AudioQualityKey
 import com.convx.music.constants.EnableTidalStreamingKey
 import com.convx.music.constants.ForceSelectedQualityKey
@@ -168,6 +166,8 @@ import com.convx.music.db.entities.FormatEntity
 import com.convx.music.db.entities.LyricsEntity
 import com.convx.music.db.entities.RelatedSongMap
 import com.convx.music.db.entities.Song
+import com.convx.music.db.entities.SongEntity
+import kotlinx.coroutines.sync.withLock
 import com.convx.music.di.DownloadCache
 import com.convx.music.di.PlayerCache
 import com.convx.music.eq.EqualizerService
@@ -313,13 +313,71 @@ internal fun shouldDisableOffloadBeforePlaybackParams(
     currentlyOffloadEnabled: Boolean,
 ): Boolean = currentlyOffloadEnabled && (speed != 1f || pitch != 1f)
 
+internal object UpcomingPrefetchPolicy {
+    data class PrefetchSnapshot(
+        val networkGeneration: Long,
+        val ipVersion: IpVersion,
+        val audioQuality: AudioQuality,
+        val dataSaverOn: Boolean = false,
+        val losslessOn: Boolean,
+        val tidalQuality: String = "",
+        val tidalInstanceUrl: String = "",
+    )
+
+    fun isSleepTimerStoppingBeforeTrackEnd(
+        isTimerActive: Boolean,
+        pauseWhenSongEnd: Boolean,
+        remainingTimerMs: Long,
+        trackDurationMs: Long,
+        trackPositionMs: Long,
+    ): Boolean {
+        if (!isTimerActive) return false
+        if (pauseWhenSongEnd) return true
+        return if (trackDurationMs != C.TIME_UNSET && trackDurationMs > 0L) {
+            val trackRemaining = (trackDurationMs - trackPositionMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+            remainingTimerMs <= trackRemaining + 5_000L
+        } else {
+            remainingTimerMs <= 60_000L
+        }
+    }
+
+    fun shouldPrefetch(
+        currentMediaId: String?,
+        nextMediaId: String?,
+        repeatMode: Int,
+        isOnline: Boolean,
+        isMetered: Boolean,
+        dataSaverOn: Boolean,
+        isNextLocal: Boolean,
+        isNextDownloadCompleted: Boolean,
+        hasValidCachedUrl: Boolean,
+        isSleepTimerStoppingBeforeEnd: Boolean,
+        isListenTogetherGuest: Boolean,
+        isCasting: Boolean,
+        isProbedOrPreloadedByDj: Boolean,
+    ): Boolean {
+        if (nextMediaId.isNullOrBlank()) return false
+        if (nextMediaId == currentMediaId) return false
+        if (repeatMode == REPEAT_MODE_ONE) return false
+        if (!isOnline || isMetered || dataSaverOn) return false
+        if (isNextLocal || isNextDownloadCompleted || hasValidCachedUrl) return false
+        if (isSleepTimerStoppingBeforeEnd) return false
+        if (isListenTogetherGuest || isCasting || isProbedOrPreloadedByDj) return false
+        return true
+    }
+
+    fun isSnapshotStillValid(
+        before: PrefetchSnapshot,
+        after: PrefetchSnapshot,
+    ): Boolean = before == after
+}
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @AndroidEntryPoint
 class MusicService :
     MediaLibraryService(),
-    Player.Listener,
-    PlaybackStatsListener.Callback {
+    Player.Listener {
     @Inject
     lateinit var database: MusicDatabase
 
@@ -740,6 +798,7 @@ class MusicService :
 
     private var consecutivePlaybackErr = 0
     private var retryJob: Job? = null
+    private var prefetchJob: Job? = null
     private var retryCount = 0
     private var shouldResumeAfterNetworkRecovery = false
     private var lastObservedNetworkGeneration: Long = -1L
@@ -965,7 +1024,7 @@ class MusicService :
 
     // Separate from currentMediaIdRetryCount (real PlaybackExceptions): counts
     // silent-stall recoveries, which never throw an exception.
-    private val losslessStallCount = mutableMapOf<String, Int>()
+    private val losslessStallCount = ConcurrentHashMap<String, Int>()
     private val MAX_LOSSLESS_STALLS_BEFORE_FALLBACK = 2
 
 
@@ -1253,6 +1312,7 @@ class MusicService :
             connectivityObserver.networkStatus.collect { isConnected ->
                 isNetworkConnected.value = isConnected
                 if (!isConnected) {
+                    cancelUpcomingPrefetch()
                     val activeId = player.currentMediaItem?.mediaId
                     if (activeId != null && playerInitialized.value) {
                         val isOverrideOrLossless =
@@ -1309,6 +1369,7 @@ class MusicService :
                 if (generation == lastObservedNetworkGeneration) return@collect
                 lastObservedNetworkGeneration = generation
                 Timber.tag(TAG).i("Validated network switched (generation=$generation); evicting stale sockets & URL cache")
+                cancelUpcomingPrefetch()
                 withContext(Dispatchers.IO) {
                     evictAllNetworkPools()
                 }
@@ -1412,7 +1473,14 @@ class MusicService :
                     val qualityChanged = prevComposite == null || prevComposite[0] != composite[0]
 
                     Timber.tag("MusicService").i("QUALITY/SOURCE CHANGED: $oldQuality -> $newQuality (settings=$composite)")
+                    cancelUpcomingPrefetch()
+                    val activeIdForPrune = if (playerInitialized.value) player.currentMediaItem?.mediaId else null
+                    songUrlCache.keys.removeIf { key ->
+                        activeIdForPrune == null || (key != activeIdForPrune && !key.startsWith("$activeIdForPrune#"))
+                    }
                     tidalFallbackToStandardMediaIds.clear()
+                    forceStandardAudioMediaIds.clear()
+                    losslessStallCount.clear()
                     com.convx.music.utils.tidal.TidalService.resetCircuitBreaker()
 
                     // Never evict or reload downloaded or local tracks when changing streaming quality;
@@ -1512,6 +1580,7 @@ class MusicService :
                     }
 
                     Timber.tag("MusicService").i("IP VERSION CHANGED: $oldIpVersion -> $newIpVersion")
+                    cancelUpcomingPrefetch()
                     songUrlCache.clear()
                     withContext(Dispatchers.IO) {
                         evictAllNetworkPools()
@@ -1994,9 +2063,6 @@ class MusicService :
         player.apply {
                 setOffloadEnabled(if (publishAsActive) cachedOffloadEnabled else false)
                 skipSilenceEnabled = publishAsActive && cachedSkipSilence && !cachedSkipSilenceInstant
-                if (publishAsActive) {
-                    addAnalyticsListener(PlaybackStatsListener(false, this@MusicService))
-                }
 
                 // Cleanup handled manually in onDestroy/release
             }
@@ -2631,6 +2697,7 @@ class MusicService :
         }
 
         cancelActiveCrossfade(restoreVolume = true)
+        cancelUpcomingPrefetch()
         djEngine.releaseProbe()
         retryJob?.cancel()
         retryJob = null
@@ -2937,10 +3004,287 @@ class MusicService :
 
     fun dismissPlaybackSession() {
         clearAutomix()
+        cancelUpcomingPrefetch()
         if (!playerInitialized.value || isServiceDestroyed) return
         cancelActiveCrossfade(restoreVolume = true)
         player.stop()
         player.clearMediaItems()
+    }
+
+    private fun cancelUpcomingPrefetch() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+    }
+
+    private fun scheduleUpcomingPrefetch() {
+        cancelUpcomingPrefetch()
+        if (!playerInitialized.value || isServiceDestroyed) return
+        if (!player.playWhenReady || player.playbackState != Player.STATE_READY) return
+        val activeAtSchedule = player.currentMediaItem?.mediaId ?: return
+
+        prefetchJob = scope.launch {
+            delay(1500L)
+            if (!isActive || !playerInitialized.value || isServiceDestroyed) return@launch
+            if (!player.playWhenReady || player.playbackState != Player.STATE_READY) return@launch
+            val currentId = player.currentMediaItem?.mediaId ?: return@launch
+            if (currentId != activeAtSchedule) return@launch
+
+            val nextIndex = player.nextMediaItemIndex
+            if (nextIndex == C.INDEX_UNSET || nextIndex !in 0 until player.mediaItemCount) return@launch
+            val nextItem = player.getMediaItemAt(nextIndex)
+            val nextId = nextItem.mediaId
+            val nextMeta = nextItem.metadata
+            val repeatMode = player.repeatMode
+            val durationMs = player.duration
+            val positionMs = player.currentPosition
+            val sleepStopping = UpcomingPrefetchPolicy.isSleepTimerStoppingBeforeTrackEnd(
+                isTimerActive = ::sleepTimer.isInitialized && sleepTimer.isActive,
+                pauseWhenSongEnd = ::sleepTimer.isInitialized && sleepTimer.pauseWhenSongEnd,
+                remainingTimerMs = if (::sleepTimer.isInitialized) sleepTimer.remainingTimeMs() else 0L,
+                trackDurationMs = durationMs,
+                trackPositionMs = positionMs,
+            )
+            val isGuest = ::listenTogetherManager.isInitialized &&
+                listenTogetherManager.isInRoom &&
+                (!listenTogetherManager.isHost || !listenTogetherManager.canControl.value)
+            val isCastingNow = castConnectionHandler?.isCasting?.value == true
+            val isDjBusy = djEngine.currentProbeMediaId() == nextId ||
+                secondaryPlayer?.currentMediaItem?.mediaId == nextId
+
+            val resolved = withContext(Dispatchers.IO) {
+                val dataSaverOn = dataStore.get(DataSaverEnabledKey, false)
+                val forceSelectedQuality = dataStore.get(ForceSelectedQualityKey, false)
+                val losslessOn = !forceSelectedQuality && dataStore.get(EnableTidalStreamingKey, false)
+                val tidalQualityPref = dataStore.get(TidalQualityKey).orEmpty()
+                val tidalUrlPref = dataStore.get(TidalInstanceUrlKey).orEmpty()
+                val qualitySnapshot = if (dataSaverOn) {
+                    AudioQuality.LOW
+                } else {
+                    dataStore.get(AudioQualityKey)?.let { value ->
+                        AudioQuality.entries.find { it.name == value }
+                    } ?: AudioQuality.AUTO
+                }
+                val ipSnapshot = dataStore.get(IpVersionKey)?.toEnum(IpVersion.AUTO) ?: IpVersion.AUTO
+                val isMetered = runCatching { connectivityManager.isActiveNetworkMetered }.getOrDefault(false)
+                val isOnline = isNetworkConnected.value
+                val isNextLocal = isLocalMediaId(nextId)
+                val nextDlState = if (isNextLocal) {
+                    null
+                } else {
+                    downloadUtil.downloads.value[nextId]?.state
+                        ?: if (!downloadUtil.downloadsLoaded.isCompleted) {
+                            runCatching {
+                                downloadUtil.downloadManager.downloadIndex.getDownload(nextId)?.state
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                }
+                val isNextDownloadActiveOrCompleted = !isNextLocal && (
+                    nextDlState == Download.STATE_DOWNLOADING ||
+                        nextDlState == Download.STATE_QUEUED ||
+                        nextDlState == Download.STATE_RESTARTING ||
+                        (nextDlState == Download.STATE_COMPLETED &&
+                            runCatching { downloadCache.isCached(nextId, 0, 1) }.getOrDefault(false))
+                    )
+                val forceStandard = forceStandardAudioMediaIds.contains(nextId) ||
+                    tidalFallbackToStandardMediaIds.contains(nextId)
+                val effKey = QualityChangeCachePolicy.resolveStreamCacheKey(
+                    mediaId = nextId,
+                    isDownloadCompleted = false,
+                    isOnlineOverride = false,
+                    losslessOn = losslessOn,
+                    forceStandard = forceStandard,
+                    audioQualityName = qualitySnapshot.name,
+                    bypassDownloadCache = true,
+                )
+                val existingPlayerCacheKeys = runCatching {
+                    playerCache.keys.filter { it.startsWith("$nextId#") }
+                }.getOrDefault(emptyList())
+                val hasDownloadEntry = nextDlState != null ||
+                    runCatching { downloadCache.getCachedBytes(nextId, 0L, Long.MAX_VALUE) > 0L }.getOrDefault(false)
+                val isAlreadyCachedInPlayer = !isNextLocal && QualityChangeCachePolicy.findPlayableCacheKey(
+                    mediaId = nextId,
+                    preferredKey = effKey,
+                    position = 0L,
+                    requestedLength = C.LENGTH_UNSET.toLong(),
+                    chunkLength = CHUNK_LENGTH,
+                    isOnline = true,
+                    allowLegacyPlainKey = !hasDownloadEntry,
+                    extraExistingKeys = existingPlayerCacheKeys,
+                    contentLengthForKey = { key ->
+                        ContentMetadata.getContentLength(playerCache.getContentMetadata(key))
+                    },
+                    isCachedAt = { key, pos, len ->
+                        playerCache.isCached(key, pos, len)
+                    },
+                ) != null
+                val nowMs = System.currentTimeMillis()
+                val hasValidCachedUrl = isAlreadyCachedInPlayer || songUrlCache.entries.any { (k, v) ->
+                    (k == effKey || k.startsWith("${effKey}_")) && v.expiresAtMs > nowMs + 60_000L
+                }
+
+                if (!UpcomingPrefetchPolicy.shouldPrefetch(
+                        currentMediaId = currentId,
+                        nextMediaId = nextId,
+                        repeatMode = repeatMode,
+                        isOnline = isOnline,
+                        isMetered = isMetered,
+                        dataSaverOn = dataSaverOn,
+                        isNextLocal = isNextLocal,
+                        isNextDownloadCompleted = isNextDownloadActiveOrCompleted,
+                        hasValidCachedUrl = hasValidCachedUrl,
+                        isSleepTimerStoppingBeforeEnd = sleepStopping,
+                        isListenTogetherGuest = isGuest,
+                        isCasting = isCastingNow,
+                        isProbedOrPreloadedByDj = isDjBusy,
+                    )
+                ) {
+                    return@withContext null
+                }
+
+                val snapshotBefore = UpcomingPrefetchPolicy.PrefetchSnapshot(
+                    networkGeneration = connectivityObserver.networkGeneration.value,
+                    ipVersion = ipSnapshot,
+                    audioQuality = qualitySnapshot,
+                    dataSaverOn = dataSaverOn,
+                    losslessOn = losslessOn,
+                    tidalQuality = tidalQualityPref,
+                    tidalInstanceUrl = tidalUrlPref,
+                )
+
+                val dbSong = if (nextMeta == null) runCatching { database.song(nextId).first() }.getOrNull() else null
+                val knownTitle = nextMeta?.title ?: dbSong?.song?.title
+                val knownArtist = nextMeta?.artists?.joinToString(", ") { it.name }
+                    ?: dbSong?.artists?.joinToString(", ") { it.name }
+                val knownDuration = nextMeta?.duration ?: dbSong?.song?.duration
+                val knownAlbum = nextMeta?.album?.title ?: dbSong?.album?.title
+
+                val playback = withTimeoutOrNull(20_000L) {
+                    YTPlayerUtils.playerResponseForPlayback(
+                        nextId,
+                        audioQuality = snapshotBefore.audioQuality,
+                        connectivityManager = connectivityManager,
+                        context = this@MusicService,
+                        forceStandardAudio = forceStandard,
+                        knownTitle = knownTitle,
+                        knownArtist = knownArtist,
+                        knownDuration = knownDuration,
+                        knownAlbum = knownAlbum,
+                    ).getOrNull()
+                } ?: return@withContext null
+
+                val dataSaverAfter = dataStore.get(DataSaverEnabledKey, false)
+                val qualityAfter = if (dataSaverAfter) {
+                    AudioQuality.LOW
+                } else {
+                    dataStore.get(AudioQualityKey)?.let { value ->
+                        AudioQuality.entries.find { it.name == value }
+                    } ?: AudioQuality.AUTO
+                }
+                val snapshotAfter = UpcomingPrefetchPolicy.PrefetchSnapshot(
+                    networkGeneration = connectivityObserver.networkGeneration.value,
+                    ipVersion = dataStore.get(IpVersionKey)?.toEnum(IpVersion.AUTO) ?: IpVersion.AUTO,
+                    audioQuality = qualityAfter,
+                    dataSaverOn = dataSaverAfter,
+                    losslessOn = !dataStore.get(ForceSelectedQualityKey, false) &&
+                        dataStore.get(EnableTidalStreamingKey, false),
+                    tidalQuality = dataStore.get(TidalQualityKey).orEmpty(),
+                    tidalInstanceUrl = dataStore.get(TidalInstanceUrlKey).orEmpty(),
+                )
+                if (!isActive || isServiceDestroyed ||
+                    !UpcomingPrefetchPolicy.isSnapshotStillValid(snapshotBefore, snapshotAfter)
+                ) {
+                    return@withContext null
+                }
+
+                val dlStateAfter = downloadUtil.downloads.value[nextId]?.state
+                    ?: if (!downloadUtil.downloadsLoaded.isCompleted) {
+                        runCatching {
+                            downloadUtil.downloadManager.downloadIndex.getDownload(nextId)?.state
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                val shouldSkipFormatOverwrite = dlStateAfter == Download.STATE_COMPLETED ||
+                    dlStateAfter == Download.STATE_DOWNLOADING ||
+                    dlStateAfter == Download.STATE_QUEUED ||
+                    dlStateAfter == Download.STATE_RESTARTING
+                val format = playback.format
+                if (!shouldSkipFormatOverwrite) {
+                    val newMimeType = format.mimeType.split(";")[0]
+                    val newCodecs = format.mimeType.split("codecs=").getOrNull(1)?.removeSurrounding("\"") ?: "mp3"
+                    val loudnessDb = playback.audioConfig?.loudnessDb
+                    val perceptualLoudnessDb = playback.audioConfig?.perceptualLoudnessDb
+                    try {
+                        val existingFormat = database.getFormatBlocking(nextId)
+                        val inheritedContentLength = if (existingFormat != null &&
+                            existingFormat.itag == format.itag &&
+                            existingFormat.mimeType == newMimeType
+                        ) {
+                            existingFormat.contentLength
+                        } else {
+                            0L
+                        }
+                        database.upsert(
+                            FormatEntity(
+                                id = nextId,
+                                itag = format.itag,
+                                mimeType = newMimeType,
+                                codecs = newCodecs,
+                                bitrate = format.bitrate,
+                                sampleRate = format.audioSampleRate,
+                                contentLength = format.contentLength ?: inheritedContentLength,
+                                loudnessDb = loudnessDb ?: existingFormat?.loudnessDb,
+                                perceptualLoudnessDb = perceptualLoudnessDb ?: existingFormat?.perceptualLoudnessDb,
+                                playbackUrl = playback.playbackTracking?.videostatsPlaybackUrl?.baseUrl
+                                    ?: existingFormat?.playbackUrl,
+                            )
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.tag(TAG).w(e, "Prefetch FormatEntity upsert failed for $nextId")
+                    }
+                }
+                Triple(playback, snapshotBefore, format)
+            } ?: return@launch
+
+            // Commit to songUrlCache and tidalFallbackToStandardMediaIds on Main thread so it is
+            // serialized with all Main-thread cancelUpcomingPrefetch() / songUrlCache.clear() calls.
+            if (!isActive || isServiceDestroyed || !playerInitialized.value) return@launch
+            val (playback, snapshotBefore, format) = resolved
+            if (connectivityObserver.networkGeneration.value != snapshotBefore.networkGeneration ||
+                ipVersion != snapshotBefore.ipVersion ||
+                audioQuality != snapshotBefore.audioQuality
+            ) {
+                return@launch
+            }
+            if (playback.isTidalStream) {
+                tidalFallbackToStandardMediaIds.remove(nextId)
+            } else if (snapshotBefore.losslessOn) {
+                tidalFallbackToStandardMediaIds.add(nextId)
+            }
+            val formatDiscriminator = QualityChangeCachePolicy.buildFormatDiscriminator(format.mimeType, format.itag)
+            val actualKey = QualityChangeCachePolicy.resolveActualStreamCacheKey(
+                mediaId = nextId,
+                isDownloadCompleted = false,
+                isOnlineOverride = false,
+                isTidalStream = playback.isTidalStream,
+                audioQualityName = snapshotBefore.audioQuality.name,
+                formatDiscriminator = formatDiscriminator,
+                bypassDownloadCache = true,
+            )
+            songUrlCache[actualKey] = CachedStreamUrl(
+                url = playback.streamUrl,
+                userAgent = playback.clientUserAgent,
+                expiresAtMs = System.currentTimeMillis() + (playback.streamExpiresInSeconds * 1000L),
+                isTidalStream = playback.isTidalStream,
+                bitrate = format.bitrate,
+            )
+            trimBoundedCollections()
+            Timber.tag(TAG).d("Prefetched upcoming stream URL for $nextId (key=$actualKey, tidal=${playback.isTidalStream})")
+        }
     }
 
     fun playNext(items: List<MediaItem>) {
@@ -3069,45 +3413,90 @@ class MusicService :
         player.prepare()
     }
 
+    private suspend fun liveCurrentSong(): com.convx.music.db.entities.Song? {
+        val (mediaId, metadata) = withContext(Dispatchers.Main) {
+            if (!playerInitialized.value || isServiceDestroyed) null to null
+            else player.currentMediaItem?.mediaId to player.currentMetadata
+        }
+        if (mediaId.isNullOrBlank()) return null
+        val isLocal = isLocalMediaId(mediaId)
+        return withContext(Dispatchers.IO) {
+            database.getSongByIdBlocking(mediaId) ?: run {
+                if (metadata != null) {
+                    try {
+                        database.insert(metadata) { it.copy(isLocal = isLocal) }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.tag(TAG).w(e, "Failed to insert liveCurrentSong metadata for $mediaId")
+                    }
+                    database.getSongByIdBlocking(mediaId)
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    private val songToggleMutex = kotlinx.coroutines.sync.Mutex()
+
     fun toggleLibrary() {
         scope.launch {
-            val songToToggle = currentSong.first()
-            songToToggle?.let {
-                val isInLibrary = it.song.inLibrary != null
-                val token = if (isInLibrary) it.song.libraryRemoveToken else it.song.libraryAddToken
-
-                // Call YouTube API with feedback token if available; skip duplicate toggleSongLibrary sync when token handled it
-                token?.let { feedbackToken ->
-                    YouTube.feedback(listOf(feedbackToken))
+            var feedbackTokenToSend: String? = null
+            songToggleMutex.withLock {
+                val songToToggle = liveCurrentSong() ?: return@withLock
+                val canSyncYouTube = !isLocalMediaId(songToToggle.id) && !songToToggle.song.isLocal
+                val isInLibrary = songToToggle.song.inLibrary != null
+                val token = if (canSyncYouTube) {
+                    if (isInLibrary) songToToggle.song.libraryRemoveToken else songToToggle.song.libraryAddToken
+                } else {
+                    null
                 }
+                feedbackTokenToSend = token
 
-                // Update local database
-                database.query {
-                    update(it.song.toggleLibrary(syncToYouTube = token == null))
+                // Update local database synchronously on IO under mutex so rapid taps never race
+                withContext(Dispatchers.IO) {
+                    database.update(songToToggle.song.toggleLibrary(syncToYouTube = canSyncYouTube && token == null))
                 }
-                currentMediaMetadata.value = player.currentMetadata
+                if (playerInitialized.value && !isServiceDestroyed) {
+                    currentMediaMetadata.value = player.currentMetadata
+                }
+            }
+            // Send YouTube feedback outside the mutex so network latency never blocks subsequent taps
+            feedbackTokenToSend?.let { token ->
+                withContext(Dispatchers.IO) {
+                    runCatching { YouTube.feedback(listOf(token)) }
+                }
             }
         }
     }
 
     fun toggleLike() {
         scope.launch {
-            val songToToggle = currentSong.first()
-            songToToggle?.let {
-                val toggled = it.song.localToggleLike()
+            var songToSync: SongEntity? = null
+            songToggleMutex.withLock {
+                val songToToggle = liveCurrentSong() ?: return@withLock
+                val canSyncYouTube = !isLocalMediaId(songToToggle.id) && !songToToggle.song.isLocal
+                val toggled = songToToggle.song.localToggleLike()
                 val song = if (toggled.liked && toggled.inLibrary == null) {
                     toggled.copy(inLibrary = LocalDateTime.now())
                 } else {
                     toggled
                 }
-                database.query {
-                    update(song)
-                    syncUtils.likeSong(song)
-                    // Auto-download on like is handled by DownloadUtil, which watches
-                    // the `liked` column — this hook only ever fired for the player's
-                    // own like button, never for the song/queue/selection menus.
+                withContext(Dispatchers.IO) {
+                    database.update(song)
                 }
-                currentMediaMetadata.value = player.currentMetadata
+                if (canSyncYouTube) {
+                    songToSync = song
+                }
+                if (playerInitialized.value && !isServiceDestroyed) {
+                    currentMediaMetadata.value = player.currentMetadata
+                }
+            }
+            songToSync?.let { song ->
+                withContext(Dispatchers.IO) {
+                    syncUtils.likeSong(song)
+                }
             }
         }
     }
@@ -3305,6 +3694,7 @@ class MusicService :
         reason: Int,
         isCrossfadeSwap: Boolean,
     ) {
+        cancelUpcomingPrefetch()
         val wasTempoGliding = isTempoGliding || tempoGlideJob?.isActive == true
         tempoGlideJob?.cancel()
         tempoGlideJob = null
@@ -3321,6 +3711,9 @@ class MusicService :
         forcedOfflineFallbackKeyByMediaId.keys.retainAll { it == transitionMediaId }
         val protectedIds = liveProtectedMediaIds()
         activeStreamNamespaceByMediaId.keys.retainAll { it in protectedIds }
+        forceStandardAudioMediaIds.retainAll { it in protectedIds }
+        losslessStallCount.keys.retainAll { it in protectedIds }
+        tidalFallbackToStandardMediaIds.retainAll { it in protectedIds }
         flushActiveSongHistory()
         activeSongId = mediaItem?.mediaId
         val releaseDisabledPreviousSong = isSongCacheDisabled &&
@@ -3541,9 +3934,11 @@ class MusicService :
                 Timber.tag(TAG).d("Playback successful for $mediaId, reset retry count")
             }
             scheduleCrossfade()
+            scheduleUpcomingPrefetch()
         }
 
         if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
+            cancelUpcomingPrefetch()
             scrobbleManager?.onSongStop()
             checkAndSubmitListenBrainzFinished()
         }
@@ -3557,6 +3952,7 @@ class MusicService :
         }
 
         if (!playWhenReady) {
+            cancelUpcomingPrefetch()
             beatAlignJob?.cancel()
             beatAlignJob = null
         }
@@ -3581,6 +3977,9 @@ class MusicService :
 
         if (playWhenReady) {
             setupLoudnessEnhancer()
+            if (player.playbackState == Player.STATE_READY) {
+                scheduleUpcomingPrefetch()
+            }
         }
     }
 
@@ -3709,6 +4108,7 @@ class MusicService :
         if (!isCrossfading && player.isPlaying) {
             scheduleCrossfade()
         }
+        scheduleUpcomingPrefetch()
     }
 
     override fun onRepeatModeChanged(repeatMode: Int) {
@@ -3727,6 +4127,11 @@ class MusicService :
         }
         if (!isCrossfading && player.isPlaying) {
             scheduleCrossfade()
+        }
+        if (repeatMode == REPEAT_MODE_ONE) {
+            cancelUpcomingPrefetch()
+        } else {
+            scheduleUpcomingPrefetch()
         }
     }
 
@@ -5560,14 +5965,6 @@ class MusicService :
                 ).build()
         }
 
-    override fun onPlaybackStatsReady(
-        eventTime: AnalyticsListener.EventTime,
-        playbackStats: PlaybackStats,
-    ) {
-        // Track history, playTime, and YouTube.registerPlayback are recorded exclusively
-        // by recordHistoryForActiveSong / flushActiveSongHistory to prevent double-counting.
-    }
-
     // ExoPlayer state must be read on its application thread (main), so only the
     // file IO goes to the worker; the single worker serializes saves so a newer
     // snapshot can't be overwritten by an older one.
@@ -5713,6 +6110,9 @@ class MusicService :
         recoveredSongIds.clear()
         activeStreamNamespaceByMediaId.clear()
         forcedOfflineFallbackKeyByMediaId.clear()
+        forceStandardAudioMediaIds.clear()
+        losslessStallCount.clear()
+        tidalFallbackToStandardMediaIds.clear()
         protectedDisabledCacheMediaId = null
         pendingInternalPauses = 0
         syncEvictorProtectedMediaIds()
@@ -5721,6 +6121,7 @@ class MusicService :
         startupQueueRestoreJob = null
         playQueueJob?.cancel()
         playQueueJob = null
+        cancelUpcomingPrefetch()
         crossfadeGeneration++
         crossfadeTriggerJob?.cancel()
         crossfadeJob?.cancel()
@@ -6702,6 +7103,13 @@ class MusicService :
         currentFadeInGain = 0f
         currentFadeOutGain = 1f
         syncEvictorProtectedMediaIds()
+        val protectedAfterFade = liveProtectedMediaIds()
+        if (outgoingMediaId != null && outgoingMediaId !in protectedAfterFade) {
+            activeStreamNamespaceByMediaId.remove(outgoingMediaId)
+            forceStandardAudioMediaIds.remove(outgoingMediaId)
+            losslessStallCount.remove(outgoingMediaId)
+            tidalFallbackToStandardMediaIds.remove(outgoingMediaId)
+        }
         if (isSongCacheDisabled) {
             val gen = cachePolicyGeneration.get()
             cachePolicyScope.launch {

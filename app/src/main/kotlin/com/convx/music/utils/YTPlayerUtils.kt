@@ -92,6 +92,13 @@ object YTPlayerUtils {
     private const val TAG = "YTPlayerUtils"
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(okhttp3.ConnectionPool(16, 5, java.util.concurrent.TimeUnit.MINUTES))
+        .dispatcher(
+            okhttp3.Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            }
+        )
         .dns(object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
                 val addresses = Dns.SYSTEM.lookup(hostname)
@@ -120,6 +127,36 @@ object YTPlayerUtils {
         }
         .connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * Derives an [OkHttpClient] sharing [httpClient]'s [okhttp3.ConnectionPool], [okhttp3.Dispatcher],
+     * [Dns] (when [ipVersionProvider] is null, enabling full TCP/TLS connection reuse across clients),
+     * proxy selector, and proxy authenticator while customizing timeouts.
+     */
+    fun deriveHttpClient(
+        ipVersionProvider: (() -> IpVersion)? = null,
+        connectTimeoutSec: Long,
+        readTimeoutSec: Long,
+        writeTimeoutSec: Long,
+    ): OkHttpClient = httpClient.newBuilder()
+        .apply {
+            if (ipVersionProvider != null) {
+                dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        val addresses = Dns.SYSTEM.lookup(hostname)
+                        return when (ipVersionProvider()) {
+                            IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
+                            IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
+                            IpVersion.AUTO -> addresses
+                        }
+                    }
+                })
+            }
+        }
+        .connectTimeout(connectTimeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(readTimeoutSec, java.util.concurrent.TimeUnit.SECONDS)
+        .writeTimeout(writeTimeoutSec, java.util.concurrent.TimeUnit.SECONDS)
         .build()
 
     fun evictConnectionPool() {

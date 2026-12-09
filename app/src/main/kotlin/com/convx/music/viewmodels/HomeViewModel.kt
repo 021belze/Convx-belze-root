@@ -702,21 +702,23 @@ class HomeViewModel @Inject constructor(
 
     private suspend fun load(isLocalOnly: Boolean = localOnlyMode.value) {
         isLoading.value = true
+        try {
+            // Local-only mode never touches the network — the Room flows above already
+            // feed Home, so the only thing left to fetch is the folder index.
+            if (isLocalOnly) {
+                localFolders.value = runCatching { LocalFolderIndex.load(context) }.getOrDefault(emptyList())
+                return
+            }
 
-        // Local-only mode never touches the network — the Room flows above already
-        // feed Home, so the only thing left to fetch is the folder index.
-        if (isLocalOnly) {
-            localFolders.value = runCatching { LocalFolderIndex.load(context) }.getOrDefault(emptyList())
+            // Phase 1: Local DB only — UI renders immediately after this
+            loadLocalDataPhase()
             isLoading.value = false
-            return
+
+            // Phase 2: All network sections in parallel — streams in progressively
+            loadNetworkDataPhase()
+        } finally {
+            isLoading.value = false
         }
-
-        // Phase 1: Local DB only — UI renders immediately after this
-        loadLocalDataPhase()
-        isLoading.value = false
-
-        // Phase 2: All network sections in parallel — streams in progressively
-        loadNetworkDataPhase()
     }
 
     /** Pull-to-refresh in local-only mode rescans the device instead of the network. */
@@ -726,31 +728,64 @@ class HomeViewModel @Inject constructor(
     }
 
     private val _isLoadingMore = MutableStateFlow(false)
+    private var loadMoreJob: Job? = null
+    private var consecutiveEmptyContinuationPages = 0
+
     fun loadMoreYouTubeItems(continuation: String?) {
-        if (continuation == null || _isLoadingMore.value) return
-        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
-        val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
+        if (continuation.isNullOrBlank() || !_isLoadingMore.compareAndSet(false, true)) return
 
-        viewModelScope.launch(Dispatchers.IO) {
-            _isLoadingMore.value = true
-            val nextSections = YouTube.home(continuation).getOrNull() ?: run {
-                _isLoadingMore.value = false
-                return@launch
-            }
+        loadMoreJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
+                val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
 
-            homePage.value = nextSections.copy(
-                chips = homePage.value?.chips,
-                sections = (homePage.value?.sections.orEmpty() + nextSections.sections).mapNotNull { section ->
-                    val filteredItems = section.items.filterExplicit(hideExplicit).filterVideoSongs(hideVideoSongs).filterYoutubeShorts(hideYoutubeShorts)
+                val nextSections = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                    YouTube.home(continuation).getOrNull()
+                }
+                val currentPage = homePage.value
+                if (currentPage?.continuation != continuation) {
+                    return@launch
+                }
+                if (nextSections == null) {
+                    homePage.value = currentPage.copy(continuation = null)
+                    consecutiveEmptyContinuationPages = 0
+                    return@launch
+                }
+
+                val filteredNewSections = nextSections.sections.mapNotNull { section ->
+                    val filteredItems = section.items
+                        .filterExplicit(hideExplicit)
+                        .filterVideoSongs(hideVideoSongs)
+                        .filterYoutubeShorts(hideYoutubeShorts)
                     if (filteredItems.isEmpty()) null else section.copy(items = filteredItems)
                 }
-            )
-            _isLoadingMore.value = false
+                if (filteredNewSections.isEmpty()) {
+                    consecutiveEmptyContinuationPages++
+                } else {
+                    consecutiveEmptyContinuationPages = 0
+                }
+                val nextContinuation = resolveNextHomeContinuation(
+                    requestedToken = continuation,
+                    responseToken = nextSections.continuation,
+                    filteredNewSectionCount = filteredNewSections.size,
+                    consecutiveEmptyPages = consecutiveEmptyContinuationPages,
+                )
+                homePage.value = nextSections.copy(
+                    chips = currentPage.chips,
+                    sections = currentPage.sections + filteredNewSections,
+                    continuation = nextContinuation,
+                )
+            } finally {
+                _isLoadingMore.value = false
+            }
         }
     }
 
     fun toggleChip(chip: HomePage.Chip?) {
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        consecutiveEmptyContinuationPages = 0
         chipJob?.cancel()
         chipJob = null
         if (chip == null || chip == selectedChip.value && previousHomePage.value != null) {
@@ -802,11 +837,19 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refresh() {
-        if (isRefreshing.value) return
+        if (!isRefreshing.compareAndSet(false, true)) return
+        loadMoreJob?.cancel()
+        loadMoreJob = null
+        consecutiveEmptyContinuationPages = 0
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                isRefreshing.value = true
-                if (localOnlyMode.value) rescanLocal() else load()
+                if (localOnlyMode.value) {
+                    rescanLocal()
+                } else {
+                    kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                        load()
+                    }
+                }
             } finally {
                 isRefreshing.value = false
             }
@@ -913,3 +956,16 @@ class HomeViewModel @Inject constructor(
         }
     }
 }
+
+internal fun resolveNextHomeContinuation(
+    requestedToken: String,
+    responseToken: String?,
+    filteredNewSectionCount: Int,
+    consecutiveEmptyPages: Int = if (filteredNewSectionCount <= 0) 2 else 0,
+): String? {
+    if (responseToken.isNullOrBlank()) return null
+    if (responseToken == requestedToken) return null
+    if (filteredNewSectionCount <= 0 && consecutiveEmptyPages >= 2) return null
+    return responseToken
+}
+

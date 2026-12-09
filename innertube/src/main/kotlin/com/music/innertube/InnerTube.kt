@@ -234,16 +234,13 @@ class InnerTube {
     }
 
     /**
-     * Simple retry wrapper for transient IO errors (socket aborts, timeouts) and
+     * Simple retry wrapper for transient non-timeout IO errors (socket resets/EOF) and
      * for 429/5xx HTTP responses (rate-limited or a momentary server hiccup —
      * expectSuccess = true makes Ktor throw ResponseException for these instead
-     * of IOException). Other 4xx (400/401/403/404...) are not retried — retrying
-     * a genuine client error just wastes attempts. Retries up to [maxAttempts]
-     * times with exponential backoff, honoring a Retry-After header if the
-     * server sent one. Cancellation is respected since [delay] throws if the
-     * coroutine is cancelled.
+     * of IOException). Request/connect/socket timeouts fail fast so a single stalled
+     * client does not exceed outer playback/download timeouts.
      */
-    private suspend fun <T> withRetry(
+    internal suspend fun <T> withRetry(
         maxAttempts: Int = 3,
         initialDelay: Long = 500L,
         factor: Double = 2.0,
@@ -254,6 +251,12 @@ class InnerTube {
         while (true) {
             try {
                 return block()
+            } catch (e: io.ktor.client.plugins.HttpRequestTimeoutException) {
+                throw e
+            } catch (e: io.ktor.client.network.sockets.ConnectTimeoutException) {
+                throw e
+            } catch (e: java.net.SocketTimeoutException) {
+                throw e
             } catch (e: IOException) {
                 attempt++
                 if (attempt >= maxAttempts) throw e

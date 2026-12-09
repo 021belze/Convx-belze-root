@@ -189,34 +189,57 @@ class BackupRestoreViewModel @Inject constructor(
                     stagedSettings.copyTo(targetSettings, overwrite = true)
                 }
 
-                if (hasDb) {
-                    Timber.tag("RESTORE").i("Restoring DB")
-                    val dbPath = database.openHelper.writableDatabase.path
-                    runCatching { database.checkpoint() }
-                    database.close()
-                    com.convx.music.db.clearArtistIdCache()
-                    if (dbPath != null) {
-                        File("$dbPath-wal").delete()
-                        File("$dbPath-shm").delete()
-                        stagedDb.copyTo(File(dbPath), overwrite = true)
+                var databaseClosed = false
+                try {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        if (hasDb) {
+                            Timber.tag("RESTORE").i("Restoring DB")
+                            val dbPath = database.openHelper.writableDatabase.path
+                            runCatching { database.checkpoint() }
+                            com.convx.music.utils.CrashHandler.isRestoringDatabase = true
+                            database.close()
+                            databaseClosed = true
+                            com.convx.music.db.clearArtistIdCache()
+                            if (dbPath != null) {
+                                File("$dbPath-wal").delete()
+                                File("$dbPath-shm").delete()
+                                stagedDb.copyTo(File(dbPath), overwrite = true)
+                            }
+                        }
+
+                        stagedBgFiles.forEach { stagedBg ->
+                            stagedBg.copyTo(appContext.filesDir.resolve(stagedBg.name), overwrite = true)
+                        }
+
+                        appContext.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
+                        appContext.filesDir.resolve(PERSISTENT_AUTOMIX_FILE).delete()
+                        appContext.filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).delete()
+                        runCatching { stagingDir.deleteRecursively() }
+                        appContext.startActivity(
+                            Intent(appContext, MainActivity::class.java).addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                            )
+                        )
+                        exitProcess(0)
                     }
-                }
-
-                stagedBgFiles.forEach { stagedBg ->
-                    stagedBg.copyTo(appContext.filesDir.resolve(stagedBg.name), overwrite = true)
-                }
-
-                appContext.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
-                appContext.filesDir.resolve(PERSISTENT_AUTOMIX_FILE).delete()
-                appContext.filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).delete()
-                runCatching { stagingDir.deleteRecursively() }
-                withContext(Dispatchers.Main) {
-                    context.startActivity(
-                        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                    exitProcess(0)
+                } catch (t: Throwable) {
+                    if (databaseClosed) {
+                        // DB singleton & executors are irreversibly closed; restart cleanly so
+                        // the app never continues running with a dead database.
+                        runCatching {
+                            appContext.startActivity(
+                                Intent(appContext, MainActivity::class.java).addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                                )
+                            )
+                        }
+                        exitProcess(0)
+                    }
+                    com.convx.music.utils.CrashHandler.isRestoringDatabase = false
+                    throw t
                 }
             } catch (e: Exception) {
+                com.convx.music.utils.CrashHandler.isRestoringDatabase = false
                 reportException(e)
                 Timber.tag("RESTORE").e(e, "Restore failed")
                 withContext(Dispatchers.Main) {

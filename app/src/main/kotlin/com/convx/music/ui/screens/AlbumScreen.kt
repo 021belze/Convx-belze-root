@@ -187,6 +187,8 @@ fun AlbumScreen(
 
     val playlistId by viewModel.playlistId.collectAsState()
     val albumWithSongs by viewModel.albumWithSongs.collectAsState()
+    val isAlbumLoading by viewModel.isLoading.collectAsState()
+    val albumLoadErrorRes by viewModel.loadErrorRes.collectAsState()
     val otherVersions by viewModel.otherVersions.collectAsState()
     val releasesForYou by viewModel.releasesForYou.collectAsState()
     val description by viewModel.description.collectAsState()
@@ -1014,7 +1016,23 @@ fun AlbumScreen(
                         .padding(32.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    ContainedLoadingIndicator()
+                    if (isAlbumLoading || (albumWithSongs == null && albumLoadErrorRes == null)) {
+                        ContainedLoadingIndicator()
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = stringResource(albumLoadErrorRes ?: R.string.error_unknown),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            androidx.compose.material3.Button(onClick = { viewModel.refresh() }) {
+                                Text(text = stringResource(R.string.retry))
+                            }
+                        }
+                    }
                 }
             }
         }

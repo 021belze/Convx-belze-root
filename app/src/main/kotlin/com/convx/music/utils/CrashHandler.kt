@@ -24,6 +24,11 @@ class CrashHandler private constructor(
         Thread.getDefaultUncaughtExceptionHandler()
 
     override fun uncaughtException(thread: Thread, throwable: Throwable) {
+        val isMainThread = thread === Looper.getMainLooper().thread
+        if (shouldSuppressCrashActivity(isRestoringDatabase, isMainThread)) {
+            Timber.tag("CrashHandler").w(throwable, "Suppressing CrashActivity on background thread during active database restore")
+            return
+        }
         // media3's MediaNotificationManager calls the platform's (final,
         // un-overridable) Service.startForeground() directly and
         // asynchronously — a posted Handler callback, not on a frame app
@@ -86,6 +91,14 @@ class CrashHandler private constructor(
 
     companion object {
         const val EXTRA_CRASH_LOG = "crash_log"
+
+        @Volatile
+        var isRestoringDatabase: Boolean = false
+
+        internal fun shouldSuppressCrashActivity(
+            isRestoring: Boolean,
+            isMainThread: Boolean,
+        ): Boolean = isRestoring && !isMainThread
 
         fun install(context: Context) {
             val handler = CrashHandler(context.applicationContext)

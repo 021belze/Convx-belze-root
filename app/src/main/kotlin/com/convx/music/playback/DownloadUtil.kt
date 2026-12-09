@@ -19,21 +19,15 @@ import androidx.media3.common.util.Util
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
-import com.music.innertube.YouTube
 import com.convx.music.constants.AudioQuality
 import com.convx.music.constants.DownloadQualityKey
 import com.convx.music.constants.IpVersionKey
 import com.music.innertube.models.IpVersion
-import okhttp3.Dns
-import java.net.InetAddress
-import java.net.Inet4Address
-import java.net.Inet6Address
 import com.convx.music.db.MusicDatabase
 import com.convx.music.db.entities.FormatEntity
 import com.convx.music.db.entities.SongEntity
@@ -67,7 +61,6 @@ import java.util.Locale
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
 import java.time.LocalDateTime
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -183,42 +176,12 @@ constructor(
 
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
-            OkHttpDataSource.Factory(
-                OkHttpClient.Builder()
-                    .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                    .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                    .dns(object : Dns {
-                        override fun lookup(hostname: String): List<InetAddress> {
-                            val addresses = Dns.SYSTEM.lookup(hostname)
-                            return when (this@DownloadUtil.ipVersion) {
-                                IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
-                                IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
-                                IpVersion.AUTO -> addresses
-                            }
-                        }
-                    })
-                    .proxySelector(object : java.net.ProxySelector() {
-                        override fun select(uri: java.net.URI?): List<java.net.Proxy> =
-                            listOf(YouTube.proxy ?: java.net.Proxy.NO_PROXY)
-
-                        override fun connectFailed(
-                            uri: java.net.URI?,
-                            sa: java.net.SocketAddress?,
-                            ioe: java.io.IOException?,
-                        ) {}
-                    })
-                    .proxyAuthenticator { _, response ->
-                        if (response.request.header("Proxy-Authorization") != null) {
-                            return@proxyAuthenticator null
-                        }
-                        YouTube.proxyAuth?.let { auth ->
-                            response.request.newBuilder()
-                                .header("Proxy-Authorization", auth)
-                                .build()
-                        }
-                    }
-                    .build(),
+            RangedUpstreamDataSource.Factory(
+                callFactory = YTPlayerUtils.deriveHttpClient(
+                    connectTimeoutSec = 20L,
+                    readTimeoutSec = 30L,
+                    writeTimeoutSec = 30L,
+                ),
             ),
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")

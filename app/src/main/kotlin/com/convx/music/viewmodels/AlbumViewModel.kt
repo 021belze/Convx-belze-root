@@ -42,6 +42,9 @@ constructor(
     var releasesForYou = MutableStateFlow<List<AlbumItem>>(emptyList())
     var description = MutableStateFlow<String?>(null)
     var descriptionRuns = MutableStateFlow<List<com.music.innertube.models.Run>?>(null)
+    val isLoading = MutableStateFlow(true)
+    val loadErrorRes = MutableStateFlow<Int?>(null)
+    private var refreshJob: kotlinx.coroutines.Job? = null
 
     init {
         refresh()
@@ -49,17 +52,27 @@ constructor(
 
     /** Re-fetches the album page. Bound to the pull-to-refresh gesture. */
     fun refresh() {
-        viewModelScope.launch {
-            val album = database.album(albumId).first()
-            if (album?.description != null) {
-                description.value = album.description
-            }
-            if (album?.album?.isLocal == true) {
-                return@launch
-            }
-            YouTube
-                .album(albumId)
-                .onSuccess {
+        refreshJob?.cancel()
+        var currentJob: kotlinx.coroutines.Job? = null
+        currentJob = viewModelScope.launch {
+            isLoading.value = true
+            loadErrorRes.value = null
+            try {
+                val album = database.album(albumId).first()
+                if (album?.description != null) {
+                    description.value = album.description
+                }
+                if (album?.album?.isLocal == true) {
+                    return@launch
+                }
+                val result = kotlinx.coroutines.withTimeoutOrNull(25_000L) {
+                    YouTube.album(albumId)
+                }
+                if (result == null) {
+                    loadErrorRes.value = com.convx.music.R.string.error_timeout
+                    return@launch
+                }
+                result.onSuccess {
                     playlistId.value = it.album.playlistId
                     otherVersions.value = it.otherVersions
                     releasesForYou.value = it.releasesForYou
@@ -67,11 +80,13 @@ constructor(
                         description.value = it.description
                     }
                     descriptionRuns.value = it.descriptionRuns
-                    database.transaction {
-                        if (album == null) {
-                            insert(it)
-                        } else {
-                            update(album.album, it, album.artists)
+                    kotlinx.coroutines.withContext(Dispatchers.IO) {
+                        database.withTransaction {
+                            if (album == null) {
+                                insert(it)
+                            } else {
+                                update(album.album, it, album.artists)
+                            }
                         }
                     }
 
@@ -92,10 +107,10 @@ constructor(
                             }
                         }
                     }
-                    
+
                     if (description.value == null && descriptionRuns.value == null) {
                         viewModelScope.launch(Dispatchers.IO) {
-                            val artistName = album?.artists?.firstOrNull()?.name 
+                            val artistName = album?.artists?.firstOrNull()?.name
                                 ?: database.albumWithSongs(albumId).first()?.artists?.firstOrNull()?.name
                             val wikiDescription = Wikipedia.fetchAlbumInfo(it.album.title, artistName)
                             if (wikiDescription != null) {
@@ -121,6 +136,7 @@ constructor(
                         }
                     }
                 }.onFailure {
+                    loadErrorRes.value = com.convx.music.R.string.error_unknown
                     reportException(it)
                     if (it.message?.contains("NOT_FOUND") == true) {
                         val albumToDelete = album?.album
@@ -131,6 +147,12 @@ constructor(
                         }
                     }
                 }
+            } finally {
+                if (refreshJob === currentJob) {
+                    isLoading.value = false
+                }
+            }
         }
+        refreshJob = currentJob
     }
 }
