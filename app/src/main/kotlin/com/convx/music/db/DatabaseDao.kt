@@ -2090,6 +2090,9 @@ interface DatabaseDao {
     @Upsert
     fun upsert(song: SongEntity)
 
+    @Query("UPDATE song SET romanizeLyrics = :romanize WHERE id = :songId")
+    fun updateSongRomanizeLyrics(songId: String, romanize: Boolean)
+
     @Delete
     fun delete(song: SongEntity)
 

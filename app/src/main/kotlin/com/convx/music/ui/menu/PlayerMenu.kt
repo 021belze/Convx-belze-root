@@ -96,6 +96,9 @@ import com.convx.music.listentogether.MAX_ROOM_CODE_LENGTH
 import com.convx.music.listentogether.MIN_ROOM_CODE_LENGTH
 import com.convx.music.models.MediaMetadata
 import com.convx.music.playback.ExoDownloadService
+import com.convx.music.playback.pitchToSemitones
+import com.convx.music.playback.sanitizePlaybackSpeed
+import com.convx.music.playback.semitonesToPitch
 import com.convx.music.ui.component.BottomSheetState
 import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.ListDialog
@@ -132,14 +135,8 @@ fun PlayerMenu(
     val playerConnection = LocalPlayerConnection.current ?: return
     val playerVolume = playerConnection.service.playerVolume.collectAsState()
     
-    // Cast state for volume control - safely access castConnectionHandler to prevent crashes
-    val castHandler = remember(playerConnection) {
-        try {
-            playerConnection.service.castConnectionHandler
-        } catch (e: Exception) {
-            null
-        }
-    }
+    // Cast state for volume control - reactively observe castConnectionHandlerFlow
+    val castHandler by playerConnection.service.castConnectionHandlerFlow.collectAsState()
     val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
     val castVolume by castHandler?.castVolume?.collectAsState() ?: remember { mutableFloatStateOf(1f) }
     val castDeviceName by castHandler?.castDeviceName?.collectAsState() ?: remember { mutableStateOf<String?>(null) }
@@ -409,10 +406,7 @@ fun PlayerMenu(
                                 )
                             },
                             onClick = {
-                                val player = playerConnection.player
-                                player.seekTo(0)
-                                player.prepare()
-                                player.play()
+                                playerConnection.retryCurrentStream()
                                 onDismiss()
                             }
                         )
@@ -939,18 +933,31 @@ fun PlayerMenu(
 @Composable
 fun TempoPitchDialog(onDismiss: () -> Unit) {
     val playerConnection = LocalPlayerConnection.current ?: return
+    val listenTogetherManager = com.convx.music.LocalListenTogetherManager.current
+    val listenTogetherRole by listenTogetherManager?.role?.collectAsState(
+        initial = com.convx.music.listentogether.RoomRole.NONE
+    ) ?: remember { mutableStateOf(com.convx.music.listentogether.RoomRole.NONE) }
+    val isInRoom = listenTogetherRole != com.convx.music.listentogether.RoomRole.NONE
+    val currentParams by playerConnection.userPlaybackParameters.collectAsState()
+
     var tempo by remember {
-        mutableFloatStateOf(playerConnection.player.playbackParameters.speed)
+        mutableFloatStateOf(sanitizePlaybackSpeed(currentParams.speed))
     }
     var transposeValue by remember {
-        mutableIntStateOf(round(12 * log2(playerConnection.player.playbackParameters.pitch)).toInt())
+        mutableIntStateOf(pitchToSemitones(currentParams.pitch))
     }
-    val updatePlaybackParameters = {
-        playerConnection.player.playbackParameters =
-            PlaybackParameters(tempo, 2f.pow(transposeValue.toFloat() / 12))
+
+    LaunchedEffect(currentParams) {
+        tempo = sanitizePlaybackSpeed(currentParams.speed)
+        transposeValue = pitchToSemitones(currentParams.pitch)
     }
-    val listenTogetherManager = com.convx.music.LocalListenTogetherManager.current
-    val isInRoom = listenTogetherManager?.isInRoom ?: false
+
+    val tempoValues = remember { (0..35).map { round((0.25f + it * 0.05f) * 100) / 100 } }
+    val pitchValues = remember { (-12..12).toList() }
+
+    val updatePlaybackParameters = { nextTempo: Float, nextTranspose: Int ->
+        playerConnection.setUserPlaybackParameters(nextTempo, semitonesToPitch(nextTranspose))
+    }
 
     DefaultDialog(
         onDismiss = onDismiss,
@@ -960,9 +967,10 @@ fun TempoPitchDialog(onDismiss: () -> Unit) {
         buttons = {
             TextButton(
                 onClick = {
-                    tempo = 1f
+                    val resetTempo = if (isInRoom) sanitizePlaybackSpeed(currentParams.speed) else 1f
+                    tempo = resetTempo
                     transposeValue = 0
-                    updatePlaybackParameters()
+                    updatePlaybackParameters(resetTempo, 0)
                 },
             ) {
                 Text(stringResource(R.string.reset))
@@ -978,10 +986,10 @@ fun TempoPitchDialog(onDismiss: () -> Unit) {
             ValueAdjuster(
                 icon = R.drawable.speed,
                 currentValue = tempo,
-                values = (0..35).map { round((0.25f + it * 0.05f) * 100) / 100 },
+                values = tempoValues,
                 onValueUpdate = {
                     tempo = it
-                    updatePlaybackParameters()
+                    updatePlaybackParameters(it, transposeValue)
                 },
                 valueText = { "x$it" },
                 modifier = Modifier.padding(bottom = 12.dp),
@@ -990,10 +998,10 @@ fun TempoPitchDialog(onDismiss: () -> Unit) {
         ValueAdjuster(
             icon = R.drawable.discover_tune,
             currentValue = transposeValue,
-            values = (-12..12).toList(),
+            values = pitchValues,
             onValueUpdate = {
                 transposeValue = it
-                updatePlaybackParameters()
+                updatePlaybackParameters(tempo, it)
             },
             valueText = { "${if (it > 0) "+" else ""}$it" },
         )
@@ -1245,7 +1253,7 @@ fun ListenTogetherDialog(
                             selectedUserForMenu?.let { userId ->
                                 selectedUsername?.let { username ->
                                     listenTogetherManager.blockUser(username)
-                                    listenTogetherManager.kickUser(userId, R.string.user_blocked_by_host.toString())
+                                    listenTogetherManager.kickUser(userId, context.getString(R.string.user_blocked_by_host))
                                 }
                             }
                             selectedUserForMenu = null

@@ -607,14 +607,8 @@ fun BottomSheetPlayer(
     val canControlTogether = listenTogetherManager?.canControl?.collectAsStateWithLifecycle(initialValue = true)
     val isListenTogetherGuest = canControlTogether?.value == false
     
-    // Cast state - safely access castConnectionHandler to prevent crashes during service lifecycle changes
-    val castHandler = remember(playerConnection) {
-        try {
-            playerConnection.service.castConnectionHandler
-        } catch (e: Exception) {
-            null
-        }
-    }
+    // Cast state - reactively observe castConnectionHandlerFlow
+    val castHandler by playerConnection.service.castConnectionHandlerFlow.collectAsStateWithLifecycle()
     val isCasting by castHandler?.isCasting?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val castPosition by castHandler?.castPosition?.collectAsStateWithLifecycle() ?: remember { mutableLongStateOf(0L) }
     val castDuration by castHandler?.castDuration?.collectAsStateWithLifecycle() ?: remember { mutableLongStateOf(0L) }
@@ -1789,9 +1783,7 @@ fun BottomSheetPlayer(
             }
         },
         onDismiss = {
-            playerConnection.service.clearAutomix()
-            playerConnection.player.stop()
-            playerConnection.player.clearMediaItems()
+            playerConnection.service.dismissPlaybackSession()
         },
         collapsedContent = {
             if (useAppleMusicPlayer) {
@@ -2078,15 +2070,22 @@ fun BottomSheetPlayer(
 
                     val middleShape = RoundedCornerShape(3.dp)
 
+                    val isLocalTrack = remember(mediaMetadata?.id, currentSong?.song?.isLocal) {
+                        currentSong?.song?.isLocal == true || mediaMetadata?.id?.let { id ->
+                            id.startsWith("content://") || id.startsWith("file://") || id.startsWith("/")
+                        } == true
+                    }
+
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (!isLocalTrack) {
                         FilledIconButton(
                             onClick = {
                                 mediaMetadata?.let { meta ->
                                     when (download?.state) {
-                                        Download.STATE_COMPLETED, Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
+                                        Download.STATE_COMPLETED, Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
                                             DownloadService.sendRemoveDownload(
                                                 context,
                                                 ExoDownloadService::class.java,
@@ -2129,7 +2128,7 @@ fun BottomSheetPlayer(
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
-                                Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
+                                Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
                                     CircularWavyProgressIndicator(
                                         modifier = Modifier.size(24.dp),
                                     )
@@ -2142,6 +2141,7 @@ fun BottomSheetPlayer(
                                     )
                                 }
                             }
+                        }
                         }
 
                         if (showInlineLyrics) {
@@ -2253,12 +2253,18 @@ fun BottomSheetPlayer(
                         LocalAppBackdrop provides playerBackdrop,
                         LocalBackdropLoopBucket provides if (videoCanvasActive) loopBucketProvider else null,
                     ) {
-                    if (!showInlineLyrics) {
+                    val isClassicLocalTrack = remember(mediaMetadata.id, currentSong?.song?.isLocal) {
+                        currentSong?.song?.isLocal == true ||
+                            mediaMetadata.id.startsWith("content://") ||
+                            mediaMetadata.id.startsWith("file://") ||
+                            mediaMetadata.id.startsWith("/")
+                    }
+                    if (!showInlineLyrics && !isClassicLocalTrack) {
                         GlassCircleButton(
                             onClick = {
                                 mediaMetadata.let { meta ->
                                     when (download?.state) {
-                                        Download.STATE_COMPLETED, Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
+                                        Download.STATE_COMPLETED, Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
                                             DownloadService.sendRemoveDownload(
                                                 context,
                                                 ExoDownloadService::class.java,
@@ -2296,7 +2302,7 @@ fun BottomSheetPlayer(
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
-                                Download.STATE_QUEUED, Download.STATE_DOWNLOADING -> {
+                                Download.STATE_QUEUED, Download.STATE_DOWNLOADING, Download.STATE_RESTARTING -> {
                                     CircularWavyProgressIndicator(
                                         modifier = Modifier.size(24.dp),
                                     )
@@ -2912,9 +2918,6 @@ fun BottomSheetPlayer(
                                         } else {
                                             castHandler?.play()
                                         }
-                                    } else if (playbackState == STATE_ENDED) {
-                                        playerConnection.player.seekTo(0, 0)
-                                        playerConnection.player.playWhenReady = true
                                     } else {
                                         playerConnection.togglePlayPause()
                                     }
@@ -3047,11 +3050,8 @@ fun BottomSheetPlayer(
                                             } else {
                                                 castHandler?.play()
                                             }
-                                        } else if (playbackState == STATE_ENDED) {
-                                            playerConnection.player.seekTo(0, 0)
-                                            playerConnection.player.playWhenReady = true
                                         } else {
-                                            playerConnection.player.togglePlayPause()
+                                            playerConnection.togglePlayPause()
                                         }
                                     },
                             ) {
@@ -3127,6 +3127,19 @@ fun BottomSheetPlayer(
                             // Use a coroutine to update system volume to avoid UI blocking on fast swipes
                             val scope = rememberCoroutineScope()
                             
+                            val volumeDispatchChannel = remember {
+                                kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.CONFLATED)
+                            }
+                            LaunchedEffect(audioManager) {
+                                for (step in volumeDispatchChannel) {
+                                    kotlinx.coroutines.withContext(Dispatchers.Default) {
+                                        try {
+                                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0)
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+
                             LaunchedEffect(systemVolume) {
                                 if (!isVolumeActive) {
                                     dragVolume = systemVolume
@@ -3184,11 +3197,7 @@ fun BottomSheetPlayer(
                                         val newStep = (newVolume * maxSystemVolume).roundToInt().coerceIn(0, maxSystemVolume.toInt())
                                         if (newStep != lastDispatchedStep) {
                                             lastDispatchedStep = newStep
-                                            scope.launch(Dispatchers.Default) {
-                                                try {
-                                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newStep, 0)
-                                                } catch (_: Exception) {}
-                                            }
+                                            volumeDispatchChannel.trySend(newStep)
                                         }
                                     }
                                 },
@@ -3197,11 +3206,7 @@ fun BottomSheetPlayer(
                                         val newStep = (dragVolume * maxSystemVolume).roundToInt().coerceIn(0, maxSystemVolume.toInt())
                                         if (newStep != lastDispatchedStep) {
                                             lastDispatchedStep = newStep
-                                            scope.launch(Dispatchers.Default) {
-                                                try {
-                                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newStep, 0)
-                                                } catch (_: Exception) {}
-                                            }
+                                            volumeDispatchChannel.trySend(newStep)
                                         }
                                         systemVolume = dragVolume
                                     }

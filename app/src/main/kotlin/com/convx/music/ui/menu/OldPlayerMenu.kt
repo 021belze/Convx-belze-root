@@ -94,13 +94,7 @@ fun OldPlayerMenu(
     val playerVolume = playerConnection.service.playerVolume.collectAsState()
 
     // Cast state for volume control
-    val castHandler = remember(playerConnection) {
-        try {
-            playerConnection.service.castConnectionHandler
-        } catch (e: Exception) {
-            null
-        }
-    }
+    val castHandler by playerConnection.service.castConnectionHandlerFlow.collectAsState()
     val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
     val castVolume by castHandler?.castVolume?.collectAsState() ?: remember { mutableFloatStateOf(1f) }
     val castDeviceName by castHandler?.castDeviceName?.collectAsState() ?: remember { mutableStateOf<String?>(null) }
@@ -526,10 +520,7 @@ fun OldPlayerMenu(
                                 )
                             },
                             onClick = {
-                                val player = playerConnection.player
-                                player.seekTo(0)
-                                player.prepare()
-                                player.play()
+                                playerConnection.retryCurrentStream()
                                 onDismiss()
                             }
                         )

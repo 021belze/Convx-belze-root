@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
@@ -97,6 +98,9 @@ import com.convx.music.lyrics.LyricsTranslationHelper
 import com.convx.music.models.MediaMetadata
 import com.convx.music.models.toMediaMetadata
 import com.convx.music.playback.ExoDownloadService
+import com.convx.music.playback.pitchToSemitones
+import com.convx.music.playback.sanitizePlaybackSpeed
+import com.convx.music.playback.semitonesToPitch
 import com.convx.music.ui.component.CastRoutesPopoverContent
 import com.convx.music.ui.component.LocalPlayerPopoverHost
 import com.convx.music.ui.component.PopoverDivider
@@ -507,9 +511,9 @@ fun PlayerMorePopoverContent(
     val ringtoneViewModel = LocalRingtoneViewModel.current
     val popoverHost = LocalPlayerPopoverHost.current
     val listenTogetherManager = LocalListenTogetherManager.current
-    val listenTogetherRole by listenTogetherManager?.role?.collectAsState(initial = RoomRole.NONE)
-        ?: remember { mutableStateOf(RoomRole.NONE) }
-    val isListenTogetherGuest = listenTogetherRole == RoomRole.GUEST
+    val canControlTogether by listenTogetherManager?.canControl?.collectAsState(initial = true)
+        ?: remember { mutableStateOf(true) }
+    val isListenTogetherGuest = !canControlTogether
     val downloadUtil = LocalDownloadUtil.current
     val download by remember(downloadUtil, mediaMetadata.id) {
         downloadUtil.getDownload(mediaMetadata.id)
@@ -536,10 +540,7 @@ fun PlayerMorePopoverContent(
                 )
             },
             onClick = {
-                val player = playerConnection.player
-                player.seekTo(0)
-                player.prepare()
-                player.play()
+                playerConnection.retryCurrentStream()
                 onDismiss()
             },
         )
@@ -746,20 +747,30 @@ fun TempoPitchPopoverContent(
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val listenTogetherManager = LocalListenTogetherManager.current
-    val isInRoom = listenTogetherManager?.isInRoom == true
+    val listenTogetherRole by listenTogetherManager?.role?.collectAsState(initial = RoomRole.NONE)
+        ?: remember { mutableStateOf(RoomRole.NONE) }
+    val isInRoom = listenTogetherRole != RoomRole.NONE
+    val currentParams by playerConnection.userPlaybackParameters.collectAsState()
 
     var tempo by remember {
-        mutableFloatStateOf(playerConnection.player.playbackParameters.speed.coerceIn(0.25f, 2.0f))
+        mutableFloatStateOf(sanitizePlaybackSpeed(currentParams.speed))
     }
     var transposeValue by remember {
-        mutableIntStateOf(round(12 * log2(playerConnection.player.playbackParameters.pitch)).toInt().coerceIn(-12, 12))
+        mutableIntStateOf(pitchToSemitones(currentParams.pitch))
+    }
+    var isDraggingTempo by remember { mutableStateOf(false) }
+    var isDraggingPitch by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentParams) {
+        if (!isDraggingTempo) tempo = sanitizePlaybackSpeed(currentParams.speed)
+        if (!isDraggingPitch) transposeValue = pitchToSemitones(currentParams.pitch)
     }
 
-    fun applyParameters(nextTempo: Float, nextTranspose: Int) {
-        tempo = nextTempo
-        transposeValue = nextTranspose
-        playerConnection.player.playbackParameters =
-            PlaybackParameters(nextTempo, 2f.pow(nextTranspose.toFloat() / 12f))
+    fun commitParameters(nextTempo: Float, nextTranspose: Int) {
+        val safeTempo = sanitizePlaybackSpeed(nextTempo)
+        val safeTranspose = nextTranspose.coerceIn(-12, 12)
+        val nextPitch = semitonesToPitch(safeTranspose)
+        playerConnection.setUserPlaybackParameters(safeTempo, nextPitch)
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -795,8 +806,13 @@ fun TempoPitchPopoverContent(
                 Slider(
                     value = tempo,
                     onValueChange = { raw ->
+                        isDraggingTempo = true
                         val stepped = (round((raw / 0.05f)) * 0.05f).coerceIn(0.25f, 2.0f)
-                        applyParameters(round(stepped * 100f) / 100f, transposeValue)
+                        tempo = round(stepped * 100f) / 100f
+                    },
+                    onValueChangeFinished = {
+                        isDraggingTempo = false
+                        commitParameters(tempo, transposeValue)
                     },
                     valueRange = 0.25f..2.0f,
                     colors = popoverSliderColors(),
@@ -826,7 +842,11 @@ fun TempoPitchPopoverContent(
             ) {
                 IconButton(
                     enabled = transposeValue > -12,
-                    onClick = { applyParameters(tempo, (transposeValue - 1).coerceAtLeast(-12)) },
+                    onClick = {
+                        val next = (transposeValue - 1).coerceAtLeast(-12)
+                        transposeValue = next
+                        commitParameters(tempo, next)
+                    },
                     modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
@@ -839,7 +859,12 @@ fun TempoPitchPopoverContent(
                 Slider(
                     value = transposeValue.toFloat(),
                     onValueChange = { raw ->
-                        applyParameters(tempo, raw.roundToInt().coerceIn(-12, 12))
+                        isDraggingPitch = true
+                        transposeValue = raw.roundToInt().coerceIn(-12, 12)
+                    },
+                    onValueChangeFinished = {
+                        isDraggingPitch = false
+                        commitParameters(tempo, transposeValue)
                     },
                     valueRange = -12f..12f,
                     steps = 23,
@@ -848,7 +873,11 @@ fun TempoPitchPopoverContent(
                 )
                 IconButton(
                     enabled = transposeValue < 12,
-                    onClick = { applyParameters(tempo, (transposeValue + 1).coerceAtMost(12)) },
+                    onClick = {
+                        val next = (transposeValue + 1).coerceAtMost(12)
+                        transposeValue = next
+                        commitParameters(tempo, next)
+                    },
                     modifier = Modifier.size(32.dp),
                 ) {
                     Icon(
@@ -860,23 +889,30 @@ fun TempoPitchPopoverContent(
                 }
             }
 
-            if (tempo != 1f || transposeValue != 0) {
-                TextButton(
-                    onClick = { applyParameters(1f, 0) },
-                    modifier = Modifier.align(Alignment.End),
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.replay),
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.reset),
-                        color = Color.White,
-                    )
-                }
+            val isModified = (!isInRoom && kotlin.math.abs(tempo - 1f) > 0.005f) || transposeValue != 0
+            TextButton(
+                enabled = isModified,
+                onClick = {
+                    val resetTempo = if (isInRoom) sanitizePlaybackSpeed(currentParams.speed) else 1f
+                    tempo = resetTempo
+                    transposeValue = 0
+                    commitParameters(resetTempo, 0)
+                },
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .alpha(if (isModified) 1f else 0.35f),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.replay),
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.reset),
+                    color = Color.White,
+                )
             }
         }
     }
@@ -1216,9 +1252,12 @@ fun LyricsMorePopoverContent(
     val liveLyrics by playerConnection?.currentLyrics?.collectAsState(initial = lyricsEntity)
         ?: remember { mutableStateOf(lyricsEntity) }
     val effectiveLyrics = liveLyrics ?: lyricsEntity
+    val liveSong by playerConnection?.currentSong?.collectAsState(initial = null)
+        ?: remember { mutableStateOf(null) }
+    val effectiveSong = liveSong?.song ?: songEntity
     val hasTranslations by LyricsTranslationHelper.hasActiveTranslations.collectAsState()
-    var romanizeChecked by remember(songEntity?.id, songEntity?.romanizeLyrics) {
-        mutableStateOf(songEntity?.romanizeLyrics ?: true)
+    var romanizeChecked by remember(effectiveSong?.id, effectiveSong?.romanizeLyrics) {
+        mutableStateOf(effectiveSong?.romanizeLyrics ?: true)
     }
 
     val toggleTranslation = { enable: Boolean ->
@@ -1235,8 +1274,8 @@ fun LyricsMorePopoverContent(
 
     val toggleRomanize = { enable: Boolean ->
         romanizeChecked = enable
-        songEntity?.let { song ->
-            database.query { upsert(song.copy(romanizeLyrics = enable)) }
+        effectiveSong?.id?.let { songId ->
+            database.query { updateSongRomanizeLyrics(songId, enable) }
         }
     }
 
@@ -1334,12 +1373,16 @@ fun AudioDevicePopoverContent(
     val showQualitySelector = !isLocal && isOnline
     val showCast = BuildConfig.CAST_AVAILABLE && enableGoogleCast
     var hasBtPermission by remember { mutableStateOf(hasBluetoothConnectPermission(context)) }
+    var btPermissionWarning by remember { mutableStateOf<String?>(null) }
     var devices by remember { mutableStateOf<List<AudioDevice>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     fun refresh() {
         hasBtPermission = hasBluetoothConnectPermission(context)
+        if (hasBtPermission) {
+            btPermissionWarning = null
+        }
         loadDevices(
             context = context,
             preferredDeviceId = service?.preferredDeviceId,
@@ -1360,11 +1403,11 @@ fun AudioDevicePopoverContent(
     ) { isGranted ->
         hasBtPermission = isGranted || hasBluetoothConnectPermission(context)
         if (hasBtPermission) {
-            refresh()
+            btPermissionWarning = null
         } else {
-            errorMessage = context.getString(R.string.bluetooth_permission_required)
-            isLoading = false
+            btPermissionWarning = context.getString(R.string.bluetooth_permission_required)
         }
+        refresh()
     }
 
     LaunchedEffect(Unit) {
@@ -1391,7 +1434,7 @@ fun AudioDevicePopoverContent(
         if (!hasBtPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PopoverMenuItem(
                 title = stringResource(R.string.popover_allow_bluetooth),
-                subtitle = stringResource(R.string.bluetooth_permission_required),
+                subtitle = btPermissionWarning ?: stringResource(R.string.bluetooth_permission_required),
                 accentColor = Color(0xFFFFD60A),
                 leadingIcon = {
                     Icon(
@@ -2070,13 +2113,19 @@ fun QueueItemMorePopoverContent(
     }
 }
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun AudioQualityPopoverContent() {
     val playerConnection = LocalPlayerConnection.current ?: return
     val currentFormat by playerConnection.currentFormat.collectAsState(initial = null)
+    val mediaMetadata by playerConnection.mediaMetadata.collectAsState(initial = null)
+    val activeResolvedBitrate by playerConnection.service.activeResolvedBitrate.collectAsState()
+    val liveResolvedBitrate = activeResolvedBitrate?.takeIf { it.first == mediaMetadata?.id }?.second
     val activePlayer by playerConnection.service.playerFlow.collectAsState()
-    var livePlayerFormat by remember(activePlayer) { mutableStateOf(activePlayer?.audioFormat) }
-    androidx.compose.runtime.DisposableEffect(activePlayer) {
+    var livePlayerFormat by remember(activePlayer, mediaMetadata?.id) {
+        mutableStateOf(activePlayer?.audioFormat)
+    }
+    androidx.compose.runtime.DisposableEffect(activePlayer, mediaMetadata?.id) {
         val player = activePlayer
         livePlayerFormat = player?.audioFormat
         if (player == null) {
@@ -2094,16 +2143,37 @@ fun AudioQualityPopoverContent() {
                 override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                     livePlayerFormat = player.audioFormat
                 }
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: androidx.media3.common.Player.PositionInfo,
+                    newPosition: androidx.media3.common.Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    livePlayerFormat = player.audioFormat
+                }
+            }
+            val analyticsListener = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                override fun onAudioInputFormatChanged(
+                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                    format: androidx.media3.common.Format,
+                    decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
+                ) {
+                    livePlayerFormat = format
+                }
             }
             player.addListener(listener)
-            onDispose { player.removeListener(listener) }
+            player.addAnalyticsListener(analyticsListener)
+            onDispose {
+                player.removeListener(listener)
+                player.removeAnalyticsListener(analyticsListener)
+            }
         }
     }
     val playerFormat = livePlayerFormat ?: activePlayer?.audioFormat
 
     val mime = playerFormat?.sampleMimeType ?: currentFormat?.mimeType ?: "-"
     val codecs = playerFormat?.codecs ?: currentFormat?.codecs ?: "-"
-    val bitrate = (playerFormat?.bitrate?.takeIf { it > 0 } ?: playerFormat?.averageBitrate?.takeIf { it > 0 } ?: currentFormat?.bitrate)
+    val bitrate = resolveEffectiveBitrate(playerFormat, currentFormat, liveResolvedBitrate)
     val sampleRate = playerFormat?.sampleRate?.takeIf { it > 0 } ?: currentFormat?.sampleRate
 
     Column(modifier = Modifier.fillMaxWidth()) {

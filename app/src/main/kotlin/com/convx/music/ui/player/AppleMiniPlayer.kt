@@ -98,13 +98,7 @@ fun AppleMiniPlayer(
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsState()
     
     // Cast state
-    val castHandler = remember(playerConnection) {
-        try {
-            playerConnection.service.castConnectionHandler
-        } catch (e: Exception) {
-            null
-        }
-    }
+    val castHandler by playerConnection.service.castConnectionHandlerFlow.collectAsState()
     val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
 
     // Swipe settings
@@ -113,7 +107,9 @@ fun AppleMiniPlayer(
     
     // Disable swipe for Listen Together guests
     val listenTogetherManager = LocalListenTogetherManager.current
-    val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
+    val canControlTogether by listenTogetherManager?.canControl?.collectAsState(initial = true)
+        ?: remember { mutableStateOf(true) }
+    val isListenTogetherGuest = !canControlTogether
     val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest
     
     val layoutDirection = LocalLayoutDirection.current
@@ -379,9 +375,6 @@ fun AppleMiniPlayer(
                             if (isCasting) {
                                 val castIsPlaying = castHandler?.castIsPlaying?.value ?: false
                                 if (castIsPlaying) castHandler?.pause() else castHandler?.play()
-                            } else if (playbackState == Player.STATE_ENDED) {
-                                playerConnection.player.seekTo(0, 0)
-                                playerConnection.player.playWhenReady = true
                             } else {
                                 playerConnection.togglePlayPause()
                             }

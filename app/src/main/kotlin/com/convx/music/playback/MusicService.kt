@@ -293,6 +293,26 @@ internal fun effectiveOffloadEnabled(
     playbackSpeed == 1f &&
     playbackPitch == 1f
 
+internal fun sanitizePlaybackSpeed(speed: Float): Float =
+    if (speed.isFinite()) speed.coerceIn(0.25f, 2.0f) else 1f
+
+internal fun sanitizePlaybackPitch(pitch: Float): Float =
+    if (pitch.isFinite() && pitch > 0f) pitch.coerceIn(0.5f, 2.0f) else 1f
+
+internal fun pitchToSemitones(pitch: Float): Int =
+    kotlin.math.round(12.0 * kotlin.math.log2(sanitizePlaybackPitch(pitch).toDouble()))
+        .toInt()
+        .coerceIn(-12, 12)
+
+internal fun semitonesToPitch(semitones: Int): Float =
+    Math.pow(2.0, semitones.coerceIn(-12, 12) / 12.0).toFloat()
+
+internal fun shouldDisableOffloadBeforePlaybackParams(
+    speed: Float,
+    pitch: Float,
+    currentlyOffloadEnabled: Boolean,
+): Boolean = currentlyOffloadEnabled && (speed != 1f || pitch != 1f)
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @androidx.annotation.OptIn(UnstableApi::class)
 @AndroidEntryPoint
@@ -698,6 +718,8 @@ class MusicService :
     private var lastPlaybackSpeed = 1.0f
     @Volatile
     private var userPlaybackParameters: PlaybackParameters = PlaybackParameters.DEFAULT
+    private val _userPlaybackParametersFlow = MutableStateFlow(PlaybackParameters.DEFAULT)
+    val userPlaybackParametersFlow = _userPlaybackParametersFlow.asStateFlow()
     @Volatile
     private var isTempoGliding = false
     private var discordUpdateJob: kotlinx.coroutines.Job? = null
@@ -797,6 +819,40 @@ class MusicService :
         cachedOffloadEnabled = enabled
         player.setOffloadEnabled(enabled)
         secondaryPlayer?.setOffloadEnabled(enabled)
+    }
+
+    fun setUserPlaybackParameters(speed: Float, pitch: Float) {
+        if (!playerInitialized.value || isServiceDestroyed) return
+        val safeSpeed = sanitizePlaybackSpeed(speed)
+        val safePitch = sanitizePlaybackPitch(pitch)
+        val nextParams = PlaybackParameters(safeSpeed, safePitch)
+
+        tempoGlideJob?.cancel()
+        tempoGlideJob = null
+        isTempoGliding = false
+        userPlaybackParameters = nextParams
+        _userPlaybackParametersFlow.value = nextParams
+
+        val disableOffloadFirst = shouldDisableOffloadBeforePlaybackParams(
+            speed = safeSpeed,
+            pitch = safePitch,
+            currentlyOffloadEnabled = cachedOffloadEnabled,
+        )
+        if (disableOffloadFirst) {
+            cachedOffloadEnabled = false
+            player.setOffloadEnabled(false)
+            secondaryPlayer?.setOffloadEnabled(false)
+        }
+        secondaryPlayer?.let { sec ->
+            if (sec.playbackParameters != nextParams) {
+                runCatching { sec.playbackParameters = nextParams }
+            }
+        }
+        if (player.playbackParameters != nextParams) {
+            player.playbackParameters = nextParams
+        } else if (!disableOffloadFirst) {
+            syncAudioOffloadState()
+        }
     }
 
     private fun stopAndPrepareAt(
@@ -2282,6 +2338,25 @@ class MusicService :
         updateWidgetUI(false)
     }
 
+    fun retryCurrentStream() {
+        if (!playerInitialized.value || isServiceDestroyed) return
+        if (castConnectionHandler?.isCasting?.value == true) return
+        val idx = player.currentMediaItemIndex
+        if (idx == C.INDEX_UNSET || idx !in 0 until player.mediaItemCount) return
+        val mediaId = player.currentMediaItem?.mediaId
+        if (mediaId != null && !isLocalMediaId(mediaId)) {
+            songUrlCache.keys.removeIf { it == mediaId || it.startsWith("$mediaId#") }
+            forceNetworkResolveOnceMediaIds.add(mediaId)
+        }
+        waitingForNetworkConnection.value = false
+        retryJob?.cancel()
+        retryJob = null
+        retryCount = 0
+        mediaId?.let(::resetRetryCount)
+        val currentPosition = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition.coerceAtLeast(0L)
+        stopAndPrepareAt(idx, currentPosition, resumePlayback = true)
+    }
+
     private fun triggerRetry(forceReResolve: Boolean = false) {
         waitingForNetworkConnection.value = false
         val jobToCancel = retryJob
@@ -2858,6 +2933,14 @@ class MusicService :
 
     fun clearAutomix() {
         automixItems.value = emptyList()
+    }
+
+    fun dismissPlaybackSession() {
+        clearAutomix()
+        if (!playerInitialized.value || isServiceDestroyed) return
+        cancelActiveCrossfade(restoreVolume = true)
+        player.stop()
+        player.clearMediaItems()
     }
 
     fun playNext(items: List<MediaItem>) {
@@ -3697,6 +3780,7 @@ class MusicService :
 
         if (!isCrossfading && !isTempoGliding) {
             userPlaybackParameters = playbackParameters
+            _userPlaybackParametersFlow.value = playbackParameters
         }
 
         // Offload can't do speed/pitch: an offloaded AudioTrack either ignores

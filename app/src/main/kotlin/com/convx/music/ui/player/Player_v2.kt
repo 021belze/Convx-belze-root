@@ -175,6 +175,7 @@ fun PlayerV2(
     val playerConnection = LocalPlayerConnection.current ?: return
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
+    val error by playerConnection.error.collectAsState()
     val currentSong by playerConnection.currentSong.collectAsState(initial = null)
     val currentLyrics by playerConnection.currentLyrics.collectAsState(initial = null)
     val menuState = LocalMenuState.current
@@ -287,6 +288,18 @@ fun PlayerV2(
     var dragVolume by remember { mutableFloatStateOf(systemVolume) }
     var isUserAdjustingVolume by remember { mutableStateOf(false) }
     val volumeScope = rememberCoroutineScope()
+    val volumeDispatchChannel = remember {
+        kotlinx.coroutines.channels.Channel<Int>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    }
+    LaunchedEffect(audioManager) {
+        for (step in volumeDispatchChannel) {
+            kotlinx.coroutines.withContext(Dispatchers.Default) {
+                try {
+                    audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0)
+                } catch (_: Exception) {}
+            }
+        }
+    }
     var lastDispatchedVolumeStep by remember {
         mutableIntStateOf(audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC))
     }
@@ -783,6 +796,10 @@ fun PlayerV2(
                                 Spacer(modifier = Modifier.weight(1f))
 
                                 // Massive Apple Music Style Artwork
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
                                 if (!hidePlayerThumbnail) {
                                 Box(
                                     modifier = Modifier
@@ -873,6 +890,28 @@ fun PlayerV2(
                                             )
                                     )
                                 }
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = error != null,
+                                    enter = fadeIn(),
+                                    exit = fadeOut(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(8.dp),
+                                ) {
+                                    error?.let { playbackError ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                                            shape = RoundedCornerShape(20.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            PlaybackError(
+                                                error = playbackError,
+                                                retry = playerConnection::retryCurrentStream,
+                                            )
+                                        }
+                                    }
+                                }
+                                }
                                 
                                 Spacer(modifier = Modifier.weight(1f)) // Allows the content to lock down
 
@@ -894,8 +933,10 @@ fun PlayerV2(
                                                 rememberSharedContentState(key = "title"),
                                                 animatedVisibilityScope = this@AnimatedContent
                                             ).clickable {
-                                                state.collapseSoft()
-                                                mediaMetadata?.album?.id?.let { navController.navigate("album/${android.net.Uri.encode(it)}") }
+                                                mediaMetadata?.album?.id?.let { albumId ->
+                                                    state.collapseSoft()
+                                                    navController.navigate("album/${android.net.Uri.encode(albumId)}")
+                                                }
                                             }
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
@@ -910,8 +951,10 @@ fun PlayerV2(
                                                 rememberSharedContentState(key = "artist"),
                                                 animatedVisibilityScope = this@AnimatedContent
                                             ).clickable {
-                                                state.collapseSoft()
-                                                mediaMetadata?.artists?.firstOrNull()?.id?.let { navController.navigate("artist/${android.net.Uri.encode(it)}") }
+                                                mediaMetadata?.artists?.firstOrNull()?.id?.let { artistId ->
+                                                    state.collapseSoft()
+                                                    navController.navigate("artist/${android.net.Uri.encode(artistId)}")
+                                                }
                                             }
                                         )
                                     }
@@ -1340,11 +1383,7 @@ fun PlayerV2(
                                     val targetStep = (newValue * maxSystemVolume).roundToInt().coerceIn(0, maxSystemVolume.toInt())
                                     if (targetStep != lastDispatchedVolumeStep) {
                                         lastDispatchedVolumeStep = targetStep
-                                        volumeScope.launch(Dispatchers.Default) {
-                                            try {
-                                                audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetStep, 0)
-                                            } catch (_: Exception) {}
-                                        }
+                                        volumeDispatchChannel.trySend(targetStep)
                                     }
                                 }
                             },
@@ -1355,11 +1394,7 @@ fun PlayerV2(
                                     val targetStep = (dragVolume * maxSystemVolume).roundToInt().coerceIn(0, maxSystemVolume.toInt())
                                     if (targetStep != lastDispatchedVolumeStep) {
                                         lastDispatchedVolumeStep = targetStep
-                                        volumeScope.launch(Dispatchers.Default) {
-                                            try {
-                                                audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetStep, 0)
-                                            } catch (_: Exception) {}
-                                        }
+                                        volumeDispatchChannel.trySend(targetStep)
                                     }
                                     systemVolume = dragVolume
                                 }
@@ -1536,6 +1571,10 @@ fun PlayerV2(
                     ) { targetState ->
                         when (targetState) {
                             PlayerInternalState.COVER -> {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
                                 if (!hidePlayerThumbnail) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -1627,6 +1666,28 @@ fun PlayerV2(
                                                 else Modifier
                                             )
                                     )
+                                }
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = error != null,
+                                    enter = fadeIn(),
+                                    exit = fadeOut(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                ) {
+                                    error?.let { playbackError ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                                            shape = RoundedCornerShape(20.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            PlaybackError(
+                                                error = playbackError,
+                                                retry = playerConnection::retryCurrentStream,
+                                            )
+                                        }
+                                    }
+                                }
                                 }
                             }
                             PlayerInternalState.LYRICS -> {
@@ -1812,8 +1873,10 @@ fun PlayerV2(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable {
-                                    state.collapseSoft()
-                                    mediaMetadata?.album?.id?.let { navController.navigate("album/${android.net.Uri.encode(it)}") }
+                                    mediaMetadata?.album?.id?.let { albumId ->
+                                        state.collapseSoft()
+                                        navController.navigate("album/${android.net.Uri.encode(albumId)}")
+                                    }
                                 }
                             )
                             Spacer(modifier = Modifier.height(2.dp))
@@ -1825,8 +1888,10 @@ fun PlayerV2(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.clickable {
-                                    state.collapseSoft()
-                                    mediaMetadata?.artists?.firstOrNull()?.id?.let { navController.navigate("artist/${android.net.Uri.encode(it)}") }
+                                    mediaMetadata?.artists?.firstOrNull()?.id?.let { artistId ->
+                                        state.collapseSoft()
+                                        navController.navigate("artist/${android.net.Uri.encode(artistId)}")
+                                    }
                                 }
                             )
                         }
@@ -1975,11 +2040,7 @@ fun PlayerV2(
                                         val targetStep = (newValue * maxSystemVolume).roundToInt().coerceIn(0, maxSystemVolume.toInt())
                                         if (targetStep != lastDispatchedVolumeStep) {
                                             lastDispatchedVolumeStep = targetStep
-                                            volumeScope.launch(Dispatchers.Default) {
-                                                try {
-                                                    audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetStep, 0)
-                                                } catch (_: Exception) {}
-                                            }
+                                            volumeDispatchChannel.trySend(targetStep)
                                         }
                                     }
                                 },
@@ -1990,11 +2051,7 @@ fun PlayerV2(
                                         val targetStep = (dragVolume * maxSystemVolume).roundToInt().coerceIn(0, maxSystemVolume.toInt())
                                         if (targetStep != lastDispatchedVolumeStep) {
                                             lastDispatchedVolumeStep = targetStep
-                                            volumeScope.launch(Dispatchers.Default) {
-                                                try {
-                                                    audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetStep, 0)
-                                                } catch (_: Exception) {}
-                                            }
+                                            volumeDispatchChannel.trySend(targetStep)
                                         }
                                         systemVolume = dragVolume
                                     }

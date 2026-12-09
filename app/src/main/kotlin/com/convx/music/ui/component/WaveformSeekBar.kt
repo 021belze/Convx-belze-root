@@ -15,6 +15,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
@@ -70,28 +71,34 @@ fun ScrollingWaveformSeekBar(
 ) {
     val heights = remember(seed, totalBars) { waveformBars(seed, totalBars) }
     var dragOffset by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(seed) { dragOffset = null }
+    val latestProgress by rememberUpdatedState(progress)
+    val latestOnSeek by rememberUpdatedState(onSeek)
 
     Canvas(
         modifier = modifier
-            .pointerInput(Unit) {
+            .pointerInput(seed, totalBars, visibleBars) {
                 detectTapGestures { o ->
+                    if (size.width <= 0 || totalBars <= 0) return@detectTapGestures
                     val frac = (o.x / size.width).coerceIn(0f, 1f)
                     val shift = (frac - 0.5f) * visibleBars / totalBars
-                    onSeek(((dragOffset ?: progress()) + shift).coerceIn(0f, 1f))
+                    latestOnSeek(((dragOffset ?: latestProgress()) + shift).coerceIn(0f, 1f))
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(seed, totalBars, visibleBars) {
                 detectHorizontalDragGestures(
                     onDragStart = { o ->
+                        if (size.width <= 0 || totalBars <= 0) return@detectHorizontalDragGestures
                         val frac = (o.x / size.width).coerceIn(0f, 1f)
-                        dragOffset = ((dragOffset ?: progress()) + (frac - 0.5f) * visibleBars / totalBars).coerceIn(0f, 1f)
+                        dragOffset = ((dragOffset ?: latestProgress()) + (frac - 0.5f) * visibleBars / totalBars).coerceIn(0f, 1f)
                     },
-                    onDragEnd = { dragOffset?.let(onSeek); dragOffset = null },
+                    onDragEnd = { dragOffset?.let(latestOnSeek); dragOffset = null },
                     onDragCancel = { dragOffset = null },
                 ) { change, _ ->
+                    if (size.width <= 0 || totalBars <= 0) return@detectHorizontalDragGestures
                     val delta = -change.previousPosition.x + change.position.x
                     val shiftPerPx = visibleBars.toFloat() / totalBars / size.width
-                    dragOffset = ((dragOffset ?: progress()) + delta * shiftPerPx).coerceIn(0f, 1f)
+                    dragOffset = ((dragOffset ?: latestProgress()) + delta * shiftPerPx).coerceIn(0f, 1f)
                 }
             }
     ) {

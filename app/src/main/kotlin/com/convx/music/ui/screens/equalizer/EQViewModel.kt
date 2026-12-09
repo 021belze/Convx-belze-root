@@ -1,11 +1,15 @@
 package com.convx.music.ui.screens.equalizer
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.convx.music.eq.EqualizerService
 import com.convx.music.eq.data.EQProfileRepository
 import com.convx.music.eq.data.ParametricEQParser
+import com.convx.music.ui.screens.equalizer.axion.VIVI_EQ_KEY_ENABLED
+import com.convx.music.ui.screens.equalizer.axion.VIVI_EQ_PREFS_NAME
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +24,7 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class EQViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val eqProfileRepository: EQProfileRepository,
     private val equalizerService: EqualizerService
 ) : ViewModel() {
@@ -65,6 +70,10 @@ class EQViewModel @Inject constructor(
                 // Disable EQ
                 equalizerService.disable()
                 eqProfileRepository.setActiveProfile(null)
+                context.getSharedPreferences(VIVI_EQ_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(VIVI_EQ_KEY_ENABLED, false)
+                    .apply()
             } else {
                 // Apply the selected profile
                 val profile = _state.value.profiles.find { it.id == profileId }
@@ -94,6 +103,10 @@ class EQViewModel @Inject constructor(
         viewModelScope.launch {
             if (_state.value.activeProfileId == profileId) {
                 equalizerService.disable()
+                context.getSharedPreferences(VIVI_EQ_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(VIVI_EQ_KEY_ENABLED, false)
+                    .apply()
             }
             eqProfileRepository.deleteProfile(profileId)
         }

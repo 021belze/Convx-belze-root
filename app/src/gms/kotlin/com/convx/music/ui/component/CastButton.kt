@@ -76,7 +76,8 @@ fun CastButton(
         defaultValue = true
     )
 
-    val castHandler = playerConnection?.service?.castConnectionHandler
+    val castHandler by (playerConnection?.service?.castConnectionHandlerFlow?.collectAsState()
+        ?: remember { mutableStateOf(null) })
     val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
     val isConnecting by castHandler?.isConnecting?.collectAsState() ?: remember { mutableStateOf(false) }
     val currentMetadata by playerConnection?.mediaMetadata?.collectAsState() ?: remember { mutableStateOf(null) }
@@ -84,7 +85,7 @@ fun CastButton(
     LaunchedEffect(enableGoogleCast) {
         if (!enableGoogleCast) {
             if (isCasting) {
-                playerConnection?.service?.castConnectionHandler?.disconnect()
+                castHandler?.disconnect()
             }
             castAvailable = false
             mediaRouter = null
@@ -98,11 +99,20 @@ fun CastButton(
             routeSelector = MediaRouteSelector.Builder()
                 .addControlCategory(CastMediaControlIntent.categoryForCast(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
                 .build()
-            playerConnection?.service?.castConnectionHandler?.initialize()
             castAvailable = true
         } catch (e: Exception) {
             Timber.d("Cast not available: ${e.message}")
             castAvailable = false
+        }
+    }
+
+    LaunchedEffect(enableGoogleCast, castHandler) {
+        if (enableGoogleCast) {
+            try {
+                castHandler?.initialize()
+            } catch (e: Exception) {
+                Timber.d("Cast handler initialize unavailable: ${e.message}")
+            }
         }
     }
 
@@ -212,7 +222,8 @@ fun CastRoutesPopoverContent(
 ) {
     val context = LocalContext.current
     val playerConnection = LocalPlayerConnection.current
-    val castHandler = playerConnection?.service?.castConnectionHandler
+    val castHandler by (playerConnection?.service?.castConnectionHandlerFlow?.collectAsState()
+        ?: remember { mutableStateOf(null) })
     val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
     val isConnecting by castHandler?.isConnecting?.collectAsState() ?: remember { mutableStateOf(false) }
 
@@ -227,9 +238,16 @@ fun CastRoutesPopoverContent(
             routeSelector = MediaRouteSelector.Builder()
                 .addControlCategory(CastMediaControlIntent.categoryForCast(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
                 .build()
-            castHandler?.initialize()
         } catch (e: Exception) {
             Timber.d("Cast routes unavailable: ${e.message}")
+        }
+    }
+
+    LaunchedEffect(castHandler) {
+        try {
+            castHandler?.initialize()
+        } catch (e: Exception) {
+            Timber.d("Cast handler initialize unavailable: ${e.message}")
         }
     }
 

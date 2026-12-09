@@ -245,13 +245,7 @@ private fun NewMiniPlayer(
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsStateWithLifecycle()
     
     // Cast state - safely access castConnectionHandler to prevent crashes during service lifecycle changes
-    val castHandler = remember(playerConnection) {
-        try {
-            playerConnection.service.castConnectionHandler
-        } catch (e: Exception) {
-            null
-        }
-    }
+    val castHandler by playerConnection.service.castConnectionHandlerFlow.collectAsStateWithLifecycle()
     val isCasting by castHandler?.isCasting?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
 
     // Audio Output State
@@ -265,7 +259,9 @@ private fun NewMiniPlayer(
     
     // Disable swipe for Listen Together guests
     val listenTogetherManager = LocalListenTogetherManager.current
-    val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
+    val canControlTogether by listenTogetherManager?.canControl?.collectAsStateWithLifecycle(initialValue = true)
+        ?: remember { mutableStateOf(true) }
+    val isListenTogetherGuest = !canControlTogether
     val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest
 
     val layoutDirection = LocalLayoutDirection.current
@@ -503,7 +499,7 @@ private fun NewMiniPlayer(
                             progress = { waveFraction.value },
                             onSeek = { f ->
                                 val d = playerConnection.player.duration
-                                if (d > 0L) playerConnection.player.seekTo((f * d).toLong())
+                                if (d > 0L) playerConnection.seekTo((f * d).toLong())
                             },
                             playedColor = waveColor,
                             trackColor = waveColor.copy(alpha = 0.25f),
@@ -618,7 +614,9 @@ private fun NewMiniPlayerPlayButton(
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val castIsPlaying by castHandler?.castIsPlaying?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val effectiveIsPlaying = if (isCasting) castIsPlaying else isPlaying
-    val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
+    val canControlTogether by listenTogetherManager?.canControl?.collectAsStateWithLifecycle(initialValue = true)
+        ?: remember { mutableStateOf(true) }
+    val isListenTogetherGuest = !canControlTogether
     val isMuted by playerConnection.isMuted.collectAsStateWithLifecycle()
 
     
@@ -680,9 +678,6 @@ private fun NewMiniPlayerPlayButton(
                     }
                     if (isCasting) {
                         if (castIsPlaying) castHandler?.pause() else castHandler?.play()
-                    } else if (playbackState == Player.STATE_ENDED) {
-                        playerConnection.player.seekTo(0, 0)
-                        playerConnection.player.playWhenReady = true
                     } else {
                         playerConnection.togglePlayPause()
                     }
@@ -826,13 +821,7 @@ private fun LegacyMiniPlayer(
     val canSkipNext by playerConnection.canSkipNext.collectAsStateWithLifecycle()
     val canSkipPrevious by playerConnection.canSkipPrevious.collectAsStateWithLifecycle()
     
-    val castHandler = remember(playerConnection) {
-        try {
-            playerConnection.service.castConnectionHandler
-        } catch (e: Exception) {
-            null
-        }
-    }
+    val castHandler by playerConnection.service.castConnectionHandlerFlow.collectAsStateWithLifecycle()
     val isCasting by castHandler?.isCasting?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
 
     val swipeSensitivity by rememberPreference(SwipeSensitivityKey, 0.73f)
@@ -840,7 +829,9 @@ private fun LegacyMiniPlayer(
     
     // Disable swipe for Listen Together guests
     val listenTogetherManager = LocalListenTogetherManager.current
-    val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
+    val canControlTogether by listenTogetherManager?.canControl?.collectAsStateWithLifecycle(initialValue = true)
+        ?: remember { mutableStateOf(true) }
+    val isListenTogetherGuest = !canControlTogether
     val swipeThumbnail = swipeThumbnailPref && !isListenTogetherGuest
 
     val layoutDirection = LocalLayoutDirection.current
@@ -1033,7 +1024,9 @@ private fun LegacyPlayPauseButton(
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val castIsPlaying by castHandler?.castIsPlaying?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(false) }
     val effectiveIsPlaying = if (isCasting) castIsPlaying else isPlaying
-    val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
+    val canControlTogether by listenTogetherManager?.canControl?.collectAsStateWithLifecycle(initialValue = true)
+        ?: remember { mutableStateOf(true) }
+    val isListenTogetherGuest = !canControlTogether
     val isMuted by playerConnection.isMuted.collectAsStateWithLifecycle()
 
 
@@ -1045,9 +1038,6 @@ private fun LegacyPlayPauseButton(
             }
             if (isCasting) {
                 if (castIsPlaying) castHandler?.pause() else castHandler?.play()
-            } else if (playbackState == Player.STATE_ENDED) {
-                playerConnection.player.seekTo(0, 0)
-                playerConnection.player.playWhenReady = true
             } else {
                 playerConnection.togglePlayPause()
             }
@@ -1332,6 +1322,7 @@ internal fun MiniPlayerBackgroundLayer(
                             }
                             val width = size.width
                             val height = size.height
+                            if (width <= 0f || height <= 0f || colors.isEmpty()) return@drawBehind
                             
                             fun rotatedColorAt(index: Int): Color {
                                 val size = colors.size

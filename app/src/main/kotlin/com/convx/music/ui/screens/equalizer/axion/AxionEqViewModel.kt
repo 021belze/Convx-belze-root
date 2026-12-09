@@ -1,6 +1,7 @@
 package com.convx.music.ui.screens.equalizer.axion
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.convx.music.eq.EqualizerService
@@ -28,6 +29,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
+internal const val VIVI_EQ_PREFS_NAME = "vivi_eq_prefs"
+internal const val VIVI_EQ_KEY_ENABLED = "enabled"
+
+internal fun shouldAutoApplyAxionEq(enabledPref: Boolean, activeProfileId: String?): Boolean =
+    enabledPref && (activeProfileId == null || activeProfileId == "vivi_tuning")
+
 @HiltViewModel
 class AxionEqViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -35,10 +42,16 @@ class AxionEqViewModel @Inject constructor(
     private val eqProfileRepository: EQProfileRepository
 ) : ViewModel() {
 
-    private val prefs = context.getSharedPreferences("vivi_eq_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(VIVI_EQ_PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val _enabled = MutableStateFlow(prefs.getBoolean("enabled", false))
+    private val _enabled = MutableStateFlow(prefs.getBoolean(VIVI_EQ_KEY_ENABLED, false))
     val enabled = _enabled.asStateFlow()
+
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { sharedPrefs, key ->
+        if (key == VIVI_EQ_KEY_ENABLED) {
+            _enabled.value = sharedPrefs.getBoolean(VIVI_EQ_KEY_ENABLED, false)
+        }
+    }
 
     private val bandFrequencies = doubleArrayOf(31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
     
@@ -69,8 +82,9 @@ class AxionEqViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
+        prefs.registerOnSharedPreferenceChangeListener(prefsListener)
         val activeProfile = eqProfileRepository.activeProfile.value
-        if (_enabled.value && (activeProfile == null || activeProfile.id == "vivi_tuning")) {
+        if (shouldAutoApplyAxionEq(_enabled.value, activeProfile?.id)) {
             applyToService()
         }
     }
@@ -261,6 +275,7 @@ class AxionEqViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        prefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         super.onCleared()
         val pending = lastPendingProfile
         val epoch = persistEpoch.get()

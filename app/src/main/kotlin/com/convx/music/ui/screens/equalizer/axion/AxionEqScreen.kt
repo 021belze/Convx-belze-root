@@ -371,7 +371,7 @@ private fun PresetSection(
         ) {
             presets.forEachIndexed { index, (nameRes, bands) ->
                 val name = presetNames?.getOrNull(index) ?: stringResource(nameRes)
-                val isSelected = remember(bandGains) {
+                val isSelected = remember(bandGains, bands) {
                     bandGains.size == bands.size && 
                     bandGains.zip(bands).all { (g, b) -> abs(g - b) < 10f }
                 }

@@ -8,6 +8,7 @@ package com.convx.music.playback
 import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM
 import androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM
@@ -166,6 +167,8 @@ class PlayerConnection(
 
     val shuffleModeEnabled = MutableStateFlow(false)
     val repeatMode = MutableStateFlow(REPEAT_MODE_OFF)
+    val playbackParameters = MutableStateFlow(PlaybackParameters.DEFAULT)
+    val userPlaybackParameters = service.userPlaybackParametersFlow
 
     val canSkipPrevious = MutableStateFlow(true)
     val canSkipNext = MutableStateFlow(true)
@@ -255,6 +258,11 @@ class PlayerConnection(
                 this@PlayerConnection.onRepeatModeChanged(mode)
             }
 
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                if (attachedPlayer !== newPlayer) return
+                this@PlayerConnection.onPlaybackParametersChanged(playbackParameters)
+            }
+
             override fun onPlayerErrorChanged(playbackError: PlaybackException?) {
                 if (attachedPlayer !== newPlayer) return
                 this@PlayerConnection.onPlayerErrorChanged(playbackError)
@@ -274,6 +282,7 @@ class PlayerConnection(
         currentMediaItemIndex.value = newPlayer.currentMediaItemIndex
         shuffleModeEnabled.value = newPlayer.shuffleModeEnabled
         repeatMode.value = newPlayer.repeatMode
+        playbackParameters.value = newPlayer.playbackParameters
         updateCanSkipPreviousAndNext(newPlayer)
         
         Timber.tag(TAG).d("Attached to new player instance: $newPlayer")
@@ -377,6 +386,26 @@ class PlayerConnection(
 
     fun setMuted(muted: Boolean) {
         service.setMuted(muted)
+    }
+
+    fun setUserPlaybackParameters(speed: Float, pitch: Float) {
+        try {
+            service.setUserPlaybackParameters(speed, pitch)
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Error in setUserPlaybackParameters")
+        }
+    }
+
+    fun retryCurrentStream() {
+        if (playbackLockedByRoom) {
+            playbackBlockedByRoom.value = true
+            return
+        }
+        try {
+            service.retryCurrentStream()
+        } catch (e: Exception) {
+            Timber.tag(TAG).e(e, "Error in retryCurrentStream")
+        }
     }
 
     fun toggleLibrary() {
@@ -591,6 +620,10 @@ class PlayerConnection(
     override fun onRepeatModeChanged(mode: Int) {
         repeatMode.value = mode
         updateCanSkipPreviousAndNext()
+    }
+
+    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+        this.playbackParameters.value = playbackParameters
     }
 
     override fun onPlayerErrorChanged(playbackError: PlaybackException?) {

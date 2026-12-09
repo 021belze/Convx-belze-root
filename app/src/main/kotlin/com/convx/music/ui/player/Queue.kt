@@ -341,13 +341,7 @@ fun Queue(
     val selectedItems = remember { mutableStateListOf<Timeline.Window>() }
 
     // Cast state - safely access castConnectionHandler to prevent crashes during service lifecycle changes
-    val castHandler = remember(playerConnection) {
-        try {
-            playerConnection.service.castConnectionHandler
-        } catch (e: Exception) {
-            null
-        }
-    }
+    val castHandler by playerConnection.service.castConnectionHandlerFlow.collectAsState()
     val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
     val castIsPlaying by castHandler?.castIsPlaying?.collectAsState() ?: remember { mutableStateOf(false) }
 
@@ -508,12 +502,11 @@ fun Queue(
                     PlayerQueueButton(
                         icon = R.drawable.shuffle,
                         onClick = {
+                            val nextShuffle = !playerConnection.player.shuffleModeEnabled
+                            val scrollTarget = (if (!nextShuffle) currentWindowIndex else 0).coerceAtLeast(0)
+                            playerConnection.player.shuffleModeEnabled = nextShuffle
                             coroutineScope.launch {
-                                lazyListState.animateScrollToItem(
-                                    (if (shuffleModeEnabledInside) currentWindowIndex else 0).coerceAtLeast(0),
-                                )
-                            }.invokeOnCompletion {
-                                playerConnection.player.shuffleModeEnabled = !shuffleModeEnabledInside
+                                lazyListState.animateScrollToItem(scrollTarget)
                             }
                         },
                         isActive = shuffleModeEnabledInside,
@@ -872,13 +865,7 @@ private fun BoxScope.QueueMainContent(
                 }
             }
     }
-    val castHandler = remember(playerConnection) {
-        try {
-            playerConnection.service.castConnectionHandler
-        } catch (e: Exception) {
-            null
-        }
-    }
+    val castHandler by playerConnection.service.castConnectionHandlerFlow.collectAsState()
     val isCasting by castHandler?.isCasting?.collectAsState() ?: remember { mutableStateOf(false) }
     val castIsPlaying by castHandler?.castIsPlaying?.collectAsState() ?: remember { mutableStateOf(false) }
 
@@ -1139,13 +1126,11 @@ private fun BoxScope.QueueMainContent(
                         useGlass = usePillGlass,
                         contentBaseColor = TextBackgroundColor,
                         onClick = {
-                            val nextChecked = !shuffleModeEnabled
+                            val nextShuffle = !playerConnection.player.shuffleModeEnabled
+                            val scrollTarget = (if (!nextShuffle) currentWindowIndex else 0).coerceAtLeast(0)
+                            playerConnection.player.shuffleModeEnabled = nextShuffle
                             coroutineScope.launch {
-                                lazyListState.animateScrollToItem(
-                                    (if (shuffleModeEnabled) currentWindowIndex else 0).coerceAtLeast(0),
-                                )
-                            }.invokeOnCompletion {
-                                playerConnection.player.shuffleModeEnabled = nextChecked
+                                lazyListState.animateScrollToItem(scrollTarget)
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -1519,28 +1504,31 @@ private fun BoxScope.QueueMainContent(
                                             )
                                 ) {
                                     processedDismiss = true
-                                    playerConnection.player.removeMediaItem(currentItem.firstPeriodIndex)
-                                    dismissJob?.cancel()
-                                    dismissJob = coroutineScope.launch {
-                                        val snackbarResult = snackbarHostState.showSnackbar(
-                                            message = context.getString(
-                                                R.string.removed_song_from_playlist,
-                                                currentItem.mediaItem.metadata?.title,
+                                    val removeIdx = currentItem.firstPeriodIndex
+                                    if (isValidQueueIndex(removeIdx, playerConnection.player.mediaItemCount)) {
+                                        playerConnection.player.removeMediaItem(removeIdx)
+                                        dismissJob?.cancel()
+                                        dismissJob = coroutineScope.launch {
+                                            val snackbarResult = snackbarHostState.showSnackbar(
+                                                message = context.getString(
+                                                    R.string.removed_song_from_playlist,
+                                                    currentItem.mediaItem.metadata?.title,
 
-                                            ),
-                                            actionLabel = context.getString(R.string.undo),
-                                            duration = SnackbarDuration.Short,
-                                        )
-                                        if (snackbarResult == SnackbarResult.ActionPerformed) {
-                                            playerConnection.player.addMediaItem(currentItem.mediaItem)
-                                            val addedIndex = playerConnection.player.mediaItemCount - 1
-                                            if (addedIndex >= 0) {
-                                                val targetIndex = currentItem.firstPeriodIndex.coerceIn(0, addedIndex)
-                                                if (addedIndex != targetIndex) {
-                                                    playerConnection.player.moveMediaItem(
-                                                        addedIndex,
-                                                        targetIndex,
-                                                    )
+                                                ),
+                                                actionLabel = context.getString(R.string.undo),
+                                                duration = SnackbarDuration.Short,
+                                            )
+                                            if (snackbarResult == SnackbarResult.ActionPerformed) {
+                                                playerConnection.player.addMediaItem(currentItem.mediaItem)
+                                                val addedIndex = playerConnection.player.mediaItemCount - 1
+                                                if (addedIndex >= 0) {
+                                                    val targetIndex = removeIdx.coerceIn(0, addedIndex)
+                                                    if (addedIndex != targetIndex) {
+                                                        playerConnection.player.moveMediaItem(
+                                                            addedIndex,
+                                                            targetIndex,
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1693,6 +1681,7 @@ private fun BoxScope.QueueMainContent(
                                                                     playerConnection.togglePlayPause()
                                                                 }
                                                             } else {
+                                                                val targetIndex = window.firstPeriodIndex
                                                                 if (isCasting) {
                                                                     val mediaId =
                                                                         window.mediaItem.mediaId
@@ -1700,17 +1689,18 @@ private fun BoxScope.QueueMainContent(
                                                                         castHandler?.navigateToMediaIfInQueue(
                                                                             mediaId
                                                                         ) ?: false
-                                                                    if (!navigated) {
+                                                                    if (!navigated && isValidQueueIndex(targetIndex, playerConnection.player.mediaItemCount)) {
                                                                         playerConnection.player.seekToDefaultPosition(
-                                                                            window.firstPeriodIndex
+                                                                            targetIndex
                                                                         )
                                                                     }
-                                                                } else {
-                                                                    playerConnection.player.seekToDefaultPosition(
-                                                                        window.firstPeriodIndex,
-                                                                    )
-                                                                    playerConnection.player.playWhenReady =
-                                                                        true
+                                                                } else if (isValidQueueIndex(targetIndex, playerConnection.player.mediaItemCount)) {
+                                                                    val player = playerConnection.player
+                                                                    player.seekToDefaultPosition(targetIndex)
+                                                                    if (shouldPrepareBeforePlay(player.playbackState)) {
+                                                                        player.prepare()
+                                                                    }
+                                                                    player.playWhenReady = true
                                                                 }
                                                             }
                                                         }
@@ -2062,5 +2052,13 @@ private fun QueueModePill(
         icon(iconColor)
     }
 }
+
+internal fun isValidQueueIndex(index: Int, mediaItemCount: Int): Boolean =
+    index in 0 until mediaItemCount
+
+internal fun shouldPrepareBeforePlay(playbackState: Int): Boolean =
+    playbackState == androidx.media3.common.Player.STATE_IDLE ||
+        playbackState == androidx.media3.common.Player.STATE_ENDED
+
 
 
