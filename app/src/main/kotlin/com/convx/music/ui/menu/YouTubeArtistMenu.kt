@@ -42,6 +42,9 @@ import com.convx.music.ui.component.Material3MenuGroup
 import com.convx.music.ui.component.Material3MenuItemData
 import com.convx.music.ui.component.NewAction
 import com.convx.music.ui.component.NewActionGrid
+import androidx.compose.foundation.shape.CircleShape
+import com.convx.music.ui.component.GlassMenuHeader
+import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.component.YouTubeListItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,12 +68,13 @@ fun YouTubeArtistMenu(
     val isPinned by database.speedDialDao.isPinned(artist.id).collectAsState(initial = false)
     val coroutineScope = rememberCoroutineScope()
 
-    YouTubeListItem(
-        item = artist,
-        trailingContent = {},
+    GlassMenuHeader(
+        thumbnailUrl = artist.thumbnail,
+        title = artist.title,
+        thumbnailShape = CircleShape,
     )
 
-    HorizontalDivider()
+    PopoverDivider()
 
     Spacer(modifier = Modifier.height(12.dp))
 

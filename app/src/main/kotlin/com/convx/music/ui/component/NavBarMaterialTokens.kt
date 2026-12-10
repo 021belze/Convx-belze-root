@@ -26,6 +26,29 @@ internal data class NavBarMaterialColors(
 )
 
 internal object NavBarMaterialTokens {
+    /**
+     * Once a glass surface reaches >= 92% opacity it reads as a solid island:
+     * keeping the puck on backdrop refraction would punch a transparent window
+     * through the solid island (revealing artwork underneath on Home).
+     */
+    const val SOLID_GLASS_OPACITY_THRESHOLD = 0.92f
+
+    fun shouldPuckUseBackdropRefraction(
+        useGlass: Boolean,
+        style: GlassStyle,
+        renderEffectSupported: Boolean,
+        surfaceOpacity: Float,
+    ): Boolean {
+        if (!useGlass) return false
+        if (shouldUseTranslucentGlassFallback(style, renderEffectSupported)) return false
+        return surfaceOpacity.coerceIn(0f, 1f) < SOLID_GLASS_OPACITY_THRESHOLD
+    }
+
+    fun resolveEffectivePureBlack(
+        pureBlackEnabled: Boolean,
+        effectiveDark: Boolean,
+    ): Boolean = pureBlackEnabled && effectiveDark
+
     fun resolveNavBarSurfaceColors(
         useGlass: Boolean,
         solidSurfaceColor: Color,
@@ -44,7 +67,8 @@ internal object NavBarMaterialTokens {
         } else if (surfaceTintColor.isSpecified) {
             lerp(clampedFallbackLum, surfaceTintColor.luminance(), clampedSurfaceOpacity)
         } else {
-            clampedFallbackLum
+            val defaultGlassTintLum = if (clampedFallbackLum > 0.5f) 0.96f else 0.07f
+            lerp(clampedFallbackLum, defaultGlassTintLum, clampedSurfaceOpacity)
         }
 
         val isLightSurface = effectiveLuminance >= 0.55f

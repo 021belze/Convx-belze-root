@@ -82,17 +82,23 @@ import com.convx.music.extensions.toMediaItem
 import com.convx.music.models.toMediaMetadata
 import com.convx.music.playback.ExoDownloadService
 import com.convx.music.playback.queues.YouTubeQueue
+import com.convx.music.ui.component.GlassMenuHeader
+import com.convx.music.ui.component.GlassMenuIconButton
 import com.convx.music.ui.component.ListDialog
 import com.convx.music.ui.component.LocalBottomSheetPageState
+import com.convx.music.ui.component.LocalGlassPopupSurface
 import com.convx.music.ui.component.Material3MenuGroup
 import com.convx.music.ui.component.Material3MenuItemData
 import com.convx.music.ui.component.NewAction
 import com.convx.music.ui.component.NewActionGrid
+import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.component.SongListItem
 import com.convx.music.ui.component.TextFieldDialog
 import android.widget.Toast
 import com.convx.music.utils.ExternalTagEditor
+import com.convx.music.utils.joinByBullet
 import com.convx.music.utils.listItemShape
+import com.convx.music.utils.makeTimeString
 import com.convx.music.ui.utils.ShowMediaInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -241,7 +247,7 @@ fun SongMenu(
             }
 
             items(listOf(song)) { song ->
-                SongListItem(song = song)
+                SongListItem(song = song, isSwipeable = false)
             }
         }
     }
@@ -296,30 +302,52 @@ fun SongMenu(
         }
     }
 
-    SongListItem(
-        song = song,
-        badges = {},
-        shape = listItemShape(0, 2),
-        trailingContent = {
-            IconButton(
-                onClick = {
-                    val s = song.song.toggleLike()
-                    database.query {
-                        update(s)
-                    }
-                    syncUtils.likeSong(s)
-                },
-            ) {
-                Icon(
-                    painter = painterResource(if (song.song.liked) R.drawable.favorite else R.drawable.favorite_border),
-                    tint = if (song.song.liked) MaterialTheme.colorScheme.error else LocalContentColor.current,
-                    contentDescription = null,
-                )
-            }
-        },
-    )
+    val toggleSongLike: () -> Unit = {
+        val s = song.song.toggleLike()
+        database.query {
+            update(s)
+        }
+        syncUtils.likeSong(s)
+    }
 
-    HorizontalDivider()
+    if (LocalGlassPopupSurface.current) {
+        GlassMenuHeader(
+            thumbnailUrl = song.song.thumbnailUrl,
+            title = song.song.title,
+            subtitle = joinByBullet(
+                song.artists.joinToString { it.name },
+                song.song.duration.takeIf { it > 0 }?.let { makeTimeString(it * 1000L) },
+            ),
+            trailingContent = {
+                GlassMenuIconButton(onClick = toggleSongLike) {
+                    Icon(
+                        painter = painterResource(if (song.song.liked) R.drawable.favorite else R.drawable.favorite_border),
+                        tint = if (song.song.liked) MaterialTheme.colorScheme.error else LocalContentColor.current,
+                        contentDescription = null,
+                    )
+                }
+            },
+        )
+        PopoverDivider()
+    } else {
+        SongListItem(
+            song = song,
+            badges = {},
+            isSwipeable = false,
+            shape = listItemShape(0, 2),
+            trailingContent = {
+                IconButton(onClick = toggleSongLike) {
+                    Icon(
+                        painter = painterResource(if (song.song.liked) R.drawable.favorite else R.drawable.favorite_border),
+                        tint = if (song.song.liked) MaterialTheme.colorScheme.error else LocalContentColor.current,
+                        contentDescription = null,
+                    )
+                }
+            },
+        )
+
+        HorizontalDivider()
+    }
 
     Spacer(modifier = Modifier.height(12.dp))
 

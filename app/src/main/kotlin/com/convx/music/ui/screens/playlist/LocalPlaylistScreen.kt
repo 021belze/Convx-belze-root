@@ -160,6 +160,7 @@ import com.convx.music.ui.component.ActionPromptDialog
 import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.GlassMorphSearchPill
 import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.IconButton
@@ -1032,87 +1033,44 @@ fun LocalPlaylistScreen(
                         )
                     }
                 }
-            } else if (isSearching) {
-                GlassCircleButton(
-                    onClick = {
-                        isSearching = false
-                        query = TextFieldValue()
-                    },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.arrow_back),
-                        contentDescription = null
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clip(chromeShape)
-                        .then(chromeBackgroundModifier)
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.search),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = chromeContentColor.copy(alpha = 0.6f)
-                            )
-                        },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.titleMedium.copy(color = chromeContentColor),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                            disabledIndicatorColor = Color.Transparent,
-                            cursorColor = chromeContentColor,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                    )
-                }
             } else {
-                GlassCircleButton(
-                    onClick = { navController.navigateUp() },
-                    onLongClick = { navController.backToMain() },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.arrow_back),
-                        contentDescription = null
-                    )
+                if (!isSearching) {
+                    GlassCircleButton(
+                        onClick = { navController.navigateUp() },
+                        onLongClick = { navController.backToMain() },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.arrow_back),
+                            contentDescription = null
+                        )
+                    }
+
+                    if (showTopBarTitle) {
+                        Text(
+                            text = playlist?.playlist?.name.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = chromeContentColor,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp)
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
 
-                if (showTopBarTitle) {
-                    Text(
-                        text = playlist?.playlist?.name.orEmpty(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = chromeContentColor,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp)
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
-
-                GlassCircleButton(onClick = { isSearching = true }) {
-                    Icon(
-                        painter = painterResource(R.drawable.search),
-                        contentDescription = null
-                    )
-                }
+                GlassMorphSearchPill(
+                    expanded = isSearching,
+                    query = query,
+                    onQueryChange = { query = it },
+                    onExpandedChange = { isSearching = it },
+                    focusRequester = focusRequester,
+                    contentColorOverride = chromeContentColor,
+                    modifier = if (isSearching) Modifier.weight(1f) else Modifier,
+                )
             }
         }
         }

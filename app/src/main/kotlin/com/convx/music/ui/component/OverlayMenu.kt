@@ -6,6 +6,7 @@ package com.convx.music.ui.component
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import android.content.res.Configuration
@@ -71,6 +73,8 @@ fun OverlayMenu(
     val maxHeight = (configuration.screenHeightDp - if (isLandscape) 16 else 32).dp
     val maxWidth = if (isLandscape) 740.dp else MenuMaxWidth
     val glassConfig = LocalGlassEffectConfig.current
+    val isLightPopup = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val popupPalette = GlassPopupSurfaceDefaults.palette(isLightPopup)
     val useGlass = isGlassAllowed() &&
         backdropCaptureAllowed &&
         glassConfig.style != GlassStyle.TRANSPARENT &&
@@ -85,14 +89,14 @@ fun OverlayMenu(
 
     AnimatedVisibility(
         visible = state.isVisible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(tween(durationMillis = 180, easing = FluidMotion.Travel)),
+        exit = fadeOut(tween(durationMillis = 160, easing = FastOutLinearInEasing)),
         modifier = modifier,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ScrimColor)
+                .background(if (isLightPopup) Color.Black.copy(alpha = 0.30f) else ScrimColor)
                 // No ripple and no indication: the scrim is a dismiss target, not a
                 // button, and a ripple spreading across the whole window on every
                 // outside tap looks like a bug.
@@ -111,22 +115,23 @@ fun OverlayMenu(
                 enter = scaleIn(
                     initialScale = 0.86f,
                     transformOrigin = expandOrigin,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                    animationSpec = spring(dampingRatio = 0.70f, stiffness = 520f),
                 ) + slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
-                    initialOffsetY = { if (isLandscape) it / 12 else it / 7 },
-                ) + fadeIn(tween(durationMillis = 200, easing = FluidMotion.Travel)),
+                    animationSpec = spring(dampingRatio = 0.74f, stiffness = 520f),
+                    initialOffsetY = { if (isLandscape) it / 14 else it / 8 },
+                ) + fadeIn(tween(durationMillis = 160, easing = FluidMotion.Travel)),
                 exit = scaleOut(
                     targetScale = 0.90f,
                     transformOrigin = expandOrigin,
-                    animationSpec = tween(durationMillis = 160, easing = FluidMotion.BodySoft),
-                ) + fadeOut(tween(durationMillis = 150, easing = FluidMotion.Travel)),
+                    animationSpec = tween(durationMillis = 150, easing = FastOutLinearInEasing),
+                ) + fadeOut(tween(durationMillis = 140, easing = FastOutLinearInEasing)),
             ) {
-                ProvideDarkGlassDialogTheme(darkGlass = true) {
+                ProvideGlassPopupTheme(isLight = isLightPopup) {
                     CompositionLocalProvider(
                         LocalGlassPopupSurface provides true,
-                        LocalDialogDarkGlass provides true,
-                        LocalContentColor provides Color.White,
+                        LocalGlassPopupIsLight provides isLightPopup,
+                        LocalDialogDarkGlass provides !isLightPopup,
+                        LocalContentColor provides popupPalette.contentColor,
                     ) {
                         Column(
                             modifier = Modifier
@@ -143,6 +148,7 @@ fun OverlayMenu(
                                     shape = cardShape,
                                     useGlass = useGlass,
                                     glassConfig = glassConfig,
+                                    isLight = isLightPopup,
                                 )
                                 // Swallows taps so a press on the menu itself does not reach the
                                 // scrim's dismiss handler underneath.

@@ -22,14 +22,15 @@ data class MusicTwoRowItemRenderer(
     val thumbnailOverlay: MusicResponsiveListItemRenderer.Overlay?,
 ) {
     val isSong: Boolean
-        get() = navigationEndpoint.endpoint is WatchEndpoint
+        get() = navigationEndpoint.watchEndpoint?.videoId != null
     val isPlaylist: Boolean
         get() =
             navigationEndpoint.browseEndpoint
                 ?.browseEndpointContextSupportedConfigs
                 ?.browseEndpointContextMusicConfig
                 ?.pageType ==
-                MUSIC_PAGE_TYPE_PLAYLIST
+                MUSIC_PAGE_TYPE_PLAYLIST ||
+                navigationEndpoint.watchPlaylistEndpoint?.playlistId != null
     val isAlbum: Boolean
         get() =
             navigationEndpoint.browseEndpoint

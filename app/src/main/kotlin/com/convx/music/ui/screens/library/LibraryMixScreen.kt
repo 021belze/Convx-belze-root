@@ -113,6 +113,7 @@ import com.convx.music.ui.component.rememberHeroSource
 import com.convx.music.ui.component.rememberHeroTint
 import com.convx.music.ui.menu.AlbumMenu
 import com.convx.music.ui.menu.ArtistMenu
+import com.convx.music.ui.theme.LocalAccentColor
 import com.convx.music.ui.menu.PlaylistMenu
 import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.theme.HeroTintedContent
@@ -188,19 +189,20 @@ fun LibraryMixScreen(
             null
         }
     }
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
     val heroSource = rememberHeroSource(staticArt = heroUrl)
     // Shared resolver, so Library falls back the same way Home and Search do instead of
-    // resolving the same preference by hand — its own fallback was colorScheme.primary,
-    // a saturated accent, where every other screen falls back to a neutral surface.
+    // resolving the same preference by hand. PureBlackHeroBackgroundKey is strictly gated
+    // to dark mode so switching to Light Mode never leaves Library locked to solid black.
     val tint = when {
-        pureBlackHero -> Color.Black
+        pureBlackHero && isDarkTheme -> Color.Black
         customBackground -> rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
         libraryBackgroundMode == LibraryBackgroundMode.THEME -> {
-            val primaryBase = MaterialTheme.colorScheme.primary
-            val fallback = if (MaterialTheme.colorScheme.background.luminance() < 0.5f && primaryBase.luminance() > 0.35f) {
-                lerp(primaryBase, Color.Black, 0.55f)
+            val fallback = if (isDarkTheme) {
+                val primaryBase = MaterialTheme.colorScheme.primary
+                if (primaryBase.luminance() > 0.35f) lerp(primaryBase, Color.Black, 0.55f) else primaryBase
             } else {
-                primaryBase
+                lerp(MaterialTheme.colorScheme.background, LocalAccentColor.current, 0.10f)
             }
             rememberAppBackgroundColor(fallback)
         }
@@ -417,9 +419,9 @@ fun LibraryMixScreen(
         fullBlur = true,
         modifier = Modifier.fillMaxSize(),
     ) {
-      if (libraryBackgroundMode == LibraryBackgroundMode.THUMBNAIL_BLUR && heroArtworkVisible) {
-          // Blurred thumbnail alone isn't dark/flat enough for text on top to
-          // stay readable — a uniform scrim, not just the bottom gradient.
+      if (libraryBackgroundMode == LibraryBackgroundMode.THUMBNAIL_BLUR && heroArtworkVisible && isDarkTheme) {
+          // Dark mode needs an extra scrim over blurred artwork; Light mode is already
+          // handled by HeroBackground's 72% light frost wash.
           Box(
               modifier = Modifier
                   .matchParentSize()

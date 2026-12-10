@@ -87,7 +87,10 @@ import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.ListDialog
 import com.convx.music.ui.component.ListItem
 import com.convx.music.ui.component.Material3MenuGroup
+import com.convx.music.ui.component.GlassMenuHeader
+import com.convx.music.ui.component.GlassMenuIconButton
 import com.convx.music.ui.component.Material3MenuItemData
+import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.component.NewAction
 import com.convx.music.ui.component.NewActionGrid
 import com.convx.music.ui.component.SongListItem
@@ -225,7 +228,7 @@ fun AlbumMenu(
             }
 
             items(notAddedList) { song ->
-                SongListItem(song = song)
+                SongListItem(song = song, isSwipeable = false)
             }
         }
     }
@@ -279,12 +282,12 @@ fun AlbumMenu(
         }
     }
 
-    AlbumListItem(
-        album = album,
-        showLikedIcon = false,
-        badges = {},
+    GlassMenuHeader(
+        thumbnailUrl = album.album.thumbnailUrl,
+        title = album.album.title,
+        subtitle = album.artists.joinToString { it.name }.ifBlank { album.album.year?.toString() },
         trailingContent = {
-            IconButton(
+            GlassMenuIconButton(
                 onClick = {
                     database.query {
                         update(album.album.toggleLike())
@@ -300,7 +303,7 @@ fun AlbumMenu(
         },
     )
 
-    HorizontalDivider()
+    PopoverDivider()
 
     Spacer(modifier = Modifier.height(12.dp))
 

@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -772,11 +773,11 @@ fun PlayerV2(
                         transitionSpec = {
                             if (targetState == PlayerInternalState.LYRICS || targetState == PlayerInternalState.QUEUE) {
                                 // Pure crossfade: lets Shared Elements smoothly morph top-left while lyrics fade in calmly
-                                fadeIn(animationSpec = tween(600, easing = FastOutSlowInEasing)) togetherWith 
-                                fadeOut(animationSpec = tween(600, easing = FastOutSlowInEasing))
+                                fadeIn(animationSpec = tween(300, easing = FastOutSlowInEasing)) togetherWith 
+                                fadeOut(animationSpec = tween(240, easing = FastOutSlowInEasing))
                             } else {
-                                fadeIn(animationSpec = tween(600, easing = FastOutSlowInEasing)) togetherWith 
-                                fadeOut(animationSpec = tween(600, easing = FastOutSlowInEasing))
+                                fadeIn(animationSpec = tween(280, easing = FastOutSlowInEasing)) togetherWith 
+                                fadeOut(animationSpec = tween(240, easing = FastOutSlowInEasing))
                             }.using(
                                 // Ensure the Lyrics pane is drawn OVER the Cover pane during transition
                                 androidx.compose.animation.SizeTransform(clip = false)
@@ -1153,8 +1154,8 @@ fun PlayerV2(
                                     modifier = Modifier
                                         .weight(1f)
                                         .animateEnterExit(
-                                            enter = slideInVertically(animationSpec = tween(600, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(600)),
-                                            exit = fadeOut(animationSpec = tween(400)) + slideOutVertically(animationSpec = tween(400, easing = FastOutSlowInEasing)) { it }
+                                            enter = slideInVertically(animationSpec = tween(320, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(280)),
+                                            exit = fadeOut(animationSpec = tween(220)) + slideOutVertically(animationSpec = tween(240, easing = FastOutSlowInEasing)) { it }
                                         )
                                 ) {
                                     if (targetState == PlayerInternalState.LYRICS) {
@@ -1191,12 +1192,12 @@ fun PlayerV2(
             // Persistent Controls Array (Always at the bottom)
             AnimatedVisibility(
                     visible = effectiveControlsVisible,
-                    enter = fadeIn(animationSpec = tween(500, easing = LinearOutSlowInEasing)) +
-                            slideInVertically(animationSpec = tween(500, easing = LinearOutSlowInEasing)) { it / 2 } +
-                            androidx.compose.animation.expandVertically(animationSpec = tween(500, easing = LinearOutSlowInEasing)),
-                    exit = fadeOut(animationSpec = tween(500, easing = LinearOutSlowInEasing)) +
-                           slideOutVertically(animationSpec = tween(500, easing = LinearOutSlowInEasing)) { it / 2 } +
-                           androidx.compose.animation.shrinkVertically(animationSpec = tween(500, easing = LinearOutSlowInEasing))
+                    enter = fadeIn(animationSpec = tween(260, easing = LinearOutSlowInEasing)) +
+                            slideInVertically(animationSpec = tween(280, easing = LinearOutSlowInEasing)) { it / 2 } +
+                            androidx.compose.animation.expandVertically(animationSpec = tween(280, easing = LinearOutSlowInEasing)),
+                    exit = fadeOut(animationSpec = tween(220, easing = LinearOutSlowInEasing)) +
+                           slideOutVertically(animationSpec = tween(240, easing = LinearOutSlowInEasing)) { it / 2 } +
+                           androidx.compose.animation.shrinkVertically(animationSpec = tween(240, easing = LinearOutSlowInEasing))
                 ) {
                     Column(
                         modifier = Modifier
@@ -1431,12 +1432,12 @@ fun PlayerV2(
             // Bottom Utility Action Bar
             AnimatedVisibility(
                 visible = effectiveControlsVisible && !focusActive,
-                enter = fadeIn(animationSpec = tween(500, easing = LinearOutSlowInEasing)) +
-                        slideInVertically(animationSpec = tween(500, easing = LinearOutSlowInEasing)) { it / 2 } +
-                        androidx.compose.animation.expandVertically(animationSpec = tween(500, easing = LinearOutSlowInEasing)),
-                exit = fadeOut(animationSpec = tween(500, easing = LinearOutSlowInEasing)) +
-                       slideOutVertically(animationSpec = tween(500, easing = LinearOutSlowInEasing)) { it / 2 } +
-                       androidx.compose.animation.shrinkVertically(animationSpec = tween(500, easing = LinearOutSlowInEasing))
+                enter = fadeIn(animationSpec = tween(260, easing = LinearOutSlowInEasing)) +
+                        slideInVertically(animationSpec = tween(280, easing = LinearOutSlowInEasing)) { it / 2 } +
+                        androidx.compose.animation.expandVertically(animationSpec = tween(280, easing = LinearOutSlowInEasing)),
+                exit = fadeOut(animationSpec = tween(220, easing = LinearOutSlowInEasing)) +
+                       slideOutVertically(animationSpec = tween(240, easing = LinearOutSlowInEasing)) { it / 2 } +
+                       androidx.compose.animation.shrinkVertically(animationSpec = tween(240, easing = LinearOutSlowInEasing))
             ) {
                 Row(
                     modifier = Modifier
@@ -1563,8 +1564,8 @@ fun PlayerV2(
                     AnimatedContent(
                         targetState = playerState,
                         transitionSpec = {
-                            fadeIn(animationSpec = tween(600, easing = FastOutSlowInEasing)) togetherWith 
-                            fadeOut(animationSpec = tween(600, easing = FastOutSlowInEasing))
+                            fadeIn(animationSpec = tween(300, easing = FastOutSlowInEasing)) togetherWith 
+                            fadeOut(animationSpec = tween(240, easing = FastOutSlowInEasing))
                         },
                         modifier = Modifier.fillMaxSize(),
                         label = "LandscapeInternalWindow"
@@ -2077,7 +2078,17 @@ fun PlayerV2(
             }
         }
         
-        PlayerPopoverOverlay(state = popoverHostState)
+        val playerPopoverForceDark = when (playerBackground) {
+            PlayerBackgroundStyle.DEFAULT -> MaterialTheme.colorScheme.surface.luminance() <= 0.5f
+            PlayerBackgroundStyle.STATIC -> staticColorLuminance <= 0.4f
+            PlayerBackgroundStyle.CUSTOM_GRADIENT -> !customGradientIsLight
+            else -> true
+        }
+        PlayerPopoverOverlay(
+            state = popoverHostState,
+            forceDarkGlass = playerPopoverForceDark,
+            forceLightGlass = !playerPopoverForceDark,
+        )
 
         if (showAudioDeviceBottomSheet) {
             AudioDeviceBottomSheet(onDismiss = { showAudioDeviceBottomSheet = false })

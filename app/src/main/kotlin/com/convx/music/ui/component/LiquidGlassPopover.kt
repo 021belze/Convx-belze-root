@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -45,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -63,6 +65,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
 import kotlinx.coroutines.coroutineScope
@@ -273,51 +277,129 @@ fun Modifier.captureAnchorBounds(onBounds: (PopoverAnchorRect) -> Unit): Modifie
 
 private val PopoverCardShape = ContinuousRoundedRectangle(24.dp)
 
+/** True when the enclosing glass popup renders with Light Frosted material rather than Dark Smoked. */
+val LocalGlassPopupIsLight = staticCompositionLocalOf { false }
+
+@Immutable
+internal data class GlassPopupPalette(
+    val isLight: Boolean,
+    val surfaceTint: Color,
+    val glassSurfaceOpacity: Float,
+    val glassOverlayAlpha: Float,
+    val solidFallback: Color,
+    val solidFallbackAlpha: Float,
+    val contentColor: Color,
+    val secondaryContentColor: Color,
+    val dividerColor: Color,
+    val sectionFill: Color,
+    val sectionBorder: Color,
+    val tileFill: Color,
+    val tileBorder: Color,
+    val rimTop: Color,
+    val rimBottom: Color,
+    val errorColor: Color,
+)
+
 internal object GlassPopupSurfaceDefaults {
     val DarkSurfaceTint = Color(0xFF18181A)
     val SolidFallbackSurface = Color(0xFF1C1C1E)
-    val RimBrush: Brush = Brush.verticalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.34f),
-            Color.White.copy(alpha = 0.10f),
-        )
+    val LightSurfaceTint = Color(0xFFF5F5F7)
+    val LightSolidFallbackSurface = Color(0xFFFFFFFF)
+
+    val DarkPalette = GlassPopupPalette(
+        isLight = false,
+        surfaceTint = DarkSurfaceTint,
+        glassSurfaceOpacity = 0.56f,
+        glassOverlayAlpha = 0.54f,
+        solidFallback = SolidFallbackSurface,
+        solidFallbackAlpha = 0.94f,
+        contentColor = Color.White,
+        secondaryContentColor = Color.White.copy(alpha = 0.68f),
+        dividerColor = Color.White.copy(alpha = 0.12f),
+        sectionFill = Color.White.copy(alpha = 0.06f),
+        sectionBorder = Color.White.copy(alpha = 0.10f),
+        tileFill = Color.White.copy(alpha = 0.10f),
+        tileBorder = Color.White.copy(alpha = 0.14f),
+        rimTop = Color.White.copy(alpha = 0.34f),
+        rimBottom = Color.White.copy(alpha = 0.10f),
+        errorColor = Color(0xFFFF6961),
     )
 
+    val LightPalette = GlassPopupPalette(
+        isLight = true,
+        surfaceTint = LightSurfaceTint,
+        glassSurfaceOpacity = 0.68f,
+        glassOverlayAlpha = 0.72f,
+        solidFallback = LightSolidFallbackSurface,
+        solidFallbackAlpha = 0.96f,
+        contentColor = Color(0xFF1C1C1E),
+        secondaryContentColor = Color(0xFF6C6C70),
+        dividerColor = Color.Black.copy(alpha = 0.08f),
+        sectionFill = Color.Black.copy(alpha = 0.04f),
+        sectionBorder = Color.Black.copy(alpha = 0.07f),
+        tileFill = Color.Black.copy(alpha = 0.06f),
+        tileBorder = Color.Black.copy(alpha = 0.09f),
+        rimTop = Color.White.copy(alpha = 0.85f),
+        rimBottom = Color.Black.copy(alpha = 0.10f),
+        errorColor = Color(0xFFD32F2F),
+    )
+
+    val RimBrush: Brush = Brush.verticalGradient(
+        colors = listOf(DarkPalette.rimTop, DarkPalette.rimBottom)
+    )
+
+    val LightRimBrush: Brush = Brush.verticalGradient(
+        colors = listOf(LightPalette.rimTop, LightPalette.rimBottom)
+    )
+
+    fun palette(isLight: Boolean): GlassPopupPalette = if (isLight) LightPalette else DarkPalette
+
     fun darkGlassConfig(base: GlassEffectConfig): GlassEffectConfig =
-        base.copy(
-            surfaceTintColor = DarkSurfaceTint,
-            surfaceOpacity = 0.56f,
+        glassConfigFor(base, isLight = false)
+
+    fun glassConfigFor(base: GlassEffectConfig, isLight: Boolean): GlassEffectConfig {
+        val p = palette(isLight)
+        return base.copy(
+            surfaceTintColor = p.surfaceTint,
+            surfaceOpacity = p.glassSurfaceOpacity,
         )
+    }
 }
 
 /**
  * Shared liquid-glass surface recipe used by both Mini Glass Popups ([PlayerPopoverOverlay])
- * and Large Glass Popups ([OverlayMenu]) so both popup tiers share identical material DNA.
+ * and Large Glass Popups ([OverlayMenu]) so both popup tiers share identical material DNA
+ * and adapt cleanly between Light Frosted Glass and Dark Smoked Glass.
  */
 @Composable
 internal fun Modifier.glassPopupSurface(
     shape: CornerBasedShape,
     useGlass: Boolean,
     glassConfig: GlassEffectConfig,
+    isLight: Boolean = false,
 ): Modifier {
-    val darkConfig = remember(glassConfig) { GlassPopupSurfaceDefaults.darkGlassConfig(glassConfig) }
+    val palette = GlassPopupSurfaceDefaults.palette(isLight)
+    val tunedConfig = remember(glassConfig, isLight) {
+        GlassPopupSurfaceDefaults.glassConfigFor(glassConfig, isLight)
+    }
+    val rimBrush = if (isLight) GlassPopupSurfaceDefaults.LightRimBrush else GlassPopupSurfaceDefaults.RimBrush
     val surface = if (useGlass) {
         this
             .clip(shape)
             .liquidGlass(
-                config = darkConfig,
+                config = tunedConfig,
                 shape = shape,
-                highlightAlpha = 0.34f,
+                highlightAlpha = if (isLight) 0.45f else 0.34f,
                 backdropScale = 0.75f,
             )
-            .background(GlassPopupSurfaceDefaults.DarkSurfaceTint.copy(alpha = 0.54f), shape)
+            .background(palette.surfaceTint.copy(alpha = palette.glassOverlayAlpha), shape)
     } else {
         this
             .shadow(elevation = 16.dp, shape = shape, clip = false)
             .clip(shape)
-            .background(GlassPopupSurfaceDefaults.SolidFallbackSurface.copy(alpha = 0.94f), shape)
+            .background(palette.solidFallback.copy(alpha = palette.solidFallbackAlpha), shape)
     }
-    return surface.border(width = 0.75.dp, brush = GlassPopupSurfaceDefaults.RimBrush, shape = shape)
+    return surface.border(width = 0.75.dp, brush = rimBrush, shape = shape)
 }
 
 /**
@@ -330,6 +412,8 @@ fun PlayerPopoverOverlay(
     modifier: Modifier = Modifier,
     glassComponent: GlassComponent = GlassComponent.PLAYER,
     backdropCaptureAllowed: Boolean = true,
+    forceDarkGlass: Boolean = (glassComponent == GlassComponent.PLAYER),
+    forceLightGlass: Boolean = false,
 ) {
     if (state.currentPage == null) return
     val expandAnim = remember { Animatable(0f) }
@@ -349,15 +433,15 @@ fun PlayerPopoverOverlay(
                 launch {
                     expandAnim.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 340, easing = FluidMotion.SurfaceExpand),
+                        animationSpec = spring(dampingRatio = 0.68f, stiffness = 540f),
                     )
                 }
                 launch {
                     contentAlphaAnim.animateTo(
                         targetValue = 1f,
                         animationSpec = tween(
-                            durationMillis = 210,
-                            delayMillis = 30,
+                            durationMillis = 180,
+                            delayMillis = 20,
                             easing = FluidMotion.Travel,
                         ),
                     )
@@ -368,13 +452,13 @@ fun PlayerPopoverOverlay(
                 launch {
                     expandAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 200, easing = FluidMotion.BodySoft),
+                        animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
                     )
                 }
                 launch {
                     contentAlphaAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 130, easing = FluidMotion.Travel),
+                        animationSpec = tween(durationMillis = 120, easing = FastOutLinearInEasing),
                     )
                 }
             }
@@ -464,11 +548,18 @@ fun PlayerPopoverOverlay(
             )
         }
 
+        val isLightPopup = forceLightGlass || (!forceDarkGlass && MaterialTheme.colorScheme.background.luminance() > 0.5f)
+        val popupPalette = GlassPopupSurfaceDefaults.palette(isLightPopup)
+
         // Tap-outside light scrim
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.28f * contentAlphaAnim.value.coerceIn(0f, 1f)))
+                .background(
+                    Color.Black.copy(
+                        alpha = (if (isLightPopup) 0.18f else 0.28f) * contentAlphaAnim.value.coerceIn(0f, 1f)
+                    )
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -481,7 +572,14 @@ fun PlayerPopoverOverlay(
         Box(
             modifier = Modifier
                 .offset { IntOffset(placement.offsetX, placement.offsetY) }
-                .onSizeChanged { measuredSize = it }
+                .onSizeChanged { newSize ->
+                    if (state.isVisible &&
+                        (kotlin.math.abs(newSize.width - measuredSize.width) > 2 ||
+                            kotlin.math.abs(newSize.height - measuredSize.height) > 2)
+                    ) {
+                        measuredSize = newSize
+                    }
+                }
                 .graphicsLayer {
                     val p = expandAnim.value
                     if (hasValidAnchor) {
@@ -508,6 +606,7 @@ fun PlayerPopoverOverlay(
                     shape = PopoverCardShape,
                     useGlass = useGlass,
                     glassConfig = glassConfig,
+                    isLight = isLightPopup,
                 )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -515,28 +614,29 @@ fun PlayerPopoverOverlay(
                     onClick = {},
                 )
         ) {
-            ProvideDarkGlassDialogTheme(darkGlass = true) {
+            ProvideGlassPopupTheme(isLight = isLightPopup) {
                 CompositionLocalProvider(
                     LocalGlassPopupSurface provides true,
-                    LocalDialogDarkGlass provides true,
-                    LocalContentColor provides Color.White,
+                    LocalGlassPopupIsLight provides isLightPopup,
+                    LocalDialogDarkGlass provides !isLightPopup,
+                    LocalContentColor provides popupPalette.contentColor,
                 ) {
                     AnimatedContent(
                         targetState = state.currentPageEntry,
                         contentKey = { it?.id },
                         transitionSpec = {
                             val forward = state.navDirection >= 0
-                            (slideInHorizontally(animationSpec = tween(220, easing = FluidMotion.Travel)) { width ->
+                            (slideInHorizontally(animationSpec = tween(180, easing = FluidMotion.Travel)) { width ->
                                 if (forward) width / 3 else -width / 3
-                            } + fadeIn(tween(200, easing = FluidMotion.Travel))) togetherWith
-                                (slideOutHorizontally(animationSpec = tween(180, easing = FluidMotion.Travel)) { width ->
+                            } + fadeIn(tween(160, easing = FluidMotion.Travel))) togetherWith
+                                (slideOutHorizontally(animationSpec = tween(140, easing = FluidMotion.Travel)) { width ->
                                     if (forward) -width / 3 else width / 3
-                                } + fadeOut(tween(150, easing = FluidMotion.Travel)))
+                                } + fadeOut(tween(120, easing = FluidMotion.Travel)))
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer { alpha = contentAlphaAnim.value.coerceIn(0f, 1f) }
-                            .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)),
+                            .animateContentSize(animationSpec = spring(dampingRatio = 0.64f, stiffness = 580f)),
                         label = "PopoverSubpage",
                     ) { pageEntry ->
                         Column(
@@ -560,6 +660,7 @@ fun PopoverHeader(
     title: String,
     modifier: Modifier = Modifier,
 ) {
+    val palette = GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current)
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -571,7 +672,7 @@ fun PopoverHeader(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
+                color = palette.contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -588,6 +689,7 @@ fun PopoverSubpageHeader(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current)
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -600,14 +702,14 @@ fun PopoverSubpageHeader(
             Icon(
                 painter = painterResource(R.drawable.arrow_back),
                 contentDescription = stringResource(R.string.popover_back),
-                tint = Color.White.copy(alpha = 0.85f),
+                tint = palette.contentColor.copy(alpha = 0.85f),
                 modifier = Modifier.size(18.dp),
             )
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
+                color = palette.contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -625,6 +727,7 @@ fun PopoverQuickAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -638,7 +741,7 @@ fun PopoverQuickAction(
             text = label,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
-            color = Color.White.copy(alpha = 0.92f),
+            color = palette.contentColor.copy(alpha = 0.92f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -648,8 +751,9 @@ fun PopoverQuickAction(
 /** Subtle separator inside a floating popover card. */
 @Composable
 fun PopoverDivider() {
+    val palette = GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current)
     HorizontalDivider(
-        color = Color.White.copy(alpha = 0.12f),
+        color = palette.dividerColor,
         thickness = 0.6.dp,
         modifier = Modifier.padding(vertical = 4.dp, horizontal = 14.dp),
     )
@@ -664,8 +768,10 @@ fun PopoverMenuItem(
     subtitle: String? = null,
     leadingIcon: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
-    accentColor: Color = Color.White,
+    accentColor: Color = Color.Unspecified,
 ) {
+    val palette = GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current)
+    val resolvedAccent = if (accentColor.isSpecified) accentColor else palette.contentColor
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -679,7 +785,7 @@ fun PopoverMenuItem(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(22.dp),
             ) {
-                CompositionLocalProvider(LocalContentColor provides accentColor) {
+                CompositionLocalProvider(LocalContentColor provides resolvedAccent) {
                     leadingIcon()
                 }
             }
@@ -689,7 +795,7 @@ fun PopoverMenuItem(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                color = accentColor,
+                color = resolvedAccent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -697,7 +803,7 @@ fun PopoverMenuItem(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.65f),
+                    color = palette.secondaryContentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

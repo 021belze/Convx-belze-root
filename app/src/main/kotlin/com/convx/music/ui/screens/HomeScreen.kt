@@ -243,10 +243,10 @@ import com.convx.music.viewmodels.DailyDiscoverItem
  * grids used to stack 4 rows each, so ~40 rows could be live simultaneously. Two rows
  * matches the survey's "2x2 grid" preference for recent activity and halves that.
  */
-private const val SongGridRows = 2
+private const val SongGridRows = 4
 private const val QuickPicksGridRows = 4
 private const val MaxSimilarSections = 2
-private const val MaxHomePageSections = 3
+private const val MaxHomePageSections = 24
 
 /** Rows of album/artist tiles a local shelf shows before the full list takes over. */
 private const val LocalShelfRows = 2
@@ -907,7 +907,16 @@ fun HomeScreen(
 
                             is AlbumItem -> navController.navigate("album/${item.id}")
                             is ArtistItem -> navController.navigate("artist/${item.id}")
-                            is PlaylistItem -> navController.navigate("online_playlist/${item.id}")
+                            is PlaylistItem -> {
+                                val directRadioEndpoint = item.playEndpoint
+                                if (directRadioEndpoint != null &&
+                                    (item.id.startsWith("RDAM") || item.id.startsWith("RDEM"))
+                                ) {
+                                    playerConnection.playQueue(YouTubeQueue(directRadioEndpoint))
+                                } else {
+                                    navController.navigate("online_playlist/${item.id}")
+                                }
+                            }
                         }
                     },
                     onLongClick = {
@@ -1011,9 +1020,7 @@ fun HomeScreen(
             return@remember list
         } else {
             if (heroCardEnabled && heroCandidates.isNotEmpty()) list.add(HomeSection.Hero)
-            // Speed Dial section commented out per request -- gated out here rather than
-            // deleting the section's rendering code, so it is one line to bring back.
-            // if (speedDialItems.isNotEmpty()) list.add(HomeSection.SpeedDial)
+            if (speedDialItems.isNotEmpty()) list.add(HomeSection.SpeedDial)
             if (quickPicks?.isNotEmpty() == true) list.add(HomeSection.QuickPicks)
             if (communityPlaylists?.isNotEmpty() == true) list.add(HomeSection.FromTheCommunity)
             if (dailyDiscover?.isNotEmpty() == true) list.add(HomeSection.DailyDiscover)
@@ -1123,7 +1130,7 @@ fun HomeScreen(
                 HomeSection.DailyDiscover to 60,
                 HomeSection.AccountPlaylists to 50,
                 HomeSection.ForgottenFavorites to 40,
-                HomeSection.MoodAndGenres to 10
+                HomeSection.MoodAndGenres to -100
             )
 
             list.sortedByDescending { section ->
@@ -1198,7 +1205,7 @@ fun HomeScreen(
             )
             HomeImageBackground(contentLoaded = homePage != null)
 
-            val horizontalLazyGridItemWidthFactor = if (maxWidth * 0.475f >= 320.dp) 0.475f else 0.9f
+            val horizontalLazyGridItemWidthFactor = if (maxWidth * 0.475f >= 320.dp) 0.475f else 0.85f
             val horizontalLazyGridItemWidth = maxWidth * horizontalLazyGridItemWidthFactor
             val quickPicksSnapLayoutInfoProvider = remember(quickPicksLazyGridState) {
                 SnapLayoutInfoProvider(
@@ -1237,6 +1244,7 @@ fun HomeScreen(
                 speedDialColumnsOverride = speedDialColumnsOverride,
                 speedDialHeightOverride = speedDialHeightOverride,
                 speedDialCornerOverride = speedDialCornerOverride,
+                homeGridColumnsOverride = homeGridColumnsOverride,
                 horizontalLazyGridItemWidth = horizontalLazyGridItemWidth,
                 quickPicksGridState = quickPicksLazyGridState,
                 quickPicksSnapLayoutInfoProvider = quickPicksSnapLayoutInfoProvider,
@@ -1546,6 +1554,7 @@ private data class HomeSectionDeps(
     val speedDialColumnsOverride: Int,
     val speedDialHeightOverride: Int,
     val speedDialCornerOverride: Int,
+    val homeGridColumnsOverride: Int,
     val horizontalLazyGridItemWidth: Dp,
     val quickPicksGridState: LazyGridState,
     val quickPicksSnapLayoutInfoProvider: SnapLayoutInfoProvider,
@@ -2035,10 +2044,19 @@ private fun LazyListScope.speedDialSection(
                                                                     // PlaylistEntity.generatePlaylistId) isn't a real YouTube
                                                                     // playlist — online_playlist/ can't resolve it and silently
                                                                     // fails to open.
-                                                                    is PlaylistItem -> deps.navController.navigate(
-                                                                        if (randomItem.id.startsWith("LP")) "local_playlist/${randomItem.id}"
-                                                                        else "online_playlist/${randomItem.id}"
-                                                                    )
+                                                                    is PlaylistItem -> {
+                                                                        if (randomItem.id.startsWith("LP")) {
+                                                                            deps.navController.navigate("local_playlist/${randomItem.id}")
+                                                                        } else if (randomItem.id.startsWith("RDAM") || randomItem.id.startsWith("RDEM")) {
+                                                                            deps.playerConnection.playQueue(
+                                                                                YouTubeQueue(
+                                                                                    randomItem.playEndpoint ?: WatchEndpoint(playlistId = randomItem.id)
+                                                                                )
+                                                                            )
+                                                                        } else {
+                                                                            deps.navController.navigate("online_playlist/${randomItem.id}")
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -2087,10 +2105,19 @@ private fun LazyListScope.speedDialSection(
                                                                 // PlaylistEntity.generatePlaylistId) isn't a real YouTube
                                                                 // playlist — online_playlist/ can't resolve it and silently
                                                                 // fails to open. This is the pinned-playlist-doesn't-open bug.
-                                                                is PlaylistItem -> deps.navController.navigate(
-                                                                    if (item.id.startsWith("LP")) "local_playlist/${item.id}"
-                                                                    else "online_playlist/${item.id}"
-                                                                )
+                                                                is PlaylistItem -> {
+                                                                    if (item.id.startsWith("LP")) {
+                                                                        deps.navController.navigate("local_playlist/${item.id}")
+                                                                    } else if (item.id.startsWith("RDAM") || item.id.startsWith("RDEM")) {
+                                                                        deps.playerConnection.playQueue(
+                                                                            YouTubeQueue(
+                                                                                item.playEndpoint ?: WatchEndpoint(playlistId = item.id)
+                                                                            )
+                                                                        )
+                                                                    } else {
+                                                                        deps.navController.navigate("online_playlist/${item.id}")
+                                                                    }
+                                                                }
                                                             }
                                                         },
                                                         onLongClick = {
@@ -2186,9 +2213,10 @@ private fun LazyListScope.quickPicksSection(
         item(key = "quick_picks_list", contentType = "quick_picks_list") {
             val distinctQuickPicks =
                 remember(quickPicks) { quickPicks.distinctBy { it.id } }
+            val rows = min(QuickPicksGridRows, distinctQuickPicks.size).coerceAtLeast(1)
             LazyHorizontalGrid(
                 state = deps.quickPicksGridState,
-                rows = GridCells.Fixed(QuickPicksGridRows),
+                rows = GridCells.Fixed(rows),
                 flingBehavior = rememberEdgeAwareFlingBehavior(
                     deps.quickPicksGridState,
                     rememberSnapFlingBehavior(deps.quickPicksSnapLayoutInfoProvider),
@@ -2197,7 +2225,7 @@ private fun LazyListScope.quickPicksSection(
                     .asPaddingValues().plusStart(deps.sideInset),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(ListItemHeight * QuickPicksGridRows)
+                    .height(ListItemHeight * rows)
                     .bleedStart(deps.sideInset)
             ) {
                 itemsIndexed(
@@ -2214,7 +2242,7 @@ private fun LazyListScope.quickPicksSection(
                         isPlaying = isPlaying,
                         isSwipeable = false,
                         flat = true,
-                        shape = listItemShape(index = index % QuickPicksGridRows, count = QuickPicksGridRows),
+                        shape = listItemShape(index = index % rows, count = rows),
                         trailingContent = {
                             IconButton(
                                 onClick = {
@@ -2431,29 +2459,40 @@ private fun LazyListScope.keepListeningSection(
         // a "pick up where I left off" shelf, where the first few entries are the point.
         val spotlightItems = keepListening.drop(heroCount)
         if (spotlightItems.isNotEmpty()) {
-            item(key = "keep_listening_spotlight", contentType = "spotlight_row") {
-                // See the local shelf above: a pager spends the whole fling on one page,
-                // so this row felt inert next to the vertical list it sits in.
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = AppleTokens.Gutter)
-                        .plusStart(deps.sideInset),
-                    horizontalArrangement = Arrangement.spacedBy(SpotlightCardSpacing),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(SpotlightCardHeight)
-                        .bleedStart(deps.sideInset),
-                ) {
-                    items(
-                        spotlightItems,
-                        key = { it.id },
-                        contentType = { "spotlight_card" },
-                    ) { localItem ->
-                        SpotlightCard(
-                            thumbnailUrl = localItem.thumbnailUrl,
-                            title = localItem.title,
-                            subtitle = localItem.spotlightSubtitle(),
-                            onClick = { deps.onLocalItemClick(localItem) },
-                        )
+            val useExplicitGrid = deps.homeGridColumnsOverride > 0
+            if (useExplicitGrid) {
+                val cols = keepListeningColumns.coerceIn(2, 6)
+                localItemRows(
+                    deps = deps,
+                    keyPrefix = "keep_listening_grid",
+                    items = spotlightItems.take(cols * 3),
+                    columns = cols,
+                )
+            } else {
+                item(key = "keep_listening_spotlight", contentType = "spotlight_row") {
+                    // See the local shelf above: a pager spends the whole fling on one page,
+                    // so this row felt inert next to the vertical list it sits in.
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = AppleTokens.Gutter)
+                            .plusStart(deps.sideInset),
+                        horizontalArrangement = Arrangement.spacedBy(SpotlightCardSpacing),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(SpotlightCardHeight)
+                            .bleedStart(deps.sideInset),
+                    ) {
+                        items(
+                            spotlightItems,
+                            key = { it.id },
+                            contentType = { "spotlight_card" },
+                        ) { localItem ->
+                            SpotlightCard(
+                                thumbnailUrl = localItem.thumbnailUrl,
+                                title = localItem.title,
+                                subtitle = localItem.spotlightSubtitle(),
+                                onClick = { deps.onLocalItemClick(localItem) },
+                            )
+                        }
                     }
                 }
             }
@@ -2768,15 +2807,16 @@ private fun LazyListScope.homePageSection(
             item(key = "home_section_list_${section.index}", contentType = "grid_carousel") {
                 val distinctSectionSongs =
                     remember(sectionSongs) { sectionSongs.distinctBy { it.id } }
+                val rows = min(SongGridRows, distinctSectionSongs.size).coerceAtLeast(1)
                 LazyHorizontalGrid(
                     state = rememberLazyGridState(),
-                    rows = GridCells.Fixed(SongGridRows),
+                    rows = GridCells.Fixed(rows),
                     contentPadding = WindowInsets.systemBars
                         .only(WindowInsetsSides.Horizontal)
                         .asPaddingValues().plusStart(deps.sideInset),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(ListItemHeight * SongGridRows)
+                        .height(ListItemHeight * rows)
                         .bleedStart(deps.sideInset)
                 ) {
                     itemsIndexed(
@@ -2788,7 +2828,7 @@ private fun LazyListScope.homePageSection(
                             isActive = song.id == mediaMetadata?.id,
                             isPlaying = isPlaying,
                             isSwipeable = false,
-                            shape = listItemShape(index = index % SongGridRows, count = SongGridRows),
+                            shape = listItemShape(index = index % rows, count = rows),
                             trailingContent = {
                                 IconButton(
                                     onClick = {

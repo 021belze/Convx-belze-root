@@ -287,15 +287,16 @@ private fun GlassPopupActionTile(
             performAction = false
         }
     }
+    val palette = GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current)
     val bgColor = if (action.backgroundColor != Color.Unspecified) {
         action.backgroundColor
     } else {
-        Color.White.copy(alpha = 0.10f)
+        palette.tileFill
     }
     val contentCol = if (action.contentColor != Color.Unspecified) {
         action.contentColor
     } else {
-        Color.White
+        palette.contentColor
     }
     val effectiveAlpha = if (action.enabled) 1f else 0.45f
     Column(
@@ -305,7 +306,7 @@ private fun GlassPopupActionTile(
             .graphicsLayer { alpha = effectiveAlpha }
             .clip(GlassQuickTileShape)
             .background(bgColor, GlassQuickTileShape)
-            .border(0.5.dp, Color.White.copy(alpha = 0.14f), GlassQuickTileShape)
+            .border(0.5.dp, palette.tileBorder, GlassQuickTileShape)
             .semantics { role = Role.Button }
             .clickable(enabled = action.enabled) { performAction = true }
             .padding(vertical = 10.dp, horizontal = 6.dp),

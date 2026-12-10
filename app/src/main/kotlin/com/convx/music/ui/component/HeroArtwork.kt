@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.drawWithCache
@@ -180,6 +181,24 @@ fun Color.asDeepTint(): Color {
 }
 
 /**
+ * Light-mode counterpart to [asDeepTint]: produces a soft, airy pastel wash from an
+ * extracted artwork color so Light Mode hero/library backgrounds never turn muddy or dark.
+ */
+fun Color.asSoftLightTint(): Color {
+    val hsl = FloatArray(3)
+    androidx.core.graphics.ColorUtils.colorToHSL(toArgb(), hsl)
+    hsl[1] = if (hsl[1] < 0.05f) 0f else hsl[1].coerceIn(0.08f, 0.24f)
+    hsl[2] = hsl[2].coerceIn(0.88f, 0.95f)
+    return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
+}
+
+internal fun resolveEffectiveHeroTint(
+    tint: Color,
+    pureBlackHero: Boolean,
+    isDarkTheme: Boolean,
+): Color = if (pureBlackHero && isDarkTheme) Color.Black else tint
+
+/**
  * The artwork tint for [url], from cache when it is there and by extraction when it is not.
  *
  * Cheap on a repeat call even when the cache misses: the 100x100 decode Coil does here
@@ -228,33 +247,38 @@ private val heroTintScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 @Composable
 fun rememberHeroTint(url: String?): Color {
     val context = LocalContext.current
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+    val neutralPending = if (isDarkTheme) Color.Black else MaterialTheme.colorScheme.background
 
-    // Where a failed extraction lands. The doc above claimed the fallback was
-    // AccentRed, but nothing ever assigned it: black is the *pending* value, and
-    // every failure path below simply left it there — a device that couldn't fetch
-    // the artwork (offline, 403, decode failure, image evicted under memory
-    // pressure) got a permanently black hero plane instead of a colour, which is
-    // the "generated colour falls to black on some phones" report. Resolves to the
-    // user's own theme colour now, so a miss degrades to their accent, not to black.
-    val fallbackTint = LocalAccentColor.current.asDeepTint()
+    // Where a failed extraction lands. Resolves to the user's own theme colour
+    // adapted to the active light/dark polarity, never forcing black in Light Mode.
+    val accent = LocalAccentColor.current
+    val fallbackTint = if (isDarkTheme) accent.asDeepTint() else accent.asSoftLightTint()
 
-    // Black until the artwork color is extracted (no accent flash); seeded from the
-    // cache so a revisited image shows its tint at once.
-    var tint by remember { mutableStateOf(url?.let { heroTintCache.get(it) } ?: Color.Black) }
+    var tint by remember(isDarkTheme) {
+        val cached = url?.let { heroTintCache.get(it) }
+        val seeded = when {
+            cached == null -> neutralPending
+            isDarkTheme -> cached
+            else -> cached.asSoftLightTint()
+        }
+        mutableStateOf(seeded)
+    }
 
-    LaunchedEffect(url) {
-        // No early return on a cache hit. Extraction can already be in flight from
-        // prewarmHeroTint, and bailing out because "someone is handling it" left the
-        // tint stuck on its pending black forever.
+    LaunchedEffect(url, isDarkTheme, neutralPending, fallbackTint) {
         if (url != null) {
             val cached = heroTintCache.get(url)
             if (cached != null) {
-                tint = cached
+                tint = if (isDarkTheme) cached else cached.asSoftLightTint()
             }
             val extracted = heroTintOf(context, url)
-            tint = extracted ?: fallbackTint
+            tint = when {
+                extracted == null -> fallbackTint
+                isDarkTheme -> extracted
+                else -> extracted.asSoftLightTint()
+            }
         } else {
-            tint = Color.Black
+            tint = neutralPending
         }
     }
 
@@ -263,15 +287,13 @@ fun rememberHeroTint(url: String?): Color {
         animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
         label = "heroTintTransition"
     )
-    // Root-cause fix, not per-screen: every hero-tinted screen (Artist, Album,
-    // Playlist, Search, ...) reads its background straight off this value, but
-    // only HeroBackground's own separate PureBlackHeroBackgroundKey check
-    // honored the setting — every screen that composes its own tint plane
-    // instead of going through HeroBackground silently ignored it. Applying the
-    // override here fixes every caller at once instead of repeating this check
-    // in 17 files.
+    // Pure black hero background only applies in Dark Mode so Light Mode never locks to black.
     val (pureBlack) = rememberPreference(PureBlackHeroBackgroundKey, false)
-    return if (pureBlack) Color.Black else animatedTint
+    return resolveEffectiveHeroTint(
+        tint = animatedTint,
+        pureBlackHero = pureBlack,
+        isDarkTheme = isDarkTheme,
+    )
 }
 
 /**
@@ -393,11 +415,17 @@ fun HeroBackground(
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
     val (pureBlack) = rememberPreference(PureBlackHeroBackgroundKey, false)
+    val applyPureBlack = pureBlack && isDarkTheme
     // Reuses the existing Default branch (flat tint, no image) to suppress the
     // artwork backdrop entirely rather than adding a second code path.
-    val effectiveTint = if (pureBlack) Color.Black else tint
-    val effectiveHeroSource = if (pureBlack) HeroSource.Default else heroSource
+    val effectiveTint = resolveEffectiveHeroTint(
+        tint = tint,
+        pureBlackHero = pureBlack,
+        isDarkTheme = isDarkTheme,
+    )
+    val effectiveHeroSource = if (applyPureBlack) HeroSource.Default else heroSource
     Box(modifier = modifier.background(effectiveTint)) {
         when (val heroSource = effectiveHeroSource) {
             is HeroSource.Artwork -> {
@@ -502,6 +530,15 @@ fun HeroBackground(
                         onSuccess = { visible = true },
                     )
                 }
+                if (!isDarkTheme) {
+                    // Light Mode frost scrim so dark foreground text stays legible even
+                    // over dark or high-contrast album artwork.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(effectiveTint.copy(alpha = if (blurArtwork) 0.72f else 0.62f))
+                    )
+                }
             }
             is HeroSource.Default -> {
                 // No placeholder icon: a clean flat tint plane behind the content.
@@ -514,7 +551,7 @@ fun HeroBackground(
                     .background(
                         Brush.verticalGradient(
                             0.55f to Color.Transparent,
-                            1f to primaryColor.copy(alpha = 0.55f),
+                            1f to primaryColor.copy(alpha = if (isDarkTheme) 0.55f else 0.14f),
                         ),
                     ),
             )

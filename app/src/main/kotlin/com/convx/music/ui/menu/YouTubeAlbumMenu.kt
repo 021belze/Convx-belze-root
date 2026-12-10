@@ -67,7 +67,10 @@ import com.convx.music.db.entities.Song
 import com.convx.music.extensions.toMediaItem
 import com.convx.music.playback.queues.YouTubeAlbumRadio
 import com.convx.music.ui.component.ListDialog
+import com.convx.music.ui.component.GlassMenuHeader
+import com.convx.music.ui.component.GlassMenuIconButton
 import com.convx.music.ui.component.Material3MenuGroup
+import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.component.Material3MenuItemData
 import com.convx.music.ui.component.NewAction
 import com.convx.music.ui.component.NewActionGrid
@@ -191,7 +194,7 @@ fun YouTubeAlbumMenu(
             }
 
             items(notAddedList) { song ->
-                SongListItem(song = song)
+                SongListItem(song = song, isSwipeable = false)
             }
         }
     }
@@ -244,11 +247,12 @@ fun YouTubeAlbumMenu(
         }
     }
 
-    YouTubeListItem(
-        item = albumItem,
-        badges = {},
+    GlassMenuHeader(
+        thumbnailUrl = albumItem.thumbnail,
+        title = albumItem.title,
+        subtitle = albumItem.artists?.joinToString { it.name }?.ifBlank { null },
         trailingContent = {
-            IconButton(
+            GlassMenuIconButton(
                 onClick = {
                     database.query {
                         album?.album?.toggleLike()?.let(::update)
@@ -264,7 +268,7 @@ fun YouTubeAlbumMenu(
         },
     )
 
-    HorizontalDivider()
+    PopoverDivider()
 
     Spacer(modifier = Modifier.height(12.dp))
 

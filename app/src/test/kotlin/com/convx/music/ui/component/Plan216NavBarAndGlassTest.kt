@@ -274,8 +274,8 @@ class Plan216NavBarAndGlassTest {
         val fastDrag = GlassSwitchTokens.computeThumbTransform(pressProgress = 1f, velocityPxPerSec = 3000f)
         assertTrue(fastDrag.scaleX > pressed.scaleX)
         assertTrue(fastDrag.scaleY < pressed.scaleY)
-        assertTrue(fastDrag.scaleX in 0.92f..1.40f)
-        assertTrue(fastDrag.scaleY in 0.84f..1.32f)
+        assertTrue(fastDrag.scaleX in 0.90f..1.48f)
+        assertTrue(fastDrag.scaleY in 0.82f..1.42f)
     }
 
     // --- Track B (2.16-U2): Popover Placement ---

@@ -304,6 +304,7 @@ import com.convx.music.ui.component.SideBarCollapsedWidth
 import com.convx.music.ui.component.SideBarLink
 import com.convx.music.ui.component.SideBarSection
 import com.convx.music.ui.component.LibraryShortcutAction
+import com.convx.music.ui.component.NavBarMaterialTokens
 import com.convx.music.ui.component.TabletSidebarNavigationPolicy
 import com.convx.music.ui.component.TabletWidthThreshold
 import com.convx.music.ui.component.AppNavigationRail
@@ -808,8 +809,11 @@ class MainActivity : ComponentActivity() {
         }
 
         val pureBlackEnabled by rememberPreference(PureBlackKey, defaultValue = false)
-        val pureBlack = remember(pureBlackEnabled, useDarkTheme) {
-            pureBlackEnabled && useDarkTheme
+        val pureBlack = remember(pureBlackEnabled, effectiveDarkSystemBars) {
+            NavBarMaterialTokens.resolveEffectivePureBlack(
+                pureBlackEnabled = pureBlackEnabled,
+                effectiveDark = effectiveDarkSystemBars,
+            )
         }
 
         val (selectedThemeColorInt) = rememberPreference(SelectedThemeColorKey, defaultValue = DefaultThemeColor.toArgb())
@@ -2835,6 +2839,8 @@ class MainActivity : ComponentActivity() {
                                                 state = navSearchState,
                                                 pureBlack = pureBlack,
                                                 modifier = Modifier.width(pillWidth),
+                                                applyNavigationBarPadding = false,
+                                                autoFocusOnEnter = false,
                                             )
                                         }
 

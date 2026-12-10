@@ -24,7 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import com.convx.music.ui.component.GlassSwitchCompat as Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -81,6 +81,7 @@ private val ArrangeableRows = listOf(
     HomeFeedRow("hero", R.string.home_section_hero),
     HomeFeedRow("keep_listening", R.string.recently_played),
     HomeFeedRow("quick_picks", R.string.quick_picks),
+    HomeFeedRow("speed_dial", R.string.speed_dial),
     HomeFeedRow("from_the_community", R.string.home_section_community),
     HomeFeedRow("daily_discover", R.string.home_section_daily_discover),
     HomeFeedRow("account_playlists", R.string.home_section_account_playlists),

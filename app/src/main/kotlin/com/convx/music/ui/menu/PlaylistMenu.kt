@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
@@ -79,7 +80,10 @@ import com.convx.music.playback.summarizeCollectionDownloads
 import com.convx.music.playback.queues.ListQueue
 import com.convx.music.playback.queues.YouTubeQueue
 import com.convx.music.ui.component.DefaultDialog
+import com.convx.music.ui.component.GlassMenuHeader
+import com.convx.music.ui.component.GlassMenuIconButton
 import com.convx.music.ui.component.Material3MenuGroup
+import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.component.Material3MenuItemData
 import com.convx.music.ui.component.rememberPlaylistCoverPicker
 import com.convx.music.ui.component.NewAction
@@ -402,11 +406,19 @@ fun PlaylistMenu(
         )
     }
 
-    PlaylistListItem(
-        playlist = if (autoPlaylist == true && songs.isNotEmpty()) playlist.copy(songCount = songs.size) else playlist,
-        trailingContent = {
-            if (playlist.playlist.isEditable != true) {
-                IconButton(
+    val headerPlaylist = if (autoPlaylist == true && songs.isNotEmpty()) playlist.copy(songCount = songs.size) else playlist
+    val resolvedSongCount = if (headerPlaylist.songCount == 0 && headerPlaylist.playlist.remoteSongCount != null) {
+        headerPlaylist.playlist.remoteSongCount
+    } else {
+        headerPlaylist.songCount
+    }
+    GlassMenuHeader(
+        thumbnailUrl = headerPlaylist.thumbnails.firstOrNull(),
+        title = headerPlaylist.playlist.name,
+        subtitle = pluralStringResource(R.plurals.n_song, resolvedSongCount, resolvedSongCount),
+        trailingContent = if (playlist.playlist.isEditable != true) {
+            {
+                GlassMenuIconButton(
                     onClick = {
                         database.query {
                             dbPlaylist?.playlist?.toggleLike()?.let { update(it) }
@@ -420,10 +432,10 @@ fun PlaylistMenu(
                     )
                 }
             }
-        },
+        } else null,
     )
 
-    HorizontalDivider()
+    PopoverDivider()
 
     Spacer(modifier = Modifier.height(12.dp))
 

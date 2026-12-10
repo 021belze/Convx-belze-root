@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -293,18 +294,22 @@ fun OnlineSearchResult(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            // Dark overlay for readability
+            // Theme-adaptive readability overlay over blurred search artwork
+            val isLightTint = tint.luminance() > 0.5f
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.4f))
+                    .background(
+                        if (isLightTint) tint.copy(alpha = 0.74f)
+                        else Color.Black.copy(alpha = 0.4f)
+                    )
             )
             // Primary-color wash at the bottom
             val primaryColor = MaterialTheme.colorScheme.primary
-            val searchBottomBrush = remember(primaryColor) {
+            val searchBottomBrush = remember(primaryColor, isLightTint) {
                 Brush.verticalGradient(
                     0.55f to Color.Transparent,
-                    1f to primaryColor.copy(alpha = 0.55f),
+                    1f to primaryColor.copy(alpha = if (isLightTint) 0.14f else 0.55f),
                 )
             }
             Box(

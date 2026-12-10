@@ -73,7 +73,10 @@ import com.convx.music.models.toMediaMetadata
 import com.convx.music.playback.queues.YouTubeQueue
 import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.ListDialog
+import com.convx.music.ui.component.GlassMenuHeader
+import com.convx.music.ui.component.GlassMenuIconButton
 import com.convx.music.ui.component.Material3MenuGroup
+import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.component.Material3MenuItemData
 import com.convx.music.ui.component.NewAction
 import com.convx.music.ui.component.NewActionGrid
@@ -137,11 +140,13 @@ fun YouTubePlaylistMenu(
         onDismiss = { showChoosePlaylistDialog = false },
     )
 
-    YouTubeListItem(
-        item = playlist,
-        trailingContent = {
-            if (playlist.id != "LM" && !playlist.isEditable) {
-                IconButton(
+    GlassMenuHeader(
+        thumbnailUrl = playlist.thumbnail,
+        title = playlist.title,
+        subtitle = playlist.author?.name ?: playlist.songCountText,
+        trailingContent = if (playlist.id != "LM" && !playlist.isEditable) {
+            {
+                GlassMenuIconButton(
                     onClick = {
                         if (dbPlaylist?.playlist == null) {
                             val playlistEntity = PlaylistEntity(
@@ -211,9 +216,9 @@ fun YouTubePlaylistMenu(
                     )
                 }
             }
-        }
+        } else null,
     )
-    HorizontalDivider()
+    PopoverDivider()
 
     // Collected rather than folded into a LaunchedEffect so the current state of each
     // download is also available at click time — the download and cancel actions filter

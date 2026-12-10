@@ -96,6 +96,8 @@ internal fun ProvideDarkGlassDialogTheme(
         secondaryContainer = Color.White.copy(alpha = 0.14f),
         onSecondaryContainer = Color.White,
         surface = Color(0xFF1C1C1E),
+        surfaceContainerLow = Color(0xFF1F1F22),
+        surfaceContainer = Color(0xFF242428),
         surfaceContainerHigh = Color(0xFF242428),
         surfaceContainerHighest = Color.White.copy(alpha = 0.08f),
         surfaceVariant = Color(0xFF2C2C2E),
@@ -112,6 +114,50 @@ internal fun ProvideDarkGlassDialogTheme(
     )
     MaterialTheme(colorScheme = glassScheme) {
         CompositionLocalProvider(LocalContentColor provides Color.White, content = content)
+    }
+}
+
+/**
+ * Adaptive MaterialTheme provider for Mini & Large Glass Popups:
+ * Dark Smoked Glass in Dark Mode / Full Player, and crisp Light Frosted Glass in Light Mode.
+ */
+@Composable
+internal fun ProvideGlassPopupTheme(
+    isLight: Boolean,
+    content: @Composable () -> Unit,
+) {
+    if (!isLight) {
+        ProvideDarkGlassDialogTheme(darkGlass = true, content = content)
+        return
+    }
+    val lightGlassScheme = MaterialTheme.colorScheme.copy(
+        primary = Color(0xFF1C1C1E),
+        onPrimary = Color.White,
+        primaryContainer = Color.Black.copy(alpha = 0.08f),
+        onPrimaryContainer = Color(0xFF1C1C1E),
+        secondary = Color(0xFF48484A),
+        onSecondary = Color.White,
+        secondaryContainer = Color.Black.copy(alpha = 0.06f),
+        onSecondaryContainer = Color(0xFF1C1C1E),
+        surface = Color(0xFFF5F5F7),
+        surfaceContainerLow = Color(0xFFEEEEF2),
+        surfaceContainer = Color(0xFFE8E8ED),
+        surfaceContainerHigh = Color(0xFFE5E5EA),
+        surfaceContainerHighest = Color.Black.copy(alpha = 0.06f),
+        surfaceVariant = Color(0xFFE5E5EA),
+        background = Color(0xFFF5F5F7),
+        onBackground = Color(0xFF1C1C1E),
+        onSurface = Color(0xFF1C1C1E),
+        onSurfaceVariant = Color(0xFF6C6C70),
+        outline = Color.Black.copy(alpha = 0.22f),
+        outlineVariant = Color.Black.copy(alpha = 0.10f),
+        error = Color(0xFFD32F2F),
+        onError = Color.White,
+        errorContainer = Color(0xFFFFDAD6),
+        onErrorContainer = Color(0xFF410002),
+    )
+    MaterialTheme(colorScheme = lightGlassScheme) {
+        CompositionLocalProvider(LocalContentColor provides Color(0xFF1C1C1E), content = content)
     }
 }
 

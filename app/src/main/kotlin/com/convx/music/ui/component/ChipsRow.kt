@@ -184,7 +184,7 @@ fun <Int> ChoiceChipsRow(
                                     val isCurrent = option.first == selectedOption
                                     PopoverMenuItem(
                                         title = option.second,
-                                        accentColor = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White,
+                                        accentColor = if (isCurrent) MaterialTheme.colorScheme.primary else Color.Unspecified,
                                         trailing = if (isCurrent) {
                                             {
                                                 Icon(

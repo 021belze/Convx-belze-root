@@ -7,16 +7,20 @@ package com.convx.music.ui.component
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardColors
@@ -24,18 +28,109 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+import com.convx.music.ui.utils.bounceClick
 
 private val GlassMenuSectionShape = ContinuousRoundedRectangle(18.dp)
+private val GlassMenuThumbnailShape = ContinuousRoundedRectangle(14.dp)
+
+/**
+ * Shared transparent header for Large Glass Popups ([OverlayMenu]):
+ * replaces boxy opaque [SongListItem]/[SwipeToSongBox] or Material3 [ListItem] backgrounds
+ * with a clean, edge-aligned cover + title/subtitle + glass action pill.
+ */
+@Composable
+fun GlassMenuHeader(
+    thumbnailUrl: String?,
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    thumbnailShape: Shape = GlassMenuThumbnailShape,
+    trailingContent: (@Composable () -> Unit)? = null,
+) {
+    val contentColor = LocalContentColor.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+    ) {
+        if (!thumbnailUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = thumbnailUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(thumbnailShape),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.basicMarquee(),
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor.copy(alpha = 0.68f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (trailingContent != null) {
+            Spacer(modifier = Modifier.width(8.dp))
+            trailingContent()
+        }
+    }
+}
+
+/**
+ * Translucent circular action button for menu headers (e.g. Like/Bookmark) that blends
+ * naturally with the glass popup surface instead of painting a solid rectangle.
+ */
+@Composable
+fun GlassMenuIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val contentColor = LocalContentColor.current
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(contentColor.copy(alpha = 0.10f), CircleShape)
+            .border(0.5.dp, contentColor.copy(alpha = 0.14f), CircleShape)
+            .bounceClick(onClick = onClick),
+    ) {
+        content()
+    }
+}
 
 @Composable
 fun Material3MenuGroup(
@@ -44,17 +139,18 @@ fun Material3MenuGroup(
     if (items.isEmpty()) return
     val isGlassPopup = LocalGlassPopupSurface.current
     if (isGlassPopup) {
+        val palette = GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(GlassMenuSectionShape)
-                .background(Color.White.copy(alpha = 0.06f), GlassMenuSectionShape)
-                .border(0.5.dp, Color.White.copy(alpha = 0.10f), GlassMenuSectionShape)
+                .background(palette.sectionFill, GlassMenuSectionShape)
+                .border(0.5.dp, palette.sectionBorder, GlassMenuSectionShape)
                 .animateContentSize(),
         ) {
             items.forEachIndexed { index, item ->
                 val customTint = item.cardColors?.containerColor?.takeIf { it.isSpecified }?.copy(alpha = 0.22f)
-                val rowContentColor = item.cardColors?.contentColor?.takeIf { it.isSpecified } ?: Color.White
+                val rowContentColor = item.cardColors?.contentColor?.takeIf { it.isSpecified } ?: palette.contentColor
                 CompositionLocalProvider(LocalContentColor provides rowContentColor) {
                     Material3MenuItemRow(
                         item = item,
@@ -141,13 +237,14 @@ private fun Material3MenuItemRow(
 
             item.description?.let { desc ->
                 Spacer(modifier = Modifier.height(2.dp))
+                val secondaryColor = if (isGlassPopup) {
+                    GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current).secondaryContentColor
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 ProvideTextStyle(
                     MaterialTheme.typography.bodyMedium.copy(
-                        color = if (isGlassPopup) {
-                            Color.White.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        color = secondaryColor
                     )
                 ) {
                     desc()

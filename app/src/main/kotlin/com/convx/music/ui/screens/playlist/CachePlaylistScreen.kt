@@ -140,6 +140,7 @@ import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
 import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.material3.LocalContentColor
 import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.GlassMorphSearchPill
 import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.rememberChromeScrimProgress
@@ -204,12 +205,6 @@ fun CachePlaylistScreen(
     var query by remember { mutableStateOf(TextFieldValue()) }
     val focusRequester = remember { FocusRequester() }
     val lazyListState = rememberLazyListState()
-
-    LaunchedEffect(isSearching) {
-        if (isSearching) {
-            focusRequester.requestFocus()
-        }
-    }
 
     if (isSearching) {
         BackHandler {
@@ -616,74 +611,30 @@ fun CachePlaylistScreen(
                             )
                         }
                     }
-                } else if (isSearching) {
-                    GlassCircleButton(
-                        onClick = {
-                            isSearching = false
-                            query = TextFieldValue()
-                            focusManager.clearFocus()
-                        },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(chromeShape)
-                            .then(chromeBackgroundModifier)
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.search),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = onTint.copy(alpha = 0.6f)
-                                )
-                            },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.titleMedium.copy(color = onTint),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                disabledIndicatorColor = Color.Transparent,
-                                cursorColor = onTint,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester)
-                        )
-                    }
                 } else {
-                    GlassCircleButton(
-                        onClick = { navController.navigateUp() },
-                        onLongClick = { navController.backToMain() },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
+                    if (!isSearching) {
+                        GlassCircleButton(
+                            onClick = { navController.navigateUp() },
+                            onLongClick = { navController.backToMain() },
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.arrow_back),
+                                contentDescription = null
+                            )
+                        }
+
+                        Spacer(Modifier.weight(1f))
                     }
 
-                    Spacer(Modifier.weight(1f))
-
-                    GlassCircleButton(onClick = { isSearching = true }) {
-                        Icon(
-                            painter = painterResource(R.drawable.search),
-                            contentDescription = null
-                        )
-                    }
+                    GlassMorphSearchPill(
+                        expanded = isSearching,
+                        query = query,
+                        onQueryChange = { query = it },
+                        onExpandedChange = { isSearching = it },
+                        focusRequester = focusRequester,
+                        contentColorOverride = onTint,
+                        modifier = if (isSearching) Modifier.weight(1f) else Modifier,
+                    )
                 }
             }
             }

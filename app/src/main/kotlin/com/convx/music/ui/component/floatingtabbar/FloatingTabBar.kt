@@ -198,6 +198,7 @@ fun FloatingTabBar(
     puckColor: Color = Color.Unspecified,
     puckRestAlpha: Float? = null,
     puckRimColor: Color = Color.Unspecified,
+    tabsBackdropSurfaceColor: Color = Color.Unspecified,
     // Vendored addition: when true (and searchBarContent non-null), the
     // expanded state renders SearchExpandedBar instead of ExpandedBar — the
     // tab group shrinks to the current screen's own icon and the standalone
@@ -325,6 +326,7 @@ fun FloatingTabBar(
                     puckColor = puckColor,
                     puckRestAlpha = puckRestAlpha,
                     puckRimColor = puckRimColor,
+                    tabsBackdropSurfaceColor = tabsBackdropSurfaceColor,
                     targetWidthPx = expandedContentWidthPx,
                     onWidthMeasured = onExpandedWidthChanged
                 )
@@ -872,6 +874,7 @@ private fun SharedTransitionScope.ExpandedBar(
     puckColor: Color = Color.Unspecified,
     puckRestAlpha: Float? = null,
     puckRimColor: Color = Color.Unspecified,
+    tabsBackdropSurfaceColor: Color = Color.Unspecified,
     // Vendored addition: reports this row's own measured width upward so
     // SearchExpandedBar can hold the bar at the exact same overall width
     // instead of expanding to fill all available space in search mode.
@@ -958,6 +961,7 @@ private fun SharedTransitionScope.ExpandedBar(
                     puckColor = puckColor,
                     puckRestAlpha = puckRestAlpha,
                     puckRimColor = puckRimColor,
+                    tabsBackdropSurfaceColor = tabsBackdropSurfaceColor,
                     onScaleProviderChanged = { searchScaleProvider = it },
                     modifier = Modifier
                 )
@@ -1217,6 +1221,7 @@ private fun SharedTransitionScope.ExpandedTabs(
     puckColor: Color = Color.Unspecified,
     puckRestAlpha: Float? = null,
     puckRimColor: Color = Color.Unspecified,
+    tabsBackdropSurfaceColor: Color = Color.Unspecified,
     onScaleProviderChanged: ((() -> Float) -> Unit)? = null,
 ) {
     // The standalone tab (e.g. search) never appears here — it's always its
@@ -1544,7 +1549,14 @@ private fun SharedTransitionScope.ExpandedTabs(
                         },
                         highlight = null,
                         shadow = null,
-                        onDrawSurface = { drawRect(colors.backgroundColor) },
+                        onDrawSurface = {
+                            val surfaceColor = if (tabsBackdropSurfaceColor.isSpecified) {
+                                tabsBackdropSurfaceColor
+                            } else {
+                                colors.backgroundColor
+                            }
+                            drawRect(surfaceColor)
+                        },
                         backdropScale = tabsBackdropScale,
                         frozen = LocalTabBarBackdropFrozen.current
                     )
@@ -1643,7 +1655,10 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                             }
                             .background(
-                                puckWash.copy(alpha = effectivePuckRestAlpha),
+                                puckWash.copy(
+                                    alpha = (effectivePuckRestAlpha + 0.06f * dampedDragAnimation.pressProgress)
+                                        .coerceIn(0f, 1f),
+                                ),
                                 shapes.tabShape
                             )
                             .then(

@@ -133,6 +133,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -190,6 +191,7 @@ import com.convx.music.constants.CropAlbumArtKey
 import com.convx.music.constants.DarkModeKey
 import com.convx.music.constants.CompactPlayerInTabViewKey
 import com.convx.music.constants.CompactPlayerMaxWidth
+import com.convx.music.constants.AppBackgroundColorKey
 import com.convx.music.constants.AppTextColorKey
 import com.convx.music.constants.HidePlayerThumbnailKey
 import com.convx.music.constants.HideVolumeBarKey
@@ -402,6 +404,10 @@ fun BottomSheetPlayer(
     val useDarkTheme = remember(darkTheme, isSystemInDarkTheme) {
         if (darkTheme == DarkMode.AUTO) isSystemInDarkTheme else darkTheme == DarkMode.ON
     }
+    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, defaultValue = 0)
+    val effectiveDark = remember(appBackgroundColorInt, useDarkTheme) {
+        if (appBackgroundColorInt != 0) Color(appBackgroundColorInt).luminance() <= 0.5f else useDarkTheme
+    }
 
     val staticColor by rememberPreference(PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt())
     val staticColorLuminance = remember(staticColor) {
@@ -436,7 +442,7 @@ fun BottomSheetPlayer(
     val gradientAngle by rememberPreference(PlayerGradientAngleKey, defaultValue = 90f)
     val customGradientIsLight = remember(gradientStops) { isGradientLight(gradientStops) }
 
-    val shouldUseDarkButtonColors = remember(playerBackground, useDarkTheme, staticColorLuminance, customGradientIsLight) {
+    val shouldUseDarkButtonColors = remember(playerBackground, effectiveDark, staticColorLuminance, customGradientIsLight) {
         when (playerBackground) {
             // Artwork-based styles always have a dark backdrop behind them (blurred art or gradient
             // fading to black) — controls must be white/light regardless of system theme.
@@ -448,7 +454,7 @@ fun BottomSheetPlayer(
             // STATIC and CUSTOM_GRADIENT can be any brightness — decide by luminance.
             PlayerBackgroundStyle.STATIC -> staticColorLuminance < 0.4f
             PlayerBackgroundStyle.CUSTOM_GRADIENT -> !customGradientIsLight
-            PlayerBackgroundStyle.DEFAULT -> useDarkTheme
+            PlayerBackgroundStyle.DEFAULT -> effectiveDark
         }
     }
 
@@ -458,7 +464,7 @@ fun BottomSheetPlayer(
     val isKeepScreenOn by rememberPreference(KeepScreenOn, false)
     val keepScreenOn = isPlaying && isKeepScreenOn
 
-    DisposableEffect(playerBackground, state.isExpanded, useDarkTheme, keepScreenOn, isPreviewOnly, staticColorLuminance, customGradientIsLight) {
+    DisposableEffect(playerBackground, state.isExpanded, effectiveDark, keepScreenOn, isPreviewOnly, staticColorLuminance, customGradientIsLight) {
         // The editor mounts a second copy of this composable alongside the real
         // singleton instance in MainActivity — without this guard both would fight
         // over the same real window's status bar icon color / keep-screen-on flag.
@@ -484,7 +490,7 @@ fun BottomSheetPlayer(
                     insetsController.isAppearanceLightStatusBars = customGradientIsLight
                 }
                 PlayerBackgroundStyle.DEFAULT -> {
-                    insetsController.isAppearanceLightStatusBars = !useDarkTheme
+                    insetsController.isAppearanceLightStatusBars = !effectiveDark
                 }
             }
 
@@ -497,7 +503,7 @@ fun BottomSheetPlayer(
         onDispose {
             if (window != null) {
                 val insetsController = WindowCompat.getInsetsController(window, window.decorView)
-                insetsController.isAppearanceLightStatusBars = !useDarkTheme
+                insetsController.isAppearanceLightStatusBars = !effectiveDark
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
@@ -519,10 +525,8 @@ fun BottomSheetPlayer(
         else -> MaterialTheme.colorScheme.onSurface
     }
     val useBlackBackground =
-        remember(isSystemInDarkTheme, darkTheme, pureBlack) {
-            val useDarkTheme =
-                if (darkTheme == DarkMode.AUTO) isSystemInDarkTheme else darkTheme == DarkMode.ON
-            useDarkTheme && pureBlack
+        remember(effectiveDark, pureBlack) {
+            effectiveDark && pureBlack
         }
 
     val playbackState by playerConnection.playbackState.collectAsStateWithLifecycle()
@@ -804,7 +808,7 @@ fun BottomSheetPlayer(
     // resolves by its own stored color's luminance. DEFAULT follows the active theme.
     val backdropIsLight = com.convx.music.ui.theme.isPlayerBackdropLight(
         playerBackground = playerBackground,
-        useDarkTheme = useDarkTheme,
+        useDarkTheme = effectiveDark,
         staticColorLuminance = staticColorLuminance,
         customGradientIsLight = customGradientIsLight,
     )
@@ -909,7 +913,7 @@ fun BottomSheetPlayer(
     val (textButtonColor, iconButtonColor) = when (playerButtonsStyle) {
         PlayerButtonsStyle.DEFAULT -> when {
             playerBackground == PlayerBackgroundStyle.DEFAULT ->
-                if (useDarkTheme) Pair(Color.White, Color.Black) else Pair(Color.Black, Color.White)
+                if (effectiveDark) Pair(Color.White, Color.Black) else Pair(Color.Black, Color.White)
             backdropIsLight -> Pair(Color(0xFF1C1C1E), Color.White)
             else -> Pair(Color.White, Color.Black)
         }
@@ -1119,17 +1123,17 @@ fun BottomSheetPlayer(
         PlayerBackgroundStyle.GRADIENT,
         PlayerBackgroundStyle.GLOW_ANIMATED,
         PlayerBackgroundStyle.APPLE_MUSIC ->
-            if (useDarkTheme) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF101010)
+            if (effectiveDark) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF101010)
         PlayerBackgroundStyle.LIVE_MESH -> Color.Black
         // STATIC: use the stored color directly as the sheet background.
         PlayerBackgroundStyle.STATIC -> Color(staticColor)
         // CUSTOM_GRADIENT: opaque dark base for gradient to paint over.
         PlayerBackgroundStyle.CUSTOM_GRADIENT ->
-            if (useDarkTheme) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF0D0D0D)
+            if (effectiveDark) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF0D0D0D)
         // DEFAULT: respect pure-black pref in dark mode; use proper surface in light mode.
         PlayerBackgroundStyle.DEFAULT ->
             if (useBlackBackground) Color.Black
-            else if (useDarkTheme) MaterialTheme.colorScheme.surfaceContainer
+            else if (effectiveDark) MaterialTheme.colorScheme.surfaceContainer
             else MaterialTheme.colorScheme.surface
     }
 
@@ -1755,7 +1759,7 @@ fun BottomSheetPlayer(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = if (useDarkTheme) 0.45f else 0.25f),
+                                    Color.Black.copy(alpha = if (effectiveDark) 0.45f else 0.25f),
                                     Color.Transparent,
                                 ),
                             )
@@ -1822,7 +1826,7 @@ fun BottomSheetPlayer(
             val isLyricsFocus = isFullScreen && showInlineLyrics
             val playPauseRoundness by animateDpAsState(
                 targetValue = if (isPlaying) 24.dp else 36.dp,
-                animationSpec = tween(durationMillis = 90, easing = LinearEasing),
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 550f),
                 label = "playPauseRoundness",
             )
 

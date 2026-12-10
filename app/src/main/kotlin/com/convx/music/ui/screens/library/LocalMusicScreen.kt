@@ -3,6 +3,7 @@ package com.convx.music.ui.screens.library
 import android.Manifest
 import android.os.Build
 import com.convx.music.ui.screens.Screens
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -74,6 +75,7 @@ import com.convx.music.db.entities.Artist
 import com.convx.music.db.entities.Song
 import com.convx.music.extensions.toMediaItem
 import com.convx.music.playback.queues.ListQueue
+import com.convx.music.ui.component.GlassMorphSearchPill
 import com.convx.music.ui.component.ListScrollRail
 import com.convx.music.ui.component.LocalAppPopoverHost
 import com.convx.music.ui.component.LocalMenuState
@@ -108,6 +110,11 @@ fun LocalMusicScreen(
     var showSearch by remember { mutableStateOf(false) }
     var sortMode by remember { mutableStateOf(LocalSortMode.NAME) }
     var showSortMenu by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = showSearch) {
+        showSearch = false
+        searchQuery = ""
+    }
 
     val displaySongs = remember(songs, searchQuery, sortMode) {
         songs
@@ -181,25 +188,25 @@ fun LocalMusicScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = stringResource(R.string.filter_local),
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                    )
+                    if (!showSearch) {
+                        Text(
+                            text = stringResource(R.string.filter_local),
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     if (hasStoragePermission) {
-                        // Search
-                        IconButton(
-                            onClick = {
-                                showSearch = !showSearch
-                                if (!showSearch) searchQuery = ""
-                            },
-                        ) {
-                            Icon(
-                                painter = painterResource(if (showSearch) R.drawable.close else R.drawable.search),
-                                contentDescription = "Search",
-                            )
-                        }
+                        GlassMorphSearchPill(
+                            expanded = showSearch,
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it },
+                            onExpandedChange = { showSearch = it },
+                            placeholder = stringResource(R.string.search_local_music),
+                            useBackdropGlass = false,
+                            modifier = if (showSearch) Modifier.weight(1f) else Modifier,
+                        )
+                        if (!showSearch) {
                         // Sort
                         Box {
                             var sortAnchor by remember { mutableStateOf(PopoverAnchorRect(0f, 0f, 0f, 0f)) }
@@ -217,7 +224,7 @@ fun LocalMusicScreen(
                                                 val isSelected = sortMode == mode
                                                 PopoverMenuItem(
                                                     title = stringResource(labelRes),
-                                                    accentColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.White,
+                                                    accentColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Unspecified,
                                                     trailing = if (isSelected) {
                                                         {
                                                             Icon(
@@ -287,6 +294,7 @@ fun LocalMusicScreen(
                                 )
                             }
                         }
+                        }
                     }
                 }
 
@@ -299,17 +307,6 @@ fun LocalMusicScreen(
                         text = stringResource(R.string.stats_local_counts, displaySongs.size, displayAlbums.size, displayArtists.size),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                if (showSearch) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text(stringResource(R.string.search_local_music)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }

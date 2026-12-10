@@ -54,8 +54,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -242,7 +244,11 @@ private fun AppFloatingNavBarChrome(
         pureBlack -> Color.Black
         appBackgroundColorInt != 0 -> {
             val bg = Color(appBackgroundColorInt)
-            lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+            if (bg.luminance() > 0.5f) {
+                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
+            } else {
+                lerp(bg, Color.White, 0.08f)
+            }
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
@@ -256,7 +262,12 @@ private fun AppFloatingNavBarChrome(
         else -> MaterialTheme.colorScheme.onSurface
     }
     val resolvedBarTextColor = if (appTextColorInt == 0 && useGlass) glassConfig.textColor else solidPillTextColor
-    val miniPlayerContentColor = if (appTextColorInt == 0 && useMiniPlayerGlass) glassConfig.textColor else solidPillTextColor
+    val rawMiniPlayerContentColor = if (appTextColorInt == 0 && useMiniPlayerGlass) glassConfig.textColor else solidPillTextColor
+    val miniPlayerContentColor by animateColorAsState(
+        targetValue = rawMiniPlayerContentColor,
+        animationSpec = Motion.appear(),
+        label = "miniPlayerContentColor",
+    )
     val rawTabTextColor = resolvedTabTextColor(
         appTextColorInt = appTextColorInt,
         useGlass = useGlass,
@@ -377,11 +388,32 @@ private fun AppFloatingNavBarChrome(
                 tabWidth = tabWidth,
             ),
             // The selection puck's lens/accent-tint effects only make sense when the
-            // bar itself is sampling the app backdrop through liquid glass.
-            backdrop = if (useGlass && !shouldUseTranslucentGlassFallback(glassConfig.style, isRenderEffectSupported())) {
+            // bar itself is translucent liquid glass — when the user cranks surfaceOpacity
+            // up to solid (>= 0.92f) or turns glass off, sampling the app backdrop would
+            // punch a transparent window through the solid island on artwork-rich screens (Home).
+            backdrop = if (
+                NavBarMaterialTokens.shouldPuckUseBackdropRefraction(
+                    useGlass = useGlass,
+                    style = glassConfig.style,
+                    renderEffectSupported = isRenderEffectSupported(),
+                    surfaceOpacity = glassConfig.surfaceOpacity,
+                )
+            ) {
                 LocalAppBackdrop.current
             } else {
                 null
+            },
+            tabsBackdropSurfaceColor = if (useGlass) {
+                val resolvedTint = if (glassConfig.surfaceTintColor.isSpecified) {
+                    glassConfig.surfaceTintColor
+                } else if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
+                    Color(0xFFFAFAFA)
+                } else {
+                    Color(0xFF4A4A4E)
+                }
+                resolvedTint.copy(alpha = glassConfig.surfaceOpacity.coerceIn(0f, 1f))
+            } else {
+                solidPillBackgroundColor
             },
             // The puck tints its whole sampled icon row with this one colour, and a
             // second crisp copy of the icon (below, "the selected icon drawn a second
@@ -582,6 +614,8 @@ fun NavBarSearchInputBar(
     state: NavSearchState,
     pureBlack: Boolean,
     modifier: Modifier,
+    applyNavigationBarPadding: Boolean = true,
+    autoFocusOnEnter: Boolean = true,
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
@@ -601,7 +635,11 @@ fun NavBarSearchInputBar(
         pureBlack -> Color.Black
         appBackgroundColorInt != 0 -> {
             val bg = Color(appBackgroundColorInt)
-            lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+            if (bg.luminance() > 0.5f) {
+                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
+            } else {
+                lerp(bg, Color.White, 0.08f)
+            }
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
@@ -635,15 +673,22 @@ fun NavBarSearchInputBar(
     // transition in AppFloatingNavBar) before pulling the keyboard up — opening
     // it immediately made the two animations fight for the same screen space.
     LaunchedEffect(Unit) {
-        delay(KeyboardOpenDelayMs)
-        state.focusRequester.requestFocus()
+        if (autoFocusOnEnter || state.keyboardActive) {
+            delay(KeyboardOpenDelayMs)
+            state.focusRequester.requestFocus()
+        }
+    }
+    LaunchedEffect(state.keyboardActive) {
+        if (state.keyboardActive && !autoFocusOnEnter) {
+            state.focusRequester.requestFocus()
+        }
     }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .imePadding()
-            .navigationBarsPadding()
+            .then(if (applyNavigationBarPadding) Modifier.navigationBarsPadding() else Modifier)
             // Tight above the keyboard (top-only breathing room) rather than
             // padded on both sides — it should read as docked to the keyboard,
             // not floating with a gap above it.
@@ -662,6 +707,7 @@ fun NavBarSearchInputBar(
                         .border(0.75.dp, searchPillMaterial.islandRimColor, pillShape)
                 } else {
                     Modifier
+                        .shadow(elevation = 6.dp, shape = pillShape, clip = false)
                         .clip(pillShape)
                         .background(solidSearchBg)
                         .border(0.75.dp, searchPillMaterial.islandRimColor, pillShape)

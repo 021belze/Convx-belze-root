@@ -245,7 +245,11 @@ fun AppFloatingSideBar(
         pureBlack -> Color.Black
         appBackgroundColorInt != 0 -> {
             val bg = Color(appBackgroundColorInt)
-            lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+            if (bg.luminance() > 0.5f) {
+                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
+            } else {
+                lerp(bg, Color.White, 0.08f)
+            }
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
@@ -455,13 +459,25 @@ private fun SideNavTabs(
     if (tabsCount == 0) return
 
     val density = LocalDensity.current
-    val useTranslucentFallback = shouldUseTranslucentGlassFallback(glassConfig.style, isRenderEffectSupported())
+    val sidePanelGlassConfig = glassConfig.forSidePanel()
     // SideNavTabs's puck sits INSIDE AppFloatingSideBar, which already registers its outer
     // panel rect in LocalPooledGlass. MultiRefractionShaderString returns on the first
     // matching rect, so registering an inner puck rect in the same GlassPool would be
     // shadowed by the outer panel while churning lensTargets every frame of puckPosition.
-    // Sample LocalAppBackdrop directly (matching FloatingNavBar's selection puck).
-    val backdrop = if (useGlass && !useTranslucentFallback) LocalAppBackdrop.current else null
+    // Sample LocalAppBackdrop directly (matching FloatingNavBar's selection puck), and
+    // bypass refraction when the side panel is configured as a solid surface (>= 92% opacity).
+    val backdrop = if (
+        NavBarMaterialTokens.shouldPuckUseBackdropRefraction(
+            useGlass = useGlass,
+            style = sidePanelGlassConfig.style,
+            renderEffectSupported = isRenderEffectSupported(),
+            surfaceOpacity = sidePanelGlassConfig.surfaceOpacity,
+        )
+    ) {
+        LocalAppBackdrop.current
+    } else {
+        null
+    }
     val plainBlur = glassConfig.style == GlassStyle.BLUR
     val puckScale = glassResolutionScale(glassConfig.sidePanelBlurRadius)
     val tabHeightPx = with(density) { SideTabHeight.toPx() }
@@ -611,7 +627,11 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
         pureBlack -> Color.Black
         appBackgroundColorInt != 0 -> {
             val bg = Color(appBackgroundColorInt)
-            androidx.compose.ui.graphics.lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+            if (bg.luminance() > 0.5f) {
+                if (bg.luminance() > 0.96f) Color.White else androidx.compose.ui.graphics.lerp(bg, Color.White, 0.65f)
+            } else {
+                androidx.compose.ui.graphics.lerp(bg, Color.White, 0.08f)
+            }
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
@@ -619,33 +639,53 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
     val combinedFrozen = remember(appBackdropFrozen) {
         { appBackdropFrozen() || com.convx.music.ui.player.PlayerMorph.glassFrozen }
     }
+    val fallbackBgLum = when {
+        pureBlack -> 0f
+        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
+        else -> MaterialTheme.colorScheme.surface.luminance()
+    }
+    val pillContentColor = when {
+        appTextColorInt != 0 -> Color(appTextColorInt)
+        useGlass -> glassConfig.textColor
+        pureBlack -> Color.White
+        appBackgroundColorInt != 0 ->
+            if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val pillMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
+        useGlass = useGlass,
+        solidSurfaceColor = solidPillBackground,
+        surfaceTintColor = glassConfig.surfaceTintColor,
+        surfaceOpacity = glassConfig.surfaceOpacity,
+        fallbackBackgroundLuminance = fallbackBgLum,
+        customPuckColor = glassConfig.puckColor,
+        configuredPuckOpacity = glassConfig.puckOpacity,
+        baseContentColor = pillContentColor,
+        accentColor = Color.Unspecified,
+    )
     val surface = if (useGlass) {
         // This is the mini player pill, not the side panel — it uses the
         // global glass settings directly, same as the phone's docked
         // accessory. (forSidePanel() here was a bug: dialing the side panel
         // rail's glass was leaking into this pill too.)
-        Modifier.liquidGlass(
-            config = glassConfig,
-            shape = pillShape,
-            highlightAlpha = 0.3f,
-            frozen = combinedFrozen,
-        )
+        Modifier
+            .liquidGlass(
+                config = glassConfig,
+                shape = pillShape,
+                highlightAlpha = 0.3f,
+                frozen = combinedFrozen,
+            )
+            .border(0.75.dp, pillMaterial.islandRimColor, pillShape)
     } else {
         Modifier
             .clip(pillShape)
             .background(solidPillBackground, pillShape)
+            .border(0.75.dp, pillMaterial.islandRimColor, pillShape)
     }
 
     FloatingMiniPlayer(
         isInline = false,
-        contentColor = when {
-            appTextColorInt != 0 -> Color(appTextColorInt)
-            useGlass -> glassConfig.textColor
-            pureBlack -> Color.White
-            appBackgroundColorInt != 0 ->
-                if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
-            else -> MaterialTheme.colorScheme.onSurface
-        },
+        contentColor = pillContentColor,
         onClick = onClick,
         onLyricsClick = onLyricsClick,
         onQueueClick = onQueueClick,
@@ -680,7 +720,11 @@ fun SideBarAccountRow(
         pureBlack -> Color.Black
         appBackgroundColorInt != 0 -> {
             val bg = Color(appBackgroundColorInt)
-            lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+            if (bg.luminance() > 0.5f) {
+                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
+            } else {
+                lerp(bg, Color.White, 0.08f)
+            }
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }

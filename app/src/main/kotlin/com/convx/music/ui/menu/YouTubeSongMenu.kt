@@ -29,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -76,12 +78,16 @@ import com.convx.music.models.MediaMetadata
 import com.convx.music.models.toMediaMetadata
 import com.convx.music.playback.ExoDownloadService
 import com.convx.music.playback.queues.YouTubeQueue
+import com.convx.music.ui.component.GlassMenuHeader
+import com.convx.music.ui.component.GlassMenuIconButton
 import com.convx.music.ui.component.ListDialog
 import com.convx.music.ui.component.LocalBottomSheetPageState
+import com.convx.music.ui.component.LocalGlassPopupSurface
 import com.convx.music.ui.component.Material3MenuGroup
 import com.convx.music.ui.component.Material3MenuItemData
 import com.convx.music.ui.component.NewAction
 import com.convx.music.ui.component.NewActionGrid
+import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.utils.ShowMediaInfo
 import com.convx.music.ui.utils.resize
 import com.convx.music.utils.joinByBullet
@@ -181,67 +187,91 @@ fun YouTubeSongMenu(
         }  
     }  
 
-    ListItem(  
-        headlineContent = {
-            Text(
-                text = song.title,
-                modifier = Modifier.basicMarquee(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },  
-        supportingContent = {  
-            Text(  
-                text = joinByBullet(
-                    song.artists.joinToString { it.name },
-                    song.duration?.let { makeTimeString(it * 1000L) },
-                )
-            )  
-        },  
-        leadingContent = {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(ListThumbnailSize)
-                    .clip(ThumbnailRoundedShape)
-            ) {
-                AsyncImage(
-                    model = song.thumbnail,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(ThumbnailRoundedShape)
-                )
+    val toggleLikeAction: () -> Unit = {
+        database.transaction {
+            librarySong.let { librarySong ->
+                val s: SongEntity
+                if (librarySong == null) {
+                    insert(song.toMediaMetadata(), SongEntity::toggleLike)
+                    s = song.toMediaMetadata().toSongEntity().let(SongEntity::toggleLike)
+                } else {
+                    s = librarySong.song.toggleLike()
+                    update(s)
+                }
+                syncUtils.likeSong(s)
             }
-        },
-        trailingContent = {  
-            IconButton(  
-                onClick = {  
-                    database.transaction {  
-                        librarySong.let { librarySong ->  
-                            val s: SongEntity  
-                            if (librarySong == null) {  
-                                insert(song.toMediaMetadata(), SongEntity::toggleLike)  
-                                s = song.toMediaMetadata().toSongEntity().let(SongEntity::toggleLike)  
-                            } else {  
-                                s = librarySong.song.toggleLike()  
-                                update(s)  
-                            }  
-                            syncUtils.likeSong(s)  
-                        }  
-                    }  
-                },  
-            ) {  
-                Icon(  
-                    painter = painterResource(if (librarySong?.song?.liked == true) R.drawable.favorite else R.drawable.favorite_border),  
-                    tint = if (librarySong?.song?.liked == true) MaterialTheme.colorScheme.error else LocalContentColor.current,  
-                    contentDescription = null,  
-                )  
-            }  
-        },  
-    )  
+        }
+    }
 
-    HorizontalDivider()
+    if (LocalGlassPopupSurface.current) {
+        GlassMenuHeader(
+            thumbnailUrl = song.thumbnail,
+            title = song.title,
+            subtitle = joinByBullet(
+                song.artists.joinToString { it.name },
+                song.duration?.let { makeTimeString(it * 1000L) },
+            ),
+            trailingContent = {
+                GlassMenuIconButton(onClick = toggleLikeAction) {
+                    Icon(
+                        painter = painterResource(
+                            if (librarySong?.song?.liked == true) R.drawable.favorite else R.drawable.favorite_border
+                        ),
+                        tint = if (librarySong?.song?.liked == true) MaterialTheme.colorScheme.error else LocalContentColor.current,
+                        contentDescription = null,
+                    )
+                }
+            },
+        )
+        PopoverDivider()
+    } else {
+        ListItem(
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            headlineContent = {
+                Text(
+                    text = song.title,
+                    modifier = Modifier.basicMarquee(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            supportingContent = {
+                Text(
+                    text = joinByBullet(
+                        song.artists.joinToString { it.name },
+                        song.duration?.let { makeTimeString(it * 1000L) },
+                    )
+                )
+            },
+            leadingContent = {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(ListThumbnailSize)
+                        .clip(ThumbnailRoundedShape)
+                ) {
+                    AsyncImage(
+                        model = song.thumbnail,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(ThumbnailRoundedShape)
+                    )
+                }
+            },
+            trailingContent = {
+                IconButton(onClick = toggleLikeAction) {
+                    Icon(
+                        painter = painterResource(if (librarySong?.song?.liked == true) R.drawable.favorite else R.drawable.favorite_border),
+                        tint = if (librarySong?.song?.liked == true) MaterialTheme.colorScheme.error else LocalContentColor.current,
+                        contentDescription = null,
+                    )
+                }
+            },
+        )
+
+        HorizontalDivider()
+    }
 
     Spacer(modifier = Modifier.height(12.dp))
 

@@ -6,9 +6,7 @@
 package com.convx.music.ui.component
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -25,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -36,9 +35,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.util.lerp as lerpFloat
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -53,6 +54,19 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.component.backdrop.drawBackdrop
+import com.convx.music.ui.component.backdrop.effects.blur
+import com.convx.music.ui.component.backdrop.effects.lens
+import com.convx.music.ui.component.backdrop.highlight.Highlight
+import com.convx.music.ui.component.backdrop.isRenderEffectSupported
+import com.convx.music.ui.component.backdrop.shadow.InnerShadow
+import com.convx.music.ui.component.backdrop.shadow.Shadow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -95,19 +109,143 @@ fun GlassSwitch(
 
     val fractionAnim = remember { Animatable(if (checked) 1f else 0f) }
     val pressAnim = remember { Animatable(0f) }
-    var dragVelocityPxPerSec by remember { mutableFloatStateOf(0f) }
+    val jelloVelocityAnim = remember { Animatable(0f) }
     var isDragging by remember { mutableFloatStateOf(0f) }
     var settleNonce by remember { mutableIntStateOf(0) }
+    var lastReleaseWasDrag by remember { mutableStateOf(false) }
+    var lastReleaseWasAborted by remember { mutableStateOf(false) }
+    var hasComposedOnce by remember { mutableStateOf(false) }
+    var activePressJob by remember { mutableStateOf<Job?>(null) }
+    var activeDragSnapJob by remember { mutableStateOf<Job?>(null) }
 
-    LaunchedEffect(checked, settleNonce) {
-        if (isDragging == 0f) {
-            fractionAnim.animateTo(
-                targetValue = if (checked) 1f else 0f,
-                animationSpec = spring(
-                    dampingRatio = 0.72f,
-                    stiffness = 520f,
-                ),
-            )
+    LaunchedEffect(checked, settleNonce, isDragging) {
+        if (!hasComposedOnce) {
+            hasComposedOnce = true
+            fractionAnim.snapTo(if (checked) 1f else 0f)
+            return@LaunchedEffect
+        }
+        if (isDragging != 0f) return@LaunchedEffect
+
+        val target = if (checked) 1f else 0f
+        val fromDrag = lastReleaseWasDrag
+        val fromAbort = lastReleaseWasAborted
+        lastReleaseWasDrag = false
+        lastReleaseWasAborted = false
+        activePressJob?.cancel()
+        activePressJob = null
+        activeDragSnapJob?.cancel()
+        activeDragSnapJob = null
+
+        if (fromAbort) {
+            coroutineScope {
+                launch {
+                    fractionAnim.animateTo(
+                        targetValue = target,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+                    )
+                }
+                launch {
+                    jelloVelocityAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = 420f),
+                    )
+                }
+                launch {
+                    pressAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+                    )
+                }
+            }
+            return@LaunchedEffect
+        }
+
+        if (fromDrag) {
+            // Drag release: let jello velocity decay naturally with underdamped spring
+            // while thumb settles with a subtle liquid bounce, then gently deflate.
+            coroutineScope {
+                launch {
+                    fractionAnim.animateTo(
+                        targetValue = target,
+                        animationSpec = spring(dampingRatio = 0.54f, stiffness = 440f),
+                    )
+                }
+                launch {
+                    jelloVelocityAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.48f, stiffness = 300f),
+                    )
+                }
+                launch {
+                    delay(55L)
+                    pressAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.58f, stiffness = 360f),
+                    )
+                }
+            }
+        } else if (abs(target - fractionAnim.value) > 0.01f) {
+            // Tap (either directly on the switch OR on the enclosing Settings row):
+            // lift into translucent liquid glass first, glide with underdamped bounce +
+            // velocity jello stretch, hold the elevated window (~135ms like Convx 2.0.4
+            // LiquidToggle / DampedDragAnimation), then settle softly back down.
+            val direction = if (target > fractionAnim.value) 1f else -1f
+            coroutineScope {
+                val liftJob = launch {
+                    pressAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 0.54f, stiffness = 620f),
+                    )
+                }
+                launch {
+                    jelloVelocityAnim.snapTo(direction * 1150f)
+                    jelloVelocityAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.46f, stiffness = 300f),
+                    )
+                }
+                launch {
+                    fractionAnim.animateTo(
+                        targetValue = target,
+                        animationSpec = spring(dampingRatio = 0.52f, stiffness = 420f),
+                    )
+                }
+                delay(135L)
+                liftJob.cancel()
+                pressAnim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.58f, stiffness = 360f),
+                )
+            }
+        } else {
+            // Always finish settling all three animatables (protects against async
+            // DataStore re-emissions cancelling an in-flight drag velocity decay).
+            coroutineScope {
+                if (abs(target - fractionAnim.value) > 0.001f) {
+                    launch {
+                        fractionAnim.animateTo(
+                            targetValue = target,
+                            animationSpec = spring(dampingRatio = 0.60f, stiffness = 460f),
+                        )
+                    }
+                }
+                if (abs(jelloVelocityAnim.value) > 0.5f) {
+                    launch {
+                        jelloVelocityAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.52f, stiffness = 340f),
+                        )
+                    }
+                }
+                if (pressAnim.value > 0.001f) {
+                    launch {
+                        pressAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.58f, stiffness = 380f),
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -143,9 +281,12 @@ fun GlassSwitch(
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
 
                     isDragging = 1f
-                    dragVelocityPxPerSec = 0f
-                    coroutineScope.launch {
-                        pressAnim.animateTo(1f, tween(110))
+                    activePressJob?.cancel()
+                    activePressJob = coroutineScope.launch {
+                        pressAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(dampingRatio = 0.54f, stiffness = 640f),
+                        )
                     }
 
                     try {
@@ -191,27 +332,23 @@ fun GlassSwitch(
                                 if (didDrag && maxTravelPx > 0f) {
                                     change.consume()
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    dragVelocityPxPerSec = velocityTracker.calculateVelocity().x
+                                    val velocityX = velocityTracker.calculateVelocity().x
                                     val signedDelta = if (isLtr) delta.x else -delta.x
                                     currentFraction = (currentFraction + signedDelta / maxTravelPx).coerceIn(0f, 1f)
-                                    coroutineScope.launch {
+                                    activeDragSnapJob?.cancel()
+                                    activeDragSnapJob = coroutineScope.launch {
+                                        jelloVelocityAnim.snapTo(velocityX)
                                         fractionAnim.snapTo(currentFraction)
                                     }
                                 }
                             }
                         }
                     } finally {
+                        activeDragSnapJob?.cancel()
+                        activeDragSnapJob = null
                         isDragging = 0f
-                        dragVelocityPxPerSec = 0f
-                        coroutineScope.launch {
-                            pressAnim.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium,
-                                ),
-                            )
-                        }
+                        lastReleaseWasDrag = didDrag
+                        lastReleaseWasAborted = aborted
                         settleNonce++
                     }
 
@@ -240,8 +377,13 @@ fun GlassSwitch(
     val pressProgress = pressAnim.value
     val thumbTransform = GlassSwitchTokens.computeThumbTransform(
         pressProgress = pressProgress,
-        velocityPxPerSec = dragVelocityPxPerSec,
+        velocityPxPerSec = jelloVelocityAnim.value,
     )
+    val canUseTrueGlass = useGlass &&
+        isRenderEffectSupported() &&
+        glassConfig.style != GlassStyle.TRANSPARENT
+    val isPressedTrueGlass = pressProgress > 0.01f && canUseTrueGlass
+    val trackBackdrop = if (isPressedTrueGlass) rememberLayerBackdrop() else null
 
     Box(
         modifier = modifier
@@ -250,11 +392,13 @@ fun GlassSwitch(
             .then(interactionModifier),
         contentAlignment = Alignment.CenterStart,
     ) {
-        // Track
+        // Track: records layerBackdrop ONLY while this single toggle is pressed (0 idle GPU cost
+        // and 0 idle GraphicsLayer allocation).
         Box(
             modifier = Modifier
                 .width(GlassSwitchTokens.TrackWidth)
                 .height(GlassSwitchTokens.TrackHeight)
+                .then(if (trackBackdrop != null) Modifier.layerBackdrop(trackBackdrop) else Modifier)
                 .clip(capsuleShape)
                 .drawBehind {
                     drawRect(
@@ -278,41 +422,92 @@ fun GlassSwitch(
                 )
         )
 
-        // Elongated iOS 26/27 pill thumb — zero RenderEffect at rest, translucent liquid glass on press.
+        // Elongated iOS 26/27 pill thumb — zero RenderEffect at rest (~0.1ms/frame),
+        // press-only true Liquid Glass refraction sampling ONLY its sibling trackBackdrop
+        // (never LocalAppBackdrop, which wraps the NavHost containing settings switches and
+        // would form a native RenderNode self-reference cycle).
+        val thumbSurfaceModifier = if (trackBackdrop != null) {
+            val switchBackdrop = rememberBackdrop(trackBackdrop) { drawBackdropContent ->
+                val p = pressAnim.value.coerceIn(0f, 1f)
+                val sx = lerpFloat(2f / 3f, 0.78f, p)
+                val sy = lerpFloat(0.5f, 0.78f, p)
+                scale(sx, sy) {
+                    drawBackdropContent()
+                }
+            }
+            Modifier.drawBackdrop(
+                backdrop = switchBackdrop,
+                shape = { capsuleShape },
+                effects = {
+                    val p = pressAnim.value.coerceIn(0f, 1f)
+                    blur(6.dp.toPx() * (1f - p))
+                    if (glassConfig.style != GlassStyle.BLUR) {
+                        lens(
+                            refractionHeight = 5.dp.toPx() * p,
+                            refractionAmount = 10.dp.toPx() * p,
+                            chromaticAberration = glassConfig.chromaticAberration,
+                        )
+                    }
+                },
+                highlight = {
+                    val p = pressAnim.value.coerceIn(0f, 1f)
+                    Highlight.Ambient.copy(
+                        width = Highlight.Ambient.width / 1.5f,
+                        blurRadius = Highlight.Ambient.blurRadius / 1.5f,
+                        alpha = p,
+                    )
+                },
+                shadow = {
+                    Shadow(
+                        radius = 4.dp,
+                        color = Color.Black.copy(alpha = 0.08f),
+                    )
+                },
+                innerShadow = {
+                    val p = pressAnim.value.coerceIn(0f, 1f)
+                    InnerShadow(
+                        radius = 4.dp * p,
+                        alpha = p,
+                    )
+                },
+                onDrawSurface = {
+                    drawRect(Color.White.copy(alpha = thumbTransform.fillAlpha))
+                },
+            )
+        } else if (pressProgress > 0.01f) {
+            Modifier
+                .shadow(
+                    elevation = (3f + 2f * pressProgress).dp,
+                    shape = capsuleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.16f),
+                    spotColor = Color.Black.copy(alpha = 0.16f),
+                )
+                .clip(capsuleShape)
+                .background(Color.White.copy(alpha = thumbTransform.fillAlpha), capsuleShape)
+                .border(width = 0.9.dp, brush = specularRimBrush, shape = capsuleShape)
+        } else {
+            Modifier
+                .shadow(
+                    elevation = 3.dp,
+                    shape = capsuleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.14f),
+                    spotColor = Color.Black.copy(alpha = 0.14f),
+                )
+                .clip(capsuleShape)
+                .background(Color.White, capsuleShape)
+        }
+
         Box(
             modifier = Modifier
                 .graphicsLayer {
-                    val f = fractionAnim.value.coerceIn(0f, 1f)
+                    val f = GlassSwitchTokens.clampOvershootFraction(fractionAnim.value)
                     val offsetPx = thumbPaddingPx + maxTravelPx * f
                     translationX = if (isLtr) offsetPx else -offsetPx
                     scaleX = thumbTransform.scaleX
                     scaleY = thumbTransform.scaleY
                 }
                 .size(GlassSwitchTokens.ThumbWidth, GlassSwitchTokens.ThumbHeight)
-                .then(
-                    if (pressProgress > 0.01f) {
-                        Modifier
-                            .shadow(
-                                elevation = (3f + 2f * pressProgress).dp,
-                                shape = capsuleShape,
-                                ambientColor = Color.Black.copy(alpha = 0.16f),
-                                spotColor = Color.Black.copy(alpha = 0.16f),
-                            )
-                            .clip(capsuleShape)
-                            .background(Color.White.copy(alpha = thumbTransform.fillAlpha), capsuleShape)
-                            .border(width = 0.9.dp, brush = specularRimBrush, shape = capsuleShape)
-                    } else {
-                        Modifier
-                            .shadow(
-                                elevation = 3.dp,
-                                shape = capsuleShape,
-                                ambientColor = Color.Black.copy(alpha = 0.14f),
-                                spotColor = Color.Black.copy(alpha = 0.14f),
-                            )
-                            .clip(capsuleShape)
-                            .background(Color.White, capsuleShape)
-                    }
-                )
+                .then(thumbSurfaceModifier)
         )
     }
 }

@@ -42,7 +42,10 @@ import com.convx.music.ui.component.ArtistListItem
 import com.convx.music.ui.component.Material3MenuGroup
 import com.convx.music.ui.component.Material3MenuItemData
 import com.convx.music.ui.component.NewAction
+import androidx.compose.foundation.shape.CircleShape
+import com.convx.music.ui.component.GlassMenuHeader
 import com.convx.music.ui.component.NewActionGrid
+import com.convx.music.ui.component.PopoverDivider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -66,13 +69,13 @@ fun ArtistMenu(
     val artist = artistState.value ?: originalArtist
     val isPinned by database.speedDialDao.isPinned(artist.id).collectAsState(initial = false)
 
-    ArtistListItem(
-        artist = artist,
-        badges = {},
-        trailingContent = {},
+    GlassMenuHeader(
+        thumbnailUrl = artist.artist.thumbnailUrl,
+        title = artist.artist.name,
+        thumbnailShape = CircleShape,
     )
 
-    HorizontalDivider()
+    PopoverDivider()
 
     Spacer(modifier = Modifier.height(12.dp))
 

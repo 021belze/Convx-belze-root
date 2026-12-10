@@ -10,6 +10,7 @@ import android.content.Intent
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -483,7 +484,7 @@ private fun PlaylistPopoverDownloadItems(
                 title = stringResource(R.string.downloading),
                 leadingIcon = {
                     CircularProgressIndicator(
-                        color = Color.White,
+                        color = LocalContentColor.current,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp),
                     )
@@ -502,7 +503,7 @@ private fun PlaylistPopoverDownloadItems(
                         modifier = Modifier.size(20.dp),
                     )
                 },
-                accentColor = Color(0xFFFF6961),
+                accentColor = MaterialTheme.colorScheme.error,
                 onClick = {
                     onDismiss()
                     onDownload()
@@ -639,7 +640,7 @@ fun CachePlaylistPopoverContent(
                     modifier = Modifier.size(20.dp),
                 )
             },
-            accentColor = Color(0xFFFF6961),
+            accentColor = MaterialTheme.colorScheme.error,
             onClick = {
                 onDismiss()
                 onClearCache()
@@ -784,7 +785,7 @@ fun LocalPlaylistPopoverContent(
                     modifier = Modifier.size(20.dp),
                 )
             },
-            accentColor = Color(0xFFFF6961),
+            accentColor = MaterialTheme.colorScheme.error,
             onClick = {
                 onDismiss()
                 onDelete()

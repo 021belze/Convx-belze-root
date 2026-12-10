@@ -548,6 +548,20 @@ class HomeViewModel @Inject constructor(
             .filter { it.artist.isYouTubeArtist && it.artist.thumbnailUrl != null }.shuffled().take(5)
         keepListening.value = (keepListeningSongs + keepListeningAlbums + keepListeningArtists).shuffled()
 
+        // Fallback for Quick Picks when related_song_map / LAST_LISTEN has no entries yet:
+        // pull from recent/all-time non-local most-played songs so Quick Picks does not
+        // vanish on light or freshly synced profiles.
+        if (quickPicks.value.isNullOrEmpty()) {
+            val fallbackSongs = keepListeningSongs.ifEmpty {
+                database.mostPlayedSongs(0L, limit = 20).first()
+                    .filterVideoSongs(hideVideoSongs)
+                    .filterNot { it.song.isLocal }
+            }
+            if (fallbackSongs.isNotEmpty()) {
+                quickPicks.value = fallbackSongs.distinctBy { it.id }.shuffled().take(20)
+            }
+        }
+
         allLocalItems.value = (quickPicks.value.orEmpty() + forgottenFavorites.value.orEmpty() + keepListening.value.orEmpty())
             .filter { it is Song || it is Album }
     }

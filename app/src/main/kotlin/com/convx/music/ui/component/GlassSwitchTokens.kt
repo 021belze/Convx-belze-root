@@ -51,18 +51,21 @@ internal object GlassSwitchTokens {
         }
     }
 
+    fun clampOvershootFraction(rawFraction: Float): Float =
+        rawFraction.coerceIn(-0.10f, 1.10f)
+
     fun computeThumbTransform(
         pressProgress: Float,
         velocityPxPerSec: Float,
     ): GlassSwitchThumbTransform {
         val p = pressProgress.coerceIn(0f, 1f)
-        val baseX = lerp(1f, 1.24f, p)
-        val baseY = lerp(1f, 1.28f, p)
-        val v = (velocityPxPerSec / 1800f).coerceIn(-1f, 1f)
-        val jelloStretch = abs(v) * 0.14f
-        val scaleX = (baseX + jelloStretch).coerceIn(0.92f, 1.40f)
-        val scaleY = (baseY - jelloStretch * 0.65f).coerceIn(0.84f, 1.32f)
-        val fillAlpha = lerp(1f, 0.26f, p)
+        val baseX = lerp(1f, 1.32f, p)
+        val baseY = lerp(1f, 1.36f, p)
+        val v = (velocityPxPerSec / 1600f).coerceIn(-1f, 1f)
+        val jelloStretch = abs(v) * 0.16f
+        val scaleX = (baseX + jelloStretch).coerceIn(0.90f, 1.48f)
+        val scaleY = (baseY - jelloStretch * 0.62f).coerceIn(0.82f, 1.42f)
+        val fillAlpha = lerp(1f, 0.22f, p)
         return GlassSwitchThumbTransform(
             scaleX = scaleX,
             scaleY = scaleY,

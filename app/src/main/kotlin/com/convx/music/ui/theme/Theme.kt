@@ -100,39 +100,53 @@ fun vivimusicTheme(
     themeColor: Color = DefaultThemeColor,
     content: @Composable () -> Unit,
 ) {
+    val (appTextColorInt) = rememberPreference(AppTextColorKey, defaultValue = 0)
+    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, defaultValue = 0)
+    val effectiveDark = if (appBackgroundColorInt != 0) {
+        Color(appBackgroundColorInt).luminance() <= 0.5f
+    } else {
+        darkTheme
+    }
+
     val baseColorScheme = rememberDynamicColorScheme(
         seedColor = themeColor,
-        isDark = darkTheme,
+        isDark = effectiveDark,
         specVersion = ColorSpec.SpecVersion.SPEC_2025,
         style = PaletteStyle.TonalSpot,
     )
 
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, defaultValue = 0)
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, defaultValue = 0)
-
-    val colorScheme = remember(baseColorScheme, pureBlack, darkTheme, themeColor, appTextColorInt, appBackgroundColorInt) {
-        val withApple = if (darkTheme) baseColorScheme.appleSurfaces() else baseColorScheme
-        val withBlack = if (darkTheme && pureBlack) withApple.pureBlack(true) else withApple
+    val colorScheme = remember(baseColorScheme, pureBlack, effectiveDark, themeColor, appTextColorInt, appBackgroundColorInt) {
+        val withApple = if (effectiveDark) baseColorScheme.appleSurfaces() else baseColorScheme.appleLightSurfaces()
+        val withBlack = if (effectiveDark && pureBlack) withApple.pureBlack(true) else withApple
         val withBg = if (appBackgroundColorInt != 0) {
             val bg = Color(appBackgroundColorInt)
             val isBgLight = bg.luminance() > 0.5f
+            val isNearPureWhite = bg.luminance() > 0.96f
             val containerLowest = if (isBgLight) {
-                androidx.compose.ui.graphics.lerp(bg, Color.White, 0.04f)
+                Color.White
             } else {
                 androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.2f)
             }
             val container = if (isBgLight) {
-                androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.05f)
+                if (isNearPureWhite) {
+                    androidx.compose.ui.graphics.lerp(bg, Color(0xFF8E8E93), 0.05f)
+                } else {
+                    androidx.compose.ui.graphics.lerp(bg, Color.White, 0.55f)
+                }
             } else {
                 androidx.compose.ui.graphics.lerp(bg, Color.White, 0.07f)
             }
             val containerHigh = if (isBgLight) {
-                androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.09f)
+                if (isNearPureWhite) {
+                    Color.White
+                } else {
+                    androidx.compose.ui.graphics.lerp(bg, Color.White, 0.78f)
+                }
             } else {
                 androidx.compose.ui.graphics.lerp(bg, Color.White, 0.12f)
             }
             val containerHighest = if (isBgLight) {
-                androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.13f)
+                androidx.compose.ui.graphics.lerp(bg, Color(0xFF8E8E93), 0.11f)
             } else {
                 androidx.compose.ui.graphics.lerp(bg, Color.White, 0.18f)
             }
@@ -144,10 +158,9 @@ fun vivimusicTheme(
                 surfaceContainer = container,
                 surfaceContainerHigh = containerHigh,
                 surfaceContainerHighest = containerHighest,
-                surfaceVariant = containerHigh,
+                surfaceVariant = containerHighest,
             )
         } else withBlack
-        val effectiveDark = if (appBackgroundColorInt != 0) Color(appBackgroundColorInt).luminance() <= 0.5f else darkTheme
         val withAccentText = withBg.accentText(themeColor, effectiveDark)
         // Theme screen's explicit text color, when set and legible against the active background,
         // replaces the accent-tinted text roles everywhere they're read from MaterialTheme.colorScheme.
@@ -323,6 +336,25 @@ fun ColorScheme.appleSurfaces() = copy(
 )
 
 /**
+ * Comfortable Apple iOS Light Mode surfaces: soft grouped grey canvas (#F2F2F7)
+ * so white cards and solid floating pills lift crisply without harsh pure-white glare.
+ */
+fun ColorScheme.appleLightSurfaces() = copy(
+    background = Color(0xFFF2F2F7),
+    surface = Color(0xFFF2F2F7),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF7F7FA),
+    surfaceContainer = Color.White,
+    surfaceContainerHigh = Color.White,
+    surfaceContainerHighest = Color(0xFFE8E8ED),
+    surfaceVariant = Color(0xFFE8E8ED),
+    primaryContainer = Color(0xFFE8E8ED),
+    onPrimaryContainer = Color(0xFF1C1C1E),
+    outline = Color(0xFF3C3C43).copy(alpha = 0.24f),
+    outlineVariant = Color(0xFF3C3C43).copy(alpha = 0.12f),
+)
+
+/**
  * Swaps Material's neutral text roles for accent-contrast ones, so every screen
  * picks it up from `MaterialTheme.colorScheme` without being edited.
  *
@@ -338,17 +370,22 @@ fun ColorScheme.accentText(accent: Color, dark: Boolean): ColorScheme {
         androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.86f)
     }
     val secondary = accentTextColor(accent, dark)
+    val metadataVariant = if (dark) {
+        secondary
+    } else {
+        androidx.compose.ui.graphics.lerp(Color(0xFF6C6C70), secondary, 0.22f)
+    }
     return copy(
         onSurface = body,
         onBackground = body,
-        onSurfaceVariant = secondary,
-        onSecondaryContainer = secondary,
-        onTertiaryContainer = secondary,
+        onSurfaceVariant = metadataVariant,
+        onSecondaryContainer = metadataVariant,
+        onTertiaryContainer = metadataVariant,
         onPrimaryContainer = secondary,
-        onSecondary = secondary,
+        onSecondary = metadataVariant,
         // The subtitle role: the artist name under a song or album title reads
         // through this everywhere in the app.
-        secondary = secondary,
+        secondary = metadataVariant,
         // `primary` is the app's second-largest text/icon role after
         // onSurfaceVariant — links, selected states, section actions. appleSurfaces
         // had pinned it to flat white in dark mode, which is most of what still
@@ -395,12 +432,12 @@ internal fun isReadableTextContrast(
 fun ColorScheme.flatText(color: Color) = copy(
     onSurface = color,
     onBackground = color,
-    onSurfaceVariant = color,
-    onSecondaryContainer = color,
-    onTertiaryContainer = color,
+    onSurfaceVariant = color.copy(alpha = 0.68f),
+    onSecondaryContainer = color.copy(alpha = 0.80f),
+    onTertiaryContainer = color.copy(alpha = 0.80f),
     onPrimaryContainer = color,
-    onSecondary = color,
-    secondary = color,
+    onSecondary = color.copy(alpha = 0.72f),
+    secondary = color.copy(alpha = 0.72f),
     primary = color,
     onPrimary = if (color.luminance() > 0.5f) Color.Black else Color.White,
 )
