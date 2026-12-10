@@ -21,6 +21,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -53,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +97,9 @@ import com.convx.music.ui.utils.fadingEdge
 
 /** Panel corner. A tall panel, so a rounded rect rather than the phone bar's capsule. */
 private val SideBarShape = ContinuousRoundedRectangle(28.dp)
+
+/** True when the tablet sidebar is visible and expanded (not collapsed to an icon rail). */
+val LocalTabletSidebarExpanded = staticCompositionLocalOf { false }
 
 /** Row/puck corner inside the panel: a full capsule. */
 private val SideRowShape = ContinuousRoundedRectangle(percent = 50)
@@ -207,6 +212,7 @@ fun AppFloatingSideBar(
     modifier: Modifier = Modifier,
     pureBlack: Boolean = false,
     canExpand: Boolean = true,
+    isSettingsSelected: Boolean = false,
     onSearchLongClick: (() -> Unit)? = null,
 ) {
     val glassConfig = LocalGlassEffectConfig.current
@@ -243,13 +249,32 @@ fun AppFloatingSideBar(
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
+    val sidePanelConfig = glassConfig.forSidePanel()
     val panelContentColor = when {
         appTextColorInt != 0 -> Color(appTextColorInt)
-        useGlass -> glassConfig.forSidePanel().textColor
+        useGlass -> sidePanelConfig.textColor
         pureBlack -> Color.White
         appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val fallbackBgLum = when {
+        pureBlack -> 0f
+        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
+        else -> MaterialTheme.colorScheme.surface.luminance()
+    }
+    val navMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
+        useGlass = useGlass,
+        solidSurfaceColor = backgroundColor,
+        surfaceTintColor = sidePanelConfig.surfaceTintColor,
+        surfaceOpacity = sidePanelConfig.surfaceOpacity,
+        fallbackBackgroundLuminance = fallbackBgLum,
+        customPuckColor = glassConfig.puckColor,
+        configuredPuckOpacity = glassConfig.puckOpacity,
+        baseContentColor = panelContentColor,
+        accentColor = LocalAccentTextColor.current,
+    )
+    val hasSecondarySelection = isSettingsSelected ||
+        (!collapsed && sections.any { section -> section.links.any { it.isSelected } })
     // Collapsed rail is narrow and tall — a full capsule (same shape as the
     // tab rows/puck) reads as a pill, where the expanded panel's fixed 28dp
     // corner radius would look like a barely-rounded rectangle instead.
@@ -263,7 +288,7 @@ fun AppFloatingSideBar(
     val backdropFrozen: () -> Boolean = { panelWidth != targetPanelWidth }
     val panelSurface = if (useGlass) {
         Modifier.liquidGlass(
-            config = glassConfig.forSidePanel(),
+            config = sidePanelConfig,
             shape = panelShape,
             highlightAlpha = 0.3f,
             frozen = backdropFrozen,
@@ -288,6 +313,7 @@ fun AppFloatingSideBar(
                     Modifier
                 }
             )
+            .border(0.75.dp, navMaterial.islandRimColor, panelShape)
             .then(interactiveHighlight.modifier)
             .padding(vertical = 14.dp),
     ) {
@@ -336,8 +362,8 @@ fun AppFloatingSideBar(
             onItemClick = onItemClick,
             onSearchLongClick = onSearchLongClick,
             useGlass = useGlass,
-            backgroundColor = backgroundColor,
-            contentColor = panelContentColor,
+            navMaterial = navMaterial,
+            suppressSelection = hasSecondarySelection,
             collapsed = collapsed,
             frozen = backdropFrozen,
             modifier = Modifier.padding(horizontal = 6.dp),
@@ -362,7 +388,11 @@ fun AppFloatingSideBar(
             ) {
                 Column {
                     sections.forEach { section ->
-                        SideBarSectionView(section = section, contentColor = panelContentColor)
+                        SideBarSectionView(
+                            section = section,
+                            contentColor = panelContentColor,
+                            selectedColor = navMaterial.selectedContentColor,
+                        )
                     }
                 }
             }
@@ -389,8 +419,8 @@ private fun SideNavTabs(
     onItemClick: (Screens, Boolean) -> Unit,
     onSearchLongClick: (() -> Unit)?,
     useGlass: Boolean,
-    backgroundColor: Color,
-    contentColor: Color,
+    navMaterial: NavBarMaterialColors,
+    suppressSelection: Boolean,
     collapsed: Boolean,
     frozen: () -> Boolean,
     modifier: Modifier = Modifier,
@@ -402,28 +432,22 @@ private fun SideNavTabs(
     val glassConfig = LocalGlassEffectConfig.current
     val appleMusicUi = LocalAppleMusicUi.current
 
-    val selectedContentColor = contentColor
-    val unselectedContentColor = contentColor.copy(alpha = 0.75f)
+    val selectedContentColor = navMaterial.selectedContentColor
+    val unselectedContentColor = navMaterial.unselectedContentColor
 
-    // Same wash the phone puck uses: the configured colour, or one that follows
-    // the theme rather than assuming a dark bar.
-    val puckWash = if (glassConfig.puckColor.isSpecified) {
-        glassConfig.puckColor
-    } else if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
-        Color(0xFFF2F2F2)
-    } else {
-        Color(28, 27, 28)
-    }
-    val puckRestAlpha = glassConfig.puckOpacity.coerceIn(0f, 1f)
+    val puckWash = navMaterial.puckFillColor
+    val puckRestAlpha = navMaterial.puckRestAlpha
+    val puckRimColor = navMaterial.puckRimColor
 
     // Puck + tint follow the sticky selection so a non-tab destination holds the
-    // last tab instead of snapping to Home; the click passes the REAL route state
-    // so tapping a held tab from a sub-screen still navigates to it.
+    // last tab instead of snapping to Home; when a secondary link (Library shortcut,
+    // playlist, History/Stats, Settings) is active, suppress the primary puck so
+    // exactly one destination is highlighted in the entire sidebar.
     val selectedRoute = rememberStickySelectedRoute(currentRoute, navigationItems)
     val tabs = navigationItems.map { screen ->
         SideTab(
             screen = screen,
-            selected = screen.route == selectedRoute,
+            selected = !suppressSelection && screen.route == selectedRoute,
             onClick = { onItemClick(screen, isRouteSelected(currentRoute, screen.route, navigationItems)) },
         )
     }
@@ -512,9 +536,8 @@ private fun SideNavTabs(
                         )
                     } else {
                         Modifier
-                            .shadow(shape = SideRowShape, elevation = 3.dp)
-                            .background(contentColor.copy(alpha = 0.14f), SideRowShape)
-                            .clip(SideRowShape)
+                            .background(puckWash.copy(alpha = puckRestAlpha), SideRowShape)
+                            .border(0.75.dp, puckRimColor, SideRowShape)
                     }
                 )
         )
@@ -540,7 +563,7 @@ private fun SideNavTabs(
                     tab = tab,
                     appleMusicUi = appleMusicUi,
                     contentColor = if (tab.selected) selectedContentColor else unselectedContentColor,
-                    alpha = if (tab.selected) 1f else 0.6f,
+                    alpha = 1f,
                     collapsed = collapsed,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -645,18 +668,47 @@ fun SideBarAccountRow(
     modifier: Modifier = Modifier,
     collapsed: Boolean = false,
     pureBlack: Boolean = false,
+    isSelected: Boolean = false,
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.SIDE_PANEL) && isGlassAllowed()
     val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
     val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
-    val contentColor = when {
+    val sidePanelConfig = glassConfig.forSidePanel()
+    val solidSurfaceColor = when {
+        useGlass -> Color.Transparent
+        pureBlack -> Color.Black
+        appBackgroundColorInt != 0 -> {
+            val bg = Color(appBackgroundColorInt)
+            lerp(bg, if (bg.luminance() > 0.5f) Color.Black else Color.White, 0.08f)
+        }
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val baseContentColor = when {
         appTextColorInt != 0 -> Color(appTextColorInt)
-        useGlass -> glassConfig.forSidePanel().textColor
+        useGlass -> sidePanelConfig.textColor
         pureBlack -> Color.White
         appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val fallbackBgLum = when {
+        pureBlack -> 0f
+        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
+        else -> MaterialTheme.colorScheme.surface.luminance()
+    }
+    val rowMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
+        useGlass = useGlass,
+        solidSurfaceColor = solidSurfaceColor,
+        surfaceTintColor = sidePanelConfig.surfaceTintColor,
+        surfaceOpacity = sidePanelConfig.surfaceOpacity,
+        fallbackBackgroundLuminance = fallbackBgLum,
+        customPuckColor = glassConfig.puckColor,
+        configuredPuckOpacity = glassConfig.puckOpacity,
+        baseContentColor = baseContentColor,
+        accentColor = LocalAccentTextColor.current,
+    )
+    val effectiveColor = if (isSelected) rowMaterial.selectedContentColor else baseContentColor
+    val rowBg = if (isSelected) effectiveColor.copy(alpha = 0.12f) else Color.Transparent
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
@@ -664,6 +716,7 @@ fun SideBarAccountRow(
             .padding(horizontal = 6.dp)
             .height(SideTabHeight)
             .clip(SideRowShape)
+            .background(rowBg, SideRowShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
     ) {
@@ -684,7 +737,7 @@ fun SideBarAccountRow(
                 Icon(
                     painter = painterResource(R.drawable.settings),
                     contentDescription = stringResource(R.string.settings),
-                    tint = contentColor,
+                    tint = effectiveColor,
                     modifier = Modifier.size(SideRowIconSize),
                 )
             }
@@ -700,8 +753,9 @@ fun SideBarAccountRow(
                     text = stringResource(
                         if (accountImageUrl != null) R.string.account else R.string.settings
                     ),
-                    color = contentColor,
+                    color = effectiveColor,
                     style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -762,6 +816,7 @@ private fun SideTabRow(
 private fun SideBarSectionView(
     section: SideBarSection,
     contentColor: Color,
+    selectedColor: Color,
 ) {
     if (section.links.isEmpty()) return
 
@@ -807,7 +862,7 @@ private fun SideBarSectionView(
         ) {
             Column {
                 section.links.forEach { link ->
-                    SideBarLinkRow(link = link, contentColor = contentColor)
+                    SideBarLinkRow(link = link, contentColor = contentColor, selectedColor = selectedColor)
                 }
             }
         }
@@ -822,16 +877,19 @@ private fun SideBarSectionView(
             )
         }
         section.links.forEach { link ->
-            SideBarLinkRow(link = link, contentColor = contentColor)
+            SideBarLinkRow(link = link, contentColor = contentColor, selectedColor = selectedColor)
         }
     }
 }
 
 @Composable
-private fun SideBarLinkRow(link: SideBarLink, contentColor: Color) {
+private fun SideBarLinkRow(
+    link: SideBarLink,
+    contentColor: Color,
+    selectedColor: Color,
+) {
     val isSelected = link.isSelected
-    val activeColor = LocalAccentTextColor.current ?: MaterialTheme.colorScheme.primary
-    val effectiveColor = if (isSelected) activeColor else contentColor
+    val effectiveColor = if (isSelected) selectedColor else contentColor
     val rowBg = if (isSelected) effectiveColor.copy(alpha = 0.12f) else Color.Transparent
 
     Row(

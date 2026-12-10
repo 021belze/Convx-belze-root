@@ -105,6 +105,10 @@ internal fun ProvideDarkGlassDialogTheme(
         onSurfaceVariant = Color.White.copy(alpha = 0.72f),
         outline = Color.White.copy(alpha = 0.32f),
         outlineVariant = Color.White.copy(alpha = 0.16f),
+        error = Color(0xFFFF6961),
+        onError = Color(0xFF141416),
+        errorContainer = Color(0xFF93000A),
+        onErrorContainer = Color(0xFFFFDAD6),
     )
     MaterialTheme(colorScheme = glassScheme) {
         CompositionLocalProvider(LocalContentColor provides Color.White, content = content)

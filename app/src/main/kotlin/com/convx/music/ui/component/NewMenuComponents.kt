@@ -7,7 +7,9 @@ package com.convx.music.ui.component
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,9 +29,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,7 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+
+private val GlassQuickTileShape = ContinuousRoundedRectangle(16.dp)
 
 // Enhanced Action Button - Material 3 Expressive Design
 @Composable
@@ -168,6 +177,47 @@ fun NewActionGrid(
     modifier: Modifier = Modifier,
     columns: Int = 3
 ) {
+    val isGlassPopup = LocalGlassPopupSurface.current
+    if (isGlassPopup) {
+        val safeColumns = columns.coerceAtLeast(1)
+        if (actions.size <= safeColumns) {
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                actions.forEach { action ->
+                    GlassPopupActionTile(
+                        action = action,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                actions.chunked(safeColumns).forEach { rowActions ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowActions.forEach { action ->
+                            GlassPopupActionTile(
+                                action = action,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(safeColumns - rowActions.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -183,15 +233,12 @@ fun NewActionGrid(
                 }
             }
 
-            val isGlassPopup = LocalGlassPopupSurface.current
             val bgColor = when {
                 action.backgroundColor != Color.Unspecified -> action.backgroundColor
-                isGlassPopup -> Color.White.copy(alpha = 0.12f)
                 else -> MaterialTheme.colorScheme.surfaceVariant
             }
             val contentCol = when {
                 action.contentColor != Color.Unspecified -> action.contentColor
-                isGlassPopup -> Color.White
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
 
@@ -228,6 +275,56 @@ fun NewActionGrid(
     }
 }
 
+@Composable
+private fun GlassPopupActionTile(
+    action: NewAction,
+    modifier: Modifier = Modifier,
+) {
+    var performAction by remember { mutableStateOf(false) }
+    if (performAction) {
+        action.onClick()
+        LaunchedEffect(Unit) {
+            performAction = false
+        }
+    }
+    val bgColor = if (action.backgroundColor != Color.Unspecified) {
+        action.backgroundColor
+    } else {
+        Color.White.copy(alpha = 0.10f)
+    }
+    val contentCol = if (action.contentColor != Color.Unspecified) {
+        action.contentColor
+    } else {
+        Color.White
+    }
+    val effectiveAlpha = if (action.enabled) 1f else 0.45f
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+            .graphicsLayer { alpha = effectiveAlpha }
+            .clip(GlassQuickTileShape)
+            .background(bgColor, GlassQuickTileShape)
+            .border(0.5.dp, Color.White.copy(alpha = 0.14f), GlassQuickTileShape)
+            .semantics { role = Role.Button }
+            .clickable(enabled = action.enabled) { performAction = true }
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+    ) {
+        CompositionLocalProvider(LocalContentColor provides contentCol) {
+            action.icon()
+        }
+        Text(
+            text = action.text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = contentCol.copy(alpha = 0.92f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
 // Enhanced Action Data Class
 data class NewAction(
     val icon: @Composable () -> Unit,
@@ -258,10 +355,14 @@ fun NewMenuContent(
         
         // Divider if both header and actions exist
         if (headerContent != null && actionGrid != null) {
-            HorizontalDivider(
-                modifier = Modifier.padding(vertical = 16.dp),
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
+            if (LocalGlassPopupSurface.current) {
+                PopoverDivider()
+            } else {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+            }
         }
         
         // Menu Items

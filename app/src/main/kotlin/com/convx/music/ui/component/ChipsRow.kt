@@ -40,8 +40,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -146,12 +146,19 @@ fun <Int> ChoiceChipsRow(
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
 ) {
+    val popoverHost = LocalAppPopoverHost.current
     var menuExpanded by remember { mutableStateOf(false) }
+    var chipAnchor by remember { mutableStateOf(PopoverAnchorRect(0f, 0f, 0f, 0f)) }
 
-    var expandIconDegree by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(popoverHost?.isVisible) {
+        if (popoverHost != null && !popoverHost.isVisible) {
+            menuExpanded = false
+        }
+    }
+
     val rotationAnimation by animateFloatAsState(
-        targetValue = expandIconDegree,
-        animationSpec = tween(durationMillis = 400),
+        targetValue = if (menuExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 260),
         label = "rotation",
     )
 
@@ -167,10 +174,42 @@ fun <Int> ChoiceChipsRow(
                 FilterChip(
                     selected = false,
                     modifier = Modifier
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = 4.dp)
+                        .captureAnchorBounds { chipAnchor = it },
                     onClick = {
-                        menuExpanded = !menuExpanded
-                        expandIconDegree -= 180
+                        if (popoverHost != null) {
+                            menuExpanded = true
+                            popoverHost.show(chipAnchor) { dismiss ->
+                                options.forEachIndexed { idx, option ->
+                                    val isCurrent = option.first == selectedOption
+                                    PopoverMenuItem(
+                                        title = option.second,
+                                        accentColor = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White,
+                                        trailing = if (isCurrent) {
+                                            {
+                                                Icon(
+                                                    painter = painterResource(R.drawable.done),
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onClick = {
+                                            onSelectionChange(option.first)
+                                            dismiss()
+                                        },
+                                    )
+                                    if (idx < options.lastIndex) {
+                                        PopoverDivider()
+                                    }
+                                }
+                            }
+                        } else {
+                            menuExpanded = !menuExpanded
+                        }
                     },
                     label = {
                         Text(
@@ -207,22 +246,22 @@ fun <Int> ChoiceChipsRow(
                     )
                 )
 
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = {
-                        menuExpanded = false
-                        expandIconDegree += 180
-                    },
-                ) {
-                    options.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(text = option.second) },
-                            onClick = {
-                                onSelectionChange(option.first)
-                                expandIconDegree += 180
-                                menuExpanded = false
-                            },
-                        )
+                if (popoverHost == null) {
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = {
+                            menuExpanded = false
+                        },
+                    ) {
+                        options.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(text = option.second) },
+                                onClick = {
+                                    onSelectionChange(option.first)
+                                    menuExpanded = false
+                                },
+                            )
+                        }
                     }
                 }
             }

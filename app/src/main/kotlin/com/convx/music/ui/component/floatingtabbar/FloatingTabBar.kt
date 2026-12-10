@@ -56,6 +56,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Indication
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -194,6 +195,9 @@ fun FloatingTabBar(
     // selected tab's icon. Null falls back to a flat colored puck.
     backdrop: Backdrop? = null,
     accentColor: Color? = null,
+    puckColor: Color = Color.Unspecified,
+    puckRestAlpha: Float? = null,
+    puckRimColor: Color = Color.Unspecified,
     // Vendored addition: when true (and searchBarContent non-null), the
     // expanded state renders SearchExpandedBar instead of ExpandedBar — the
     // tab group shrinks to the current screen's own icon and the standalone
@@ -318,6 +322,9 @@ fun FloatingTabBar(
                     animatedVisibilityScope = this@AnimatedContent,
                     backdrop = backdrop,
                     accentColor = accentColor,
+                    puckColor = puckColor,
+                    puckRestAlpha = puckRestAlpha,
+                    puckRimColor = puckRimColor,
                     targetWidthPx = expandedContentWidthPx,
                     onWidthMeasured = onExpandedWidthChanged
                 )
@@ -862,6 +869,9 @@ private fun SharedTransitionScope.ExpandedBar(
     animatedVisibilityScope: AnimatedVisibilityScope,
     backdrop: Backdrop?,
     accentColor: Color?,
+    puckColor: Color = Color.Unspecified,
+    puckRestAlpha: Float? = null,
+    puckRimColor: Color = Color.Unspecified,
     // Vendored addition: reports this row's own measured width upward so
     // SearchExpandedBar can hold the bar at the exact same overall width
     // instead of expanding to fill all available space in search mode.
@@ -945,6 +955,9 @@ private fun SharedTransitionScope.ExpandedBar(
                     tabBarContentModifier = tabBarContentModifier,
                     backdrop = backdrop,
                     accentColor = accentColor ?: colors.backgroundColor,
+                    puckColor = puckColor,
+                    puckRestAlpha = puckRestAlpha,
+                    puckRimColor = puckRimColor,
                     onScaleProviderChanged = { searchScaleProvider = it },
                     modifier = Modifier
                 )
@@ -1201,6 +1214,9 @@ private fun SharedTransitionScope.ExpandedTabs(
     tabBarContentModifier: Modifier,
     backdrop: Backdrop?,
     accentColor: Color,
+    puckColor: Color = Color.Unspecified,
+    puckRestAlpha: Float? = null,
+    puckRimColor: Color = Color.Unspecified,
     onScaleProviderChanged: ((() -> Float) -> Unit)? = null,
 ) {
     // The standalone tab (e.g. search) never appears here — it's always its
@@ -1224,14 +1240,16 @@ private fun SharedTransitionScope.ExpandedTabs(
     // Puck wash. Unset follows the theme rather than assuming a dark bar: a light
     // scheme gets a light wash, so the pill still reads as a raised surface instead
     // of a black patch.
-    val puckWash = if (glassConfig.puckColor.isSpecified) {
+    val puckWash = if (puckColor.isSpecified) {
+        puckColor
+    } else if (glassConfig.puckColor.isSpecified) {
         glassConfig.puckColor
     } else if (MaterialTheme.colorScheme.surface.luminance() > 0.5f) {
         Color(0xFFF2F2F2)
     } else {
         Color(28, 27, 28)
     }
-    val puckRestAlpha = glassConfig.puckOpacity.coerceIn(0f, 1f)
+    val effectivePuckRestAlpha = (puckRestAlpha ?: glassConfig.puckOpacity).coerceIn(0f, 1f)
 
     val tabWidthPx = with(density) { sizes.tabWidth.toPx() }
     // The row's own content padding insets the tabs from the pill's edges, so
@@ -1442,9 +1460,9 @@ private fun SharedTransitionScope.ExpandedTabs(
                         Box(
                             modifier = Modifier
                                 .graphicsLayer {
-                                    // Unselected tabs sit back; the selected one is
-                                    // never dimmed, so the puck must not darken it.
-                                    alpha = if (tab.key == selectedTabKey) 1f else 0.6f
+                                    // FloatingNavBar already applies unselectedContentColor alpha;
+                                    // avoid double-dimming unselected icons.
+                                    alpha = 1f
                                     compositingStrategy = CompositingStrategy.ModulateAlpha
                                 }
                                 .then(
@@ -1611,7 +1629,7 @@ private fun SharedTransitionScope.ExpandedTabs(
                             },
                             onDrawSurface = {
                                 val progress = dampedDragAnimation.pressProgress
-                                drawRect(puckWash.copy(alpha = puckRestAlpha * (1f - 0.75f * progress)))
+                                drawRect(puckWash.copy(alpha = effectivePuckRestAlpha * (1f - 0.75f * progress)))
                             },
                             frozen = LocalTabBarBackdropFrozen.current
                         )
@@ -1625,8 +1643,15 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                             }
                             .background(
-                                puckWash.copy(alpha = puckRestAlpha),
+                                puckWash.copy(alpha = effectivePuckRestAlpha),
                                 shapes.tabShape
+                            )
+                            .then(
+                                if (puckRimColor.isSpecified) {
+                                    Modifier.border(0.75.dp, puckRimColor, shapes.tabShape)
+                                } else {
+                                    Modifier
+                                }
                             )
                     }
                 )

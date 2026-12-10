@@ -282,6 +282,7 @@ import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalAppBackdropFrozen
 import com.convx.music.ui.component.LocalAppMotionFrozen
 import com.convx.music.ui.component.LocalPooledGlass
+import com.convx.music.ui.component.LocalTabletSidebarExpanded
 import com.convx.music.ui.component.PooledGlass
 import com.convx.music.ui.component.GlassStyle
 import com.convx.music.ui.component.computeGlassPoolMarginDp
@@ -1896,6 +1897,7 @@ class MainActivity : ComponentActivity() {
                     LocalListenTogetherManager provides null,
                     LocalGlassEffectConfig provides glassEffectConfig,
                     LocalTabView provides showRail,
+                    LocalTabletSidebarExpanded provides (showTabletSidebar && !effectiveCollapsed),
                     LocalAppBackdrop provides appBackdrop,
                     LocalAppPopoverHost provides appPopoverHost,
                     LocalAppBackdropFrozen provides backdropFrozenProvider,
@@ -2256,7 +2258,7 @@ class MainActivity : ComponentActivity() {
                             .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection)
                     ) {
                         Box(Modifier.fillMaxSize()) {
-                            val onRailItemClick: (Screens, Boolean) -> Unit = remember(navController, coroutineScope, topAppBarScrollBehavior, playerBottomSheetState, enterSearch, dismissSearchOverlay) {
+                            val onRailItemClick: (Screens, Boolean) -> Unit = remember(navController, coroutineScope, topAppBarScrollBehavior, playerBottomSheetState, enterSearch, dismissSearchOverlay, currentLibraryFilter, onLibraryFilterChange) {
                                 var lastNavRoute: String? = null
                                 var lastNavTimeMs = 0L
                                 { screen: Screens, isSelected: Boolean ->
@@ -2287,6 +2289,8 @@ class MainActivity : ComponentActivity() {
                                                         restoreState = true
                                                     }
                                                 }
+                                            } else if (screen == Screens.Library && currentLibraryFilter != LibraryFilter.LIBRARY) {
+                                                onLibraryFilterChange(LibraryFilter.LIBRARY)
                                             } else {
                                                 navController.currentBackStackEntry?.savedStateHandle?.set("scrollToTop", true)
                                                 coroutineScope.launch {
@@ -2556,7 +2560,15 @@ class MainActivity : ComponentActivity() {
                                         playerBottomSheetState.collapseSoft()
                                     }
                                     if (searchOverlayOpen) dismissSearchOverlay()
-                                    onLibraryFilterChange(targetFilter)
+                                    val nextFilter = if (
+                                        currentRoute == Screens.Library.route &&
+                                        currentLibraryFilter == targetFilter
+                                    ) {
+                                        LibraryFilter.LIBRARY
+                                    } else {
+                                        targetFilter
+                                    }
+                                    onLibraryFilterChange(nextFilter)
                                     val inLibraryTree = com.convx.music.ui.component.isRouteSelected(
                                         currentRoute = currentRoute,
                                         screenRoute = Screens.Library.route,
@@ -2727,6 +2739,8 @@ class MainActivity : ComponentActivity() {
                                 exit = slideOutHorizontally(tween(300, easing = Motion.PushEasing)) { -it } + fadeOut(tween(220)),
                                 modifier = Modifier.align(Alignment.CenterStart),
                             ) {
+                                val isSettingsRouteActive = effectiveRoute == Screens.Settings.route ||
+                                    effectiveRoute?.startsWith("settings/") == true
                                 CompositionLocalProvider(
                                     LocalDynamicPlayerThemeColor provides themeColor,
                                     LocalPooledGlass provides pooledGlass,
@@ -2740,6 +2754,7 @@ class MainActivity : ComponentActivity() {
                                         pureBlack = pureBlack,
                                         collapsed = effectiveCollapsed,
                                         canExpand = canExpandSideBar,
+                                        isSettingsSelected = isSettingsRouteActive,
                                         onToggleCollapsed = {
                                             if (canExpandSideBar) {
                                                 onSideBarCollapsedChange(!sideBarCollapsed)
@@ -2749,6 +2764,8 @@ class MainActivity : ComponentActivity() {
                                             SideBarAccountRow(
                                                 accountImageUrl = accountImageUrl,
                                                 collapsed = footerCollapsed,
+                                                pureBlack = pureBlack,
+                                                isSelected = isSettingsRouteActive,
                                                 onClick = {
                                                     if (searchOverlayOpen) dismissSearchOverlay()
                                                     if (enableSettingsPopup) {

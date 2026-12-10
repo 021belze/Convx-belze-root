@@ -6,14 +6,14 @@ package com.convx.music.ui.component
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -35,14 +35,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
-import com.convx.music.LocalPlayerAwareWindowInsets
+import android.content.res.Configuration
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.platform.LocalConfiguration
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+import com.convx.music.ui.utils.FluidMotion
 
 /**
  * The long-press actions, as an overlay rather than a bottom sheet.
@@ -56,9 +57,6 @@ import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
  * the app backdrop from a root-level overlay is exactly the RenderNode cycle the glass
  * chrome has to avoid elsewhere. The dim reads the same and costs nothing.
  */
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.platform.LocalConfiguration
-import android.content.res.Configuration
 
 @Composable
 fun OverlayMenu(
@@ -77,21 +75,8 @@ fun OverlayMenu(
         backdropCaptureAllowed &&
         glassConfig.style != GlassStyle.TRANSPARENT &&
         glassConfig.isEnabledFor(GlassComponent.NAV_BAR)
-    val darkGlassConfig = remember(glassConfig) {
-        glassConfig.copy(
-            surfaceTintColor = Color(0xFF18181A),
-            surfaceOpacity = 0.56f,
-        )
-    }
     val cardShape = ContinuousRoundedRectangle(if (isLandscape) 24.dp else 28.dp)
-    val rimBrush = remember {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.34f),
-                Color.White.copy(alpha = 0.10f),
-            )
-        )
-    }
+    val expandOrigin = TransformOrigin(0.5f, if (isLandscape) 0.5f else 0.92f)
 
     fun dismiss() {
         focusManager.clearFocus()
@@ -120,46 +105,23 @@ fun OverlayMenu(
         ) {
             BackHandler(onBack = ::dismiss)
 
-            // The scrim fades (above); the menu itself rises in portrait or fades in landscape.
+            // The scrim fades (above); the Large Glass Popup expands with Apple-style fluid motion.
             AnimatedVisibility(
                 visible = state.isVisible,
-                enter = if (isLandscape) {
-                    fadeIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow))
-                } else {
-                    slideInVertically(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMediumLow,
-                        ),
-                        initialOffsetY = { it },
-                    ) + fadeIn()
-                },
-                exit = if (isLandscape) {
-                    fadeOut(spring(stiffness = Spring.StiffnessMedium))
-                } else {
-                    slideOutVertically(
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                        targetOffsetY = { it },
-                    ) + fadeOut()
-                },
+                enter = scaleIn(
+                    initialScale = 0.86f,
+                    transformOrigin = expandOrigin,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                ) + slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                    initialOffsetY = { if (isLandscape) it / 12 else it / 7 },
+                ) + fadeIn(tween(durationMillis = 200, easing = FluidMotion.Travel)),
+                exit = scaleOut(
+                    targetScale = 0.90f,
+                    transformOrigin = expandOrigin,
+                    animationSpec = tween(durationMillis = 160, easing = FluidMotion.BodySoft),
+                ) + fadeOut(tween(durationMillis = 150, easing = FluidMotion.Travel)),
             ) {
-                val surfaceModifier = if (useGlass) {
-                    Modifier
-                        .clip(cardShape)
-                        .liquidGlass(
-                            config = darkGlassConfig,
-                            shape = cardShape,
-                            highlightAlpha = 0.34f,
-                            backdropScale = 0.75f,
-                        )
-                        .background(Color(0xFF18181A).copy(alpha = 0.54f), cardShape)
-                } else {
-                    Modifier
-                        .shadow(elevation = 16.dp, shape = cardShape, clip = false)
-                        .clip(cardShape)
-                        .background(Color(0xFF1C1C1E).copy(alpha = 0.94f), cardShape)
-                }
-
                 ProvideDarkGlassDialogTheme(darkGlass = true) {
                     CompositionLocalProvider(
                         LocalGlassPopupSurface provides true,
@@ -177,8 +139,11 @@ fun OverlayMenu(
                                 .widthIn(max = maxWidth)
                                 .heightIn(max = maxHeight)
                                 .fillMaxWidth()
-                                .then(surfaceModifier)
-                                .border(width = 0.75.dp, brush = rimBrush, shape = cardShape)
+                                .glassPopupSurface(
+                                    shape = cardShape,
+                                    useGlass = useGlass,
+                                    glassConfig = glassConfig,
+                                )
                                 // Swallows taps so a press on the menu itself does not reach the
                                 // scrim's dismiss handler underneath.
                                 .clickable(
@@ -191,7 +156,7 @@ fun OverlayMenu(
                                 // an infinite height constraint and throws. The menus scroll
                                 // themselves; this Column only has to stay bounded, which the
                                 // fillMaxSize parent and heightIn guarantee.
-                                .padding(horizontal = if (isLandscape) 16.dp else 20.dp, vertical = if (isLandscape) 8.dp else 12.dp),
+                                .padding(horizontal = if (isLandscape) 14.dp else 16.dp, vertical = if (isLandscape) 8.dp else 12.dp),
                             content = { state.content(this) },
                         )
                     }

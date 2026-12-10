@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -272,6 +273,53 @@ fun Modifier.captureAnchorBounds(onBounds: (PopoverAnchorRect) -> Unit): Modifie
 
 private val PopoverCardShape = ContinuousRoundedRectangle(24.dp)
 
+internal object GlassPopupSurfaceDefaults {
+    val DarkSurfaceTint = Color(0xFF18181A)
+    val SolidFallbackSurface = Color(0xFF1C1C1E)
+    val RimBrush: Brush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.34f),
+            Color.White.copy(alpha = 0.10f),
+        )
+    )
+
+    fun darkGlassConfig(base: GlassEffectConfig): GlassEffectConfig =
+        base.copy(
+            surfaceTintColor = DarkSurfaceTint,
+            surfaceOpacity = 0.56f,
+        )
+}
+
+/**
+ * Shared liquid-glass surface recipe used by both Mini Glass Popups ([PlayerPopoverOverlay])
+ * and Large Glass Popups ([OverlayMenu]) so both popup tiers share identical material DNA.
+ */
+@Composable
+internal fun Modifier.glassPopupSurface(
+    shape: CornerBasedShape,
+    useGlass: Boolean,
+    glassConfig: GlassEffectConfig,
+): Modifier {
+    val darkConfig = remember(glassConfig) { GlassPopupSurfaceDefaults.darkGlassConfig(glassConfig) }
+    val surface = if (useGlass) {
+        this
+            .clip(shape)
+            .liquidGlass(
+                config = darkConfig,
+                shape = shape,
+                highlightAlpha = 0.34f,
+                backdropScale = 0.75f,
+            )
+            .background(GlassPopupSurfaceDefaults.DarkSurfaceTint.copy(alpha = 0.54f), shape)
+    } else {
+        this
+            .shadow(elevation = 16.dp, shape = shape, clip = false)
+            .clip(shape)
+            .background(GlassPopupSurfaceDefaults.SolidFallbackSurface.copy(alpha = 0.94f), shape)
+    }
+    return surface.border(width = 0.75.dp, brush = GlassPopupSurfaceDefaults.RimBrush, shape = shape)
+}
+
 /**
  * Floating Liquid Glass popover overlay powered by [FluidMotion] spring curves and supporting
  * an in-card navigation stack for sub-pages ("Opsi lainnya", Sleep Timer, Audio Devices).
@@ -284,7 +332,7 @@ fun PlayerPopoverOverlay(
     backdropCaptureAllowed: Boolean = true,
 ) {
     if (state.currentPage == null) return
-    val scaleAnim = remember { Animatable(0f) }
+    val expandAnim = remember { Animatable(0f) }
     val contentAlphaAnim = remember { Animatable(0f) }
 
     BackHandler(enabled = state.isVisible) {
@@ -295,34 +343,38 @@ fun PlayerPopoverOverlay(
 
     LaunchedEffect(state.isVisible) {
         if (state.isVisible) {
-            scaleAnim.snapTo(0f)
+            expandAnim.snapTo(0f)
             contentAlphaAnim.snapTo(0f)
             coroutineScope {
                 launch {
-                    scaleAnim.animateTo(
+                    expandAnim.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 320, easing = FluidMotion.BodyMedium),
+                        animationSpec = tween(durationMillis = 340, easing = FluidMotion.SurfaceExpand),
                     )
                 }
                 launch {
                     contentAlphaAnim.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(durationMillis = 220, easing = FluidMotion.Travel),
+                        animationSpec = tween(
+                            durationMillis = 210,
+                            delayMillis = 30,
+                            easing = FluidMotion.Travel,
+                        ),
                     )
                 }
             }
         } else {
             coroutineScope {
                 launch {
-                    scaleAnim.animateTo(
+                    expandAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 220, easing = FluidMotion.BodySoft),
+                        animationSpec = tween(durationMillis = 200, easing = FluidMotion.BodySoft),
                     )
                 }
                 launch {
                     contentAlphaAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(durationMillis = 150, easing = FluidMotion.Travel),
+                        animationSpec = tween(durationMillis = 130, easing = FluidMotion.Travel),
                     )
                 }
             }
@@ -330,7 +382,7 @@ fun PlayerPopoverOverlay(
         }
     }
 
-    if (!state.isVisible && scaleAnim.value <= 0.01f) return
+    if (!state.isVisible && expandAnim.value <= 0.01f) return
 
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -346,12 +398,6 @@ fun PlayerPopoverOverlay(
         backdropCaptureAllowed &&
         glassConfig.style != GlassStyle.TRANSPARENT &&
         glassConfig.isEnabledFor(glassComponent)
-    val darkGlassConfig = remember(glassConfig) {
-        glassConfig.copy(
-            surfaceTintColor = Color(0xFF18181A),
-            surfaceOpacity = 0.56f,
-        )
-    }
     var overlayOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
     BoxWithConstraints(
@@ -378,7 +424,7 @@ fun PlayerPopoverOverlay(
         val minPopupHeightDp: Dp = minOf(180.dp, safeHeightDp)
         val maxPopupHeightDp: Dp = (safeHeightDp * 0.56f).coerceIn(minPopupHeightDp, safeHeightDp)
 
-        var measuredSize by remember { mutableStateOf(IntSize.Zero) }
+        var measuredSize by remember(state.anchor) { mutableStateOf(IntSize.Zero) }
         val fallbackWidthPx = with(density) { popupWidthDp.roundToPx() }
         val fallbackHeightPx = with(density) { 300.dp.roundToPx() }
         val effectiveW = if (measuredSize.width > 0) measuredSize.width else fallbackWidthPx
@@ -430,55 +476,39 @@ fun PlayerPopoverOverlay(
                 )
         )
 
-        val surfaceModifier = if (useGlass) {
-            Modifier
-                .clip(PopoverCardShape)
-                .liquidGlass(
-                    config = darkGlassConfig,
-                    shape = PopoverCardShape,
-                    highlightAlpha = 0.34f,
-                    backdropScale = 0.75f,
-                )
-                .background(Color(0xFF18181A).copy(alpha = 0.54f), PopoverCardShape)
-        } else {
-            Modifier
-                .shadow(elevation = 16.dp, shape = PopoverCardShape, clip = false)
-                .clip(PopoverCardShape)
-                .background(Color(0xFF1C1C1E).copy(alpha = 0.94f), PopoverCardShape)
-        }
-
-        val rimBrush = remember {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.34f),
-                    Color.White.copy(alpha = 0.10f),
-                )
-            )
-        }
+        val hasValidAnchor = state.anchor.right > state.anchor.left && state.anchor.bottom > state.anchor.top
 
         Box(
             modifier = Modifier
                 .offset { IntOffset(placement.offsetX, placement.offsetY) }
                 .onSizeChanged { measuredSize = it }
                 .graphicsLayer {
-                    val p = scaleAnim.value
-                    val s = lerp(0.56f, 1f, p)
-                    val travelPx = 14.dp.toPx()
-                    scaleX = s
-                    scaleY = s
-                    // Subtle bloom-out translation so the card emerges from the anchor trigger center.
-                    translationX = lerp((placement.transformOriginX - 0.5f) * travelPx * 2f, 0f, p)
-                    translationY = lerp((placement.transformOriginY - 0.5f) * travelPx * 2f, 0f, p)
-                    alpha = contentAlphaAnim.value.coerceIn(0f, 1f)
-                    transformOrigin = TransformOrigin(
-                        placement.transformOriginX,
-                        placement.transformOriginY,
-                    )
+                    val p = expandAnim.value
+                    if (hasValidAnchor) {
+                        // Apple Liquid Glass anisotropic expand from the trigger's center.
+                        scaleX = lerp(0.46f, 1f, p)
+                        scaleY = lerp(0.38f, 1f, p)
+                        val travelPx = 20.dp.toPx()
+                        translationX = lerp((placement.transformOriginX - 0.5f) * travelPx * 2f, 0f, p)
+                        translationY = lerp((placement.transformOriginY - 0.5f) * travelPx * 2f, 0f, p)
+                        transformOrigin = TransformOrigin(
+                            placement.transformOriginX,
+                            placement.transformOriginY,
+                        )
+                    } else {
+                        scaleX = lerp(0.84f, 1f, p)
+                        scaleY = lerp(0.82f, 1f, p)
+                        transformOrigin = TransformOrigin(0.15f, 0.15f)
+                    }
+                    alpha = (p * 1.6f).coerceIn(0f, 1f)
                 }
                 .width(popupWidthDp)
                 .heightIn(max = maxPopupHeightDp)
-                .then(surfaceModifier)
-                .border(width = 0.75.dp, brush = rimBrush, shape = PopoverCardShape)
+                .glassPopupSurface(
+                    shape = PopoverCardShape,
+                    useGlass = useGlass,
+                    glassConfig = glassConfig,
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -487,6 +517,7 @@ fun PlayerPopoverOverlay(
         ) {
             ProvideDarkGlassDialogTheme(darkGlass = true) {
                 CompositionLocalProvider(
+                    LocalGlassPopupSurface provides true,
                     LocalDialogDarkGlass provides true,
                     LocalContentColor provides Color.White,
                 ) {
@@ -504,6 +535,7 @@ fun PlayerPopoverOverlay(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .graphicsLayer { alpha = contentAlphaAnim.value.coerceIn(0f, 1f) }
                             .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)),
                         label = "PopoverSubpage",
                     ) { pageEntry ->

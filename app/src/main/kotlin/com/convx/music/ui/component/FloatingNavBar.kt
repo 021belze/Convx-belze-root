@@ -23,6 +23,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -82,6 +83,7 @@ import com.convx.music.ui.component.floatingtabbar.FloatingTabBarDefaults
 import com.convx.music.ui.component.floatingtabbar.FloatingTabBarScrollConnection
 import com.convx.music.ui.component.floatingtabbar.clipWhilePressed
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+import com.convx.music.ui.theme.LocalAccentTextColor
 import com.convx.music.ui.utils.bounceClick
 import kotlinx.coroutines.delay
 
@@ -268,8 +270,35 @@ private fun AppFloatingNavBarChrome(
         animationSpec = Motion.appear(),
         label = "navBarTextColor",
     )
-    val selectedContentColor = tabTextColor
-    val unselectedContentColor = tabTextColor.copy(alpha = 0.6f)
+    val fallbackBgLum = when {
+        pureBlack -> 0f
+        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
+        else -> MaterialTheme.colorScheme.surface.luminance()
+    }
+    val navMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
+        useGlass = useGlass,
+        solidSurfaceColor = solidPillBackgroundColor,
+        surfaceTintColor = glassConfig.surfaceTintColor,
+        surfaceOpacity = glassConfig.surfaceOpacity,
+        fallbackBackgroundLuminance = fallbackBgLum,
+        customPuckColor = glassConfig.puckColor,
+        configuredPuckOpacity = glassConfig.puckOpacity,
+        baseContentColor = tabTextColor,
+        accentColor = LocalAccentTextColor.current,
+    )
+    val miniPlayerMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
+        useGlass = useMiniPlayerGlass,
+        solidSurfaceColor = solidPillBackgroundColor,
+        surfaceTintColor = glassConfig.surfaceTintColor,
+        surfaceOpacity = glassConfig.surfaceOpacity,
+        fallbackBackgroundLuminance = fallbackBgLum,
+        customPuckColor = glassConfig.puckColor,
+        configuredPuckOpacity = glassConfig.puckOpacity,
+        baseContentColor = miniPlayerContentColor,
+        accentColor = Color.Unspecified,
+    )
+    val selectedContentColor = navMaterial.selectedContentColor
+    val unselectedContentColor = navMaterial.unselectedContentColor
 
     val tabBarFrozen = LocalTabBarBackdropFrozen.current
     val appBackdropFrozen = LocalAppBackdropFrozen.current
@@ -277,24 +306,28 @@ private fun AppFloatingNavBarChrome(
         { tabBarFrozen() || appBackdropFrozen() || com.convx.music.ui.player.PlayerMorph.glassFrozen }
     }
     val tabBarContentModifier = if (useGlass) {
-        Modifier.liquidGlass(
-            config = glassConfig,
-            shape = NavBarShape,
-            highlightAlpha = 0.3f,
-            frozen = combinedFrozen,
-        )
-    } else {
         Modifier
+            .liquidGlass(
+                config = glassConfig,
+                shape = NavBarShape,
+                highlightAlpha = 0.3f,
+                frozen = combinedFrozen,
+            )
+            .border(0.75.dp, navMaterial.islandRimColor, NavBarShape)
+    } else {
+        Modifier.border(0.75.dp, navMaterial.islandRimColor, NavBarShape)
     }
     val miniPlayerContentModifier = if (useMiniPlayerGlass) {
-        Modifier.liquidGlass(
-            config = glassConfig,
-            shape = NavBarShape,
-            highlightAlpha = 0.3f,
-            frozen = combinedFrozen,
-        )
-    } else {
         Modifier
+            .liquidGlass(
+                config = glassConfig,
+                shape = NavBarShape,
+                highlightAlpha = 0.3f,
+                frozen = combinedFrozen,
+            )
+            .border(0.75.dp, miniPlayerMaterial.islandRimColor, NavBarShape)
+    } else {
+        Modifier.border(0.75.dp, miniPlayerMaterial.islandRimColor, NavBarShape)
     }
 
     val searchScreen = navigationItems.firstOrNull { it == Screens.Search }
@@ -359,7 +392,10 @@ private fun AppFloatingNavBarChrome(
             // the contrast-correct choice (global text color when set, else the
             // glass system's own computed contrast) — reuse it instead of deriving
             // a second, different "correct" color.
-            accentColor = tabTextColor,
+            accentColor = navMaterial.selectedContentColor,
+            puckColor = navMaterial.puckFillColor,
+            puckRestAlpha = navMaterial.puckRestAlpha,
+            puckRimColor = navMaterial.puckRimColor,
             searchMode = searchModeActive,
             searchBarContent = if (searchModeActive) {
                 { contentModifier ->
@@ -569,6 +605,22 @@ fun NavBarSearchInputBar(
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
+    val fallbackSearchBgLum = when {
+        pureBlack -> 0f
+        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
+        else -> MaterialTheme.colorScheme.surface.luminance()
+    }
+    val searchPillMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
+        useGlass = useGlass,
+        solidSurfaceColor = solidSearchBg,
+        surfaceTintColor = glassConfig.surfaceTintColor,
+        surfaceOpacity = glassConfig.surfaceOpacity,
+        fallbackBackgroundLuminance = fallbackSearchBgLum,
+        customPuckColor = glassConfig.puckColor,
+        configuredPuckOpacity = glassConfig.puckOpacity,
+        baseContentColor = onTint,
+        accentColor = Color.Unspecified,
+    )
     val pillShape = ContinuousRoundedRectangle(percent = 50)
     val coroutineScope = rememberCoroutineScope()
     // Finger-tracking glow, same as the nav bar puck's InteractiveHighlight: a
@@ -600,16 +652,19 @@ fun NavBarSearchInputBar(
             .height(NavBarSearchBarHeight)
             .then(
                 if (useGlass) {
-                    Modifier.liquidGlass(
-                        config = glassConfig,
-                        shape = pillShape,
-                        highlightAlpha = 0.3f,
-                        frozen = { state.query.text.isNotEmpty() },
-                    )
+                    Modifier
+                        .liquidGlass(
+                            config = glassConfig,
+                            shape = pillShape,
+                            highlightAlpha = 0.3f,
+                            frozen = { state.query.text.isNotEmpty() },
+                        )
+                        .border(0.75.dp, searchPillMaterial.islandRimColor, pillShape)
                 } else {
                     Modifier
                         .clip(pillShape)
                         .background(solidSearchBg)
+                        .border(0.75.dp, searchPillMaterial.islandRimColor, pillShape)
                 }
             )
             .then(pillGlow.gestureModifier)

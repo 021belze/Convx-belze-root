@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -74,7 +75,12 @@ import com.convx.music.db.entities.Song
 import com.convx.music.extensions.toMediaItem
 import com.convx.music.playback.queues.ListQueue
 import com.convx.music.ui.component.ListScrollRail
+import com.convx.music.ui.component.LocalAppPopoverHost
 import com.convx.music.ui.component.LocalMenuState
+import com.convx.music.ui.component.PopoverAnchorRect
+import com.convx.music.ui.component.PopoverDivider
+import com.convx.music.ui.component.PopoverMenuItem
+import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.menu.SongMenu
 import java.time.LocalDateTime
 
@@ -88,6 +94,7 @@ fun LocalMusicScreen(
     val context = LocalContext.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val menuState = LocalMenuState.current
+    val popoverHost = LocalAppPopoverHost.current
     val (accentColor, onAccentColor) = rememberGlobalAccentColors()
 
     val songs by viewModel.songs.collectAsState()
@@ -195,28 +202,72 @@ fun LocalMusicScreen(
                         }
                         // Sort
                         Box {
-                            IconButton(onClick = { showSortMenu = true }) {
+                            var sortAnchor by remember { mutableStateOf(PopoverAnchorRect(0f, 0f, 0f, 0f)) }
+                            IconButton(
+                                modifier = Modifier.captureAnchorBounds { sortAnchor = it },
+                                onClick = {
+                                    if (popoverHost != null) {
+                                        popoverHost.show(sortAnchor) { dismiss ->
+                                            val sortItems = listOf(
+                                                LocalSortMode.NAME to R.string.sort_by_name,
+                                                LocalSortMode.DURATION to R.string.sort_by_duration,
+                                                LocalSortMode.RECENT to R.string.sort_by_recent,
+                                            )
+                                            sortItems.forEachIndexed { idx, (mode, labelRes) ->
+                                                val isSelected = sortMode == mode
+                                                PopoverMenuItem(
+                                                    title = stringResource(labelRes),
+                                                    accentColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.White,
+                                                    trailing = if (isSelected) {
+                                                        {
+                                                            Icon(
+                                                                painter = painterResource(R.drawable.done),
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onClick = {
+                                                        sortMode = mode
+                                                        dismiss()
+                                                    },
+                                                )
+                                                if (idx < sortItems.lastIndex) {
+                                                    PopoverDivider()
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        showSortMenu = true
+                                    }
+                                },
+                            ) {
                                 Icon(
                                     painter = painterResource(R.drawable.list),
                                     contentDescription = "Sort",
                                 )
                             }
-                            DropdownMenu(
-                                expanded = showSortMenu,
-                                onDismissRequest = { showSortMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.sort_by_name)) },
-                                    onClick = { sortMode = LocalSortMode.NAME; showSortMenu = false },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.sort_by_duration)) },
-                                    onClick = { sortMode = LocalSortMode.DURATION; showSortMenu = false },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.sort_by_recent)) },
-                                    onClick = { sortMode = LocalSortMode.RECENT; showSortMenu = false },
-                                )
+                            if (popoverHost == null) {
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sort_by_name)) },
+                                        onClick = { sortMode = LocalSortMode.NAME; showSortMenu = false },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sort_by_duration)) },
+                                        onClick = { sortMode = LocalSortMode.DURATION; showSortMenu = false },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sort_by_recent)) },
+                                        onClick = { sortMode = LocalSortMode.RECENT; showSortMenu = false },
+                                    )
+                                }
                             }
                         }
                         // Rescan

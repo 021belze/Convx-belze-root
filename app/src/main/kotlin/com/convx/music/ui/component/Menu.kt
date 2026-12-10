@@ -6,6 +6,8 @@
 package com.convx.music.ui.component
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,18 +21,55 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardColors
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+
+private val GlassMenuSectionShape = ContinuousRoundedRectangle(18.dp)
 
 @Composable
 fun Material3MenuGroup(
     items: List<Material3MenuItemData>
 ) {
+    if (items.isEmpty()) return
+    val isGlassPopup = LocalGlassPopupSurface.current
+    if (isGlassPopup) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(GlassMenuSectionShape)
+                .background(Color.White.copy(alpha = 0.06f), GlassMenuSectionShape)
+                .border(0.5.dp, Color.White.copy(alpha = 0.10f), GlassMenuSectionShape)
+                .animateContentSize(),
+        ) {
+            items.forEachIndexed { index, item ->
+                val customTint = item.cardColors?.containerColor?.takeIf { it.isSpecified }?.copy(alpha = 0.22f)
+                val rowContentColor = item.cardColors?.contentColor?.takeIf { it.isSpecified } ?: Color.White
+                CompositionLocalProvider(LocalContentColor provides rowContentColor) {
+                    Material3MenuItemRow(
+                        item = item,
+                        isGlassPopup = true,
+                        modifier = if (customTint != null) Modifier.background(customTint) else Modifier,
+                    )
+                }
+                if (index < items.lastIndex) {
+                    PopoverDivider()
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -43,23 +82,18 @@ fun Material3MenuGroup(
                 else -> RoundedCornerShape(6.dp)
             }
 
-            val isGlassPopup = LocalGlassPopupSurface.current
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .animateContentSize(),
                 shape = shape,
                 colors = item.cardColors ?: CardDefaults.cardColors(
-                    containerColor = if (isGlassPopup) {
-                        Color.White.copy(alpha = 0.08f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                    },
-                    contentColor = if (isGlassPopup) Color.White else MaterialTheme.colorScheme.onSurface,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                 ),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
-                Material3MenuItemRow(item = item)
+                Material3MenuItemRow(item = item, isGlassPopup = false)
             }
         }
     }
@@ -67,27 +101,41 @@ fun Material3MenuGroup(
 
 @Composable
 private fun Material3MenuItemRow(
-    item: Material3MenuItemData
+    item: Material3MenuItemData,
+    isGlassPopup: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(
                 enabled = item.onClick != null,
                 onClick = { item.onClick?.invoke() }
             )
-            .padding(horizontal = 20.dp, vertical = 16.dp),
+            .padding(
+                horizontal = if (isGlassPopup) 16.dp else 20.dp,
+                vertical = if (isGlassPopup) 13.dp else 16.dp,
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         item.icon?.let { icon ->
             icon()
-            Spacer(modifier = Modifier.width(16.dp))
+            Spacer(modifier = Modifier.width(if (isGlassPopup) 14.dp else 16.dp))
         }
 
         Column(
             modifier = Modifier.weight(1f)
         ) {
-            ProvideTextStyle(MaterialTheme.typography.titleMedium) {
+            ProvideTextStyle(
+                if (isGlassPopup) {
+                    MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        color = LocalContentColor.current,
+                    )
+                } else {
+                    MaterialTheme.typography.titleMedium
+                }
+            ) {
                 item.title()
             }
 
@@ -95,7 +143,11 @@ private fun Material3MenuItemRow(
                 Spacer(modifier = Modifier.height(2.dp))
                 ProvideTextStyle(
                     MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isGlassPopup) {
+                            Color.White.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 ) {
                     desc()
