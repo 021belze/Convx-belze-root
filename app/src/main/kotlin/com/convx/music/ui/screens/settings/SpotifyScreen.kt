@@ -13,6 +13,7 @@ import android.webkit.WebViewClient
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
+import com.convx.music.ui.component.ConvxBottomSheetDefaults
 import timber.log.Timber
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -401,8 +402,10 @@ private fun SpotifyLoginSheet(
         modifier = Modifier.fillMaxHeight(),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = ConvxBottomSheetDefaults.Shape,
+        containerColor = ConvxBottomSheetDefaults.containerColor(),
+        contentColor = ConvxBottomSheetDefaults.contentColor(),
+        dragHandle = { ConvxBottomSheetDefaults.DragHandle() },
     ) {
         Column(
             modifier = Modifier

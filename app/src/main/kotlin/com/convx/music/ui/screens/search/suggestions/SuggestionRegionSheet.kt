@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.convx.music.R
 import com.convx.music.constants.SuggestionRegionSlugToName
+import com.convx.music.ui.component.ConvxBottomSheetDefaults
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,7 +49,11 @@ fun SuggestionRegionSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = bottomSheetState
+        sheetState = bottomSheetState,
+        shape = ConvxBottomSheetDefaults.Shape,
+        containerColor = ConvxBottomSheetDefaults.containerColor(),
+        contentColor = ConvxBottomSheetDefaults.contentColor(),
+        dragHandle = { ConvxBottomSheetDefaults.DragHandle() },
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
@@ -75,6 +80,9 @@ fun SuggestionRegionSheet(
                 },
                 expanded = false,
                 onExpandedChange = {},
+                colors = SearchBarDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp)

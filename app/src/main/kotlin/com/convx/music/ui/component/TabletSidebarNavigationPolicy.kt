@@ -7,7 +7,6 @@ package com.convx.music.ui.component
 
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.convx.music.ui.screens.Screens
 
 internal enum class LibraryShortcutAction {
     NONE,
@@ -17,6 +16,9 @@ internal enum class LibraryShortcutAction {
 
 internal object TabletSidebarNavigationPolicy {
     val TabletBottomPillInset: Dp = 88.dp
+    private const val RouteLibrary = "library"
+    private const val RouteSongs = "songs"
+    private const val RouteSettings = "settings"
 
     fun resolveActiveLocalPlaylistId(
         effectiveRoute: String?,
@@ -32,7 +34,7 @@ internal object TabletSidebarNavigationPolicy {
         currentRoute: String?,
         isInsideLibraryHierarchy: Boolean,
     ): LibraryShortcutAction = when {
-        currentRoute == Screens.Library.route -> LibraryShortcutAction.NONE
+        currentRoute == RouteLibrary -> LibraryShortcutAction.NONE
         isInsideLibraryHierarchy -> LibraryShortcutAction.POP_TO_LIBRARY
         else -> LibraryShortcutAction.NAVIGATE_FRESH_LIBRARY
     }
@@ -53,7 +55,7 @@ internal object TabletSidebarNavigationPolicy {
         topLevelScreens: List<String>,
     ): Boolean = !(
         showRail &&
-            (effectiveRoute in topLevelScreens || effectiveRoute == Screens.Songs.route) &&
-            effectiveRoute != Screens.Settings.route
+            (effectiveRoute in topLevelScreens || effectiveRoute == RouteSongs) &&
+            effectiveRoute != RouteSettings
         )
 }

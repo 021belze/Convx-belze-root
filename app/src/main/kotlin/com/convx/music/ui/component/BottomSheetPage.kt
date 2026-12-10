@@ -16,9 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -30,6 +28,37 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+
+/**
+ * Unified visual defaults for every solid BottomSheet across the app.
+ * BottomSheets intentionally stay solid (not Liquid Glass) for long-form readability.
+ */
+object ConvxBottomSheetDefaults {
+    val Shape = ContinuousRoundedRectangle(
+        topStart = 28.dp,
+        topEnd = 28.dp,
+        bottomStart = 0.dp,
+        bottomEnd = 0.dp,
+    )
+
+    @Composable
+    fun containerColor(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
+
+    @Composable
+    fun contentColor(): Color = MaterialTheme.colorScheme.onSurface
+
+    @Composable
+    fun DragHandle() {
+        Box(
+            modifier = Modifier
+                .padding(vertical = 12.dp)
+                .size(width = 36.dp, height = 4.dp)
+                .clip(RoundedCornerShape(percent = 50))
+                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f))
+        )
+    }
+}
 
 val LocalBottomSheetPageState = compositionLocalOf { BottomSheetPageState() }
 
@@ -56,7 +85,7 @@ class BottomSheetPageState(
 fun BottomSheetPage(
     modifier: Modifier = Modifier,
     state: BottomSheetPageState,
-    background: Color = MaterialTheme.colorScheme.surfaceColorAtElevation(NavigationBarDefaults.Elevation),
+    background: Color = ConvxBottomSheetDefaults.containerColor(),
 ) {
     val focusManager = LocalFocusManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -68,17 +97,10 @@ fun BottomSheetPage(
             state.isVisible = false
         },
         sheetState = sheetState,
+        shape = ConvxBottomSheetDefaults.Shape,
         containerColor = background,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(vertical = 12.dp)
-                    .size(width = 32.dp, height = 4.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
-            )
-        },
+        contentColor = ConvxBottomSheetDefaults.contentColor(),
+        dragHandle = { ConvxBottomSheetDefaults.DragHandle() },
         modifier = modifier.fillMaxHeight()
     ) {
         Column(

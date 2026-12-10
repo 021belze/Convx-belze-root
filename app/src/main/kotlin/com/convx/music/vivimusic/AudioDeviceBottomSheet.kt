@@ -16,6 +16,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.convx.music.ui.component.ConvxBottomSheetDefaults
 import timber.log.Timber
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -324,6 +325,10 @@ fun AudioDeviceBottomSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = bottomSheetState,
+        shape = ConvxBottomSheetDefaults.Shape,
+        containerColor = ConvxBottomSheetDefaults.containerColor(),
+        contentColor = ConvxBottomSheetDefaults.contentColor(),
+        dragHandle = { ConvxBottomSheetDefaults.DragHandle() },
         modifier = modifier
     ) {
         Column(
@@ -733,8 +738,8 @@ fun VolumeControlRow(
             .fillMaxWidth()
             .height(72.dp),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 1.dp
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        tonalElevation = 0.dp
     ) {
         Box(contentAlignment = Alignment.CenterStart) {
             // Smoothly animate the fill width for a high-end feel

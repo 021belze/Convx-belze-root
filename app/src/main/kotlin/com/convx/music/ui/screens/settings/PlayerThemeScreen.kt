@@ -6,6 +6,7 @@
 package com.convx.music.ui.screens.settings
 
 import android.os.Build
+import com.convx.music.ui.component.ConvxBottomSheetDefaults
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -430,7 +431,14 @@ private fun GradientSheet(
     val working = remember(stops) { stops.toMutableStateList() }
     var editingIndex by remember { mutableIntStateOf(-1) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = ConvxBottomSheetDefaults.Shape,
+        containerColor = ConvxBottomSheetDefaults.containerColor(),
+        contentColor = ConvxBottomSheetDefaults.contentColor(),
+        dragHandle = { ConvxBottomSheetDefaults.DragHandle() },
+    ) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())

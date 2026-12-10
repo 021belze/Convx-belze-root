@@ -2258,6 +2258,10 @@ class MainActivity : ComponentActivity() {
                             .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection)
                     ) {
                         Box(Modifier.fillMaxSize()) {
+                            val (currentLibraryFilter, onLibraryFilterChange) = rememberEnumPreference(
+                                ChipSortTypeKey,
+                                defaultValue = LibraryFilter.LIBRARY
+                            )
                             val onRailItemClick: (Screens, Boolean) -> Unit = remember(navController, coroutineScope, topAppBarScrollBehavior, playerBottomSheetState, enterSearch, dismissSearchOverlay, currentLibraryFilter, onLibraryFilterChange) {
                                 var lastNavRoute: String? = null
                                 var lastNavTimeMs = 0L
@@ -2539,10 +2543,6 @@ class MainActivity : ComponentActivity() {
                             //
                             // Everything the top bar carries on a phone moves in
                             // here, plus the user's pinned playlists — showTabletSidebar is computed above.
-                                val (currentLibraryFilter, onLibraryFilterChange) = rememberEnumPreference(
-                                    ChipSortTypeKey,
-                                    defaultValue = LibraryFilter.LIBRARY
-                                )
                                 val sidebarPlaylists by remember(showTabletSidebar) {
                                     if (showTabletSidebar) {
                                         database.playlists(PlaylistSortType.NAME, descending = false)

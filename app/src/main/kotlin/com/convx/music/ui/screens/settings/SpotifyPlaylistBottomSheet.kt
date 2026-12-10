@@ -23,6 +23,7 @@ import com.music.spotify.SpotifyMapper
 import com.music.spotify.models.SpotifyPlaylist
 import com.convx.music.R
 import com.convx.music.ui.component.AnimatedActionButton
+import com.convx.music.ui.component.ConvxBottomSheetDefaults
 import com.convx.music.ui.component.detachedItemShape
 import com.convx.music.ui.component.endItemShape
 import com.convx.music.ui.component.leadingItemShape
@@ -71,8 +72,10 @@ fun SpotifyPlaylistBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = ConvxBottomSheetDefaults.Shape,
+        containerColor = ConvxBottomSheetDefaults.containerColor(),
+        contentColor = ConvxBottomSheetDefaults.contentColor(),
+        dragHandle = { ConvxBottomSheetDefaults.DragHandle() },
     ) {
         Column(
             modifier = Modifier
