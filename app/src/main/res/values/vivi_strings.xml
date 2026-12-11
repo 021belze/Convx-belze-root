@@ -1204,6 +1204,7 @@
     <string name="liquid_glass_player">Glass Player</string>
     <string name="liquid_glass_mini_player">Glass Mini Player</string>
     <string name="liquid_glass_nav_bar">Glass Navigation Bar</string>
+    <string name="liquid_glass_nav_bar_desc">Turn off for a solid theme/custom-colored bar while keeping the liquid glass pill</string>
     <string name="liquid_glass_side_panel">Glass Side Panel</string>
     <string name="liquid_glass_side_panel_desc">Tablet side panel glass, set independently from the phone navigation bar</string>
     <string name="liquid_glass_side_panel_overrides">Side Panel Effect (overrides above)</string>

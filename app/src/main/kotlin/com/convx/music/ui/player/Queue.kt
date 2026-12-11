@@ -2000,10 +2000,9 @@ private fun QueueModePill(
         animationSpec = tween(220),
         label = "queueModePillIcon",
     )
-    val glassFallbackTint = if (contentBaseColor.luminance() > 0.5f) {
-        Color(0xFF1E1E22).copy(alpha = 0.34f)
-    } else {
-        contentBaseColor.copy(alpha = 0.12f)
+    val isDarkBackdrop = contentBaseColor.luminance() > 0.5f
+    val tunedGlassConfig = remember(glassConfig, isDarkBackdrop) {
+        glassConfig.forPlayerSurface(isDarkBackdrop)
     }
     val surfaceModifier = when {
         active -> Modifier
@@ -2012,12 +2011,11 @@ private fun QueueModePill(
         useGlass -> Modifier
             .clip(pillShape)
             .liquidGlass(
-                config = glassConfig,
+                config = tunedGlassConfig,
                 shape = pillShape,
                 highlightAlpha = 0.28f,
                 backdropScale = 0.75f,
             )
-            .background(glassFallbackTint, pillShape)
         else -> Modifier
             .clip(pillShape)
             .background(contentBaseColor.copy(alpha = 0.14f), pillShape)

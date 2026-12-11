@@ -240,7 +240,24 @@ private fun AppFloatingNavBarChrome(
 
     val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
     val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
+    val glassAllowed = isGlassAllowed()
+    val useCustomSolidNavTint = glassConfig.globalEnabled && glassAllowed && !useGlass && glassConfig.surfaceTintColor.isSpecified
+    val useCustomSolidMiniTint = glassConfig.globalEnabled && glassAllowed && !useMiniPlayerGlass && glassConfig.surfaceTintColor.isSpecified
     val solidPillBackgroundColor = when {
+        useCustomSolidNavTint -> glassConfig.surfaceTintColor.copy(alpha = 1f)
+        pureBlack -> Color.Black
+        appBackgroundColorInt != 0 -> {
+            val bg = Color(appBackgroundColorInt)
+            if (bg.luminance() > 0.5f) {
+                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
+            } else {
+                lerp(bg, Color.White, 0.08f)
+            }
+        }
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val solidMiniPlayerBackgroundColor = when {
+        useCustomSolidMiniTint -> glassConfig.surfaceTintColor.copy(alpha = 1f)
         pureBlack -> Color.Black
         appBackgroundColorInt != 0 -> {
             val bg = Color(appBackgroundColorInt)
@@ -255,6 +272,18 @@ private fun AppFloatingNavBarChrome(
     val backgroundColor = if (useGlass) Color.Transparent else solidPillBackgroundColor
     val solidPillTextColor = when {
         appTextColorInt != 0 -> Color(appTextColorInt)
+        useCustomSolidNavTint ->
+            if (solidPillBackgroundColor.luminance() > 0.5f) Color.Black else Color.White
+        pureBlack -> Color.White
+        appBackgroundColorInt != 0 -> {
+            if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+        }
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val solidMiniPlayerTextColor = when {
+        appTextColorInt != 0 -> Color(appTextColorInt)
+        useCustomSolidMiniTint ->
+            if (solidMiniPlayerBackgroundColor.luminance() > 0.5f) Color.Black else Color.White
         pureBlack -> Color.White
         appBackgroundColorInt != 0 -> {
             if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
@@ -262,20 +291,24 @@ private fun AppFloatingNavBarChrome(
         else -> MaterialTheme.colorScheme.onSurface
     }
     val resolvedBarTextColor = if (appTextColorInt == 0 && useGlass) glassConfig.textColor else solidPillTextColor
-    val rawMiniPlayerContentColor = if (appTextColorInt == 0 && useMiniPlayerGlass) glassConfig.textColor else solidPillTextColor
+    val rawMiniPlayerContentColor = if (appTextColorInt == 0 && useMiniPlayerGlass) glassConfig.textColor else solidMiniPlayerTextColor
     val miniPlayerContentColor by animateColorAsState(
         targetValue = rawMiniPlayerContentColor,
         animationSpec = Motion.appear(),
         label = "miniPlayerContentColor",
     )
-    val rawTabTextColor = resolvedTabTextColor(
-        appTextColorInt = appTextColorInt,
-        useGlass = useGlass,
-        glassTextColor = glassConfig.textColor,
-        pureBlack = pureBlack,
-        appBackgroundColorInt = appBackgroundColorInt,
-        fallback = MaterialTheme.colorScheme.onSurface,
-    )
+    val rawTabTextColor = if (useCustomSolidNavTint && appTextColorInt == 0) {
+        solidPillTextColor
+    } else {
+        resolvedTabTextColor(
+            appTextColorInt = appTextColorInt,
+            useGlass = useGlass,
+            glassTextColor = glassConfig.textColor,
+            pureBlack = pureBlack,
+            appBackgroundColorInt = appBackgroundColorInt,
+            fallback = MaterialTheme.colorScheme.onSurface,
+        )
+    }
     val tabTextColor by animateColorAsState(
         targetValue = rawTabTextColor,
         animationSpec = Motion.appear(),
@@ -299,7 +332,7 @@ private fun AppFloatingNavBarChrome(
     )
     val miniPlayerMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
         useGlass = useMiniPlayerGlass,
-        solidSurfaceColor = solidPillBackgroundColor,
+        solidSurfaceColor = solidMiniPlayerBackgroundColor,
         surfaceTintColor = glassConfig.surfaceTintColor,
         surfaceOpacity = glassConfig.surfaceOpacity,
         fallbackBackgroundLuminance = fallbackBgLum,
@@ -317,26 +350,22 @@ private fun AppFloatingNavBarChrome(
         { tabBarFrozen() || appBackdropFrozen() || com.convx.music.ui.player.PlayerMorph.glassFrozen }
     }
     val tabBarContentModifier = if (useGlass) {
-        Modifier
-            .liquidGlass(
-                config = glassConfig,
-                shape = NavBarShape,
-                highlightAlpha = 0.3f,
-                frozen = combinedFrozen,
-            )
-            .border(0.75.dp, navMaterial.islandRimColor, NavBarShape)
+        Modifier.liquidGlass(
+            config = glassConfig,
+            shape = NavBarShape,
+            highlightAlpha = 0.3f,
+            frozen = combinedFrozen,
+        )
     } else {
         Modifier.border(0.75.dp, navMaterial.islandRimColor, NavBarShape)
     }
     val miniPlayerContentModifier = if (useMiniPlayerGlass) {
-        Modifier
-            .liquidGlass(
-                config = glassConfig,
-                shape = NavBarShape,
-                highlightAlpha = 0.3f,
-                frozen = combinedFrozen,
-            )
-            .border(0.75.dp, miniPlayerMaterial.islandRimColor, NavBarShape)
+        Modifier.liquidGlass(
+            config = glassConfig,
+            shape = NavBarShape,
+            highlightAlpha = 0.3f,
+            frozen = combinedFrozen,
+        )
     } else {
         Modifier.border(0.75.dp, miniPlayerMaterial.islandRimColor, NavBarShape)
     }
@@ -370,6 +399,14 @@ private fun AppFloatingNavBarChrome(
                 .coerceIn(NavBarMinTabWidth, FloatingTabBarDefaults.TabWidth)
         }
 
+        val puckGlassMode = NavBarMaterialTokens.resolveNavBarPuckGlassMode(
+            globalGlassEnabled = glassConfig.globalEnabled && isGlassAllowed(),
+            navBarGlassEnabled = glassConfig.navBarEnabled,
+            style = glassConfig.style,
+            renderEffectSupported = isRenderEffectSupported(),
+            surfaceOpacity = glassConfig.surfaceOpacity,
+        )
+
         FloatingTabBar(
             selectedTabKey = selectedTabKey,
             tabPosition = tabPosition,
@@ -379,7 +416,7 @@ private fun AppFloatingNavBarChrome(
             sharedAccessory = sharedAccessory,
             colors = FloatingTabBarDefaults.colors(
                 backgroundColor = backgroundColor,
-                accessoryBackgroundColor = if (useMiniPlayerGlass) Color.Transparent else solidPillBackgroundColor,
+                accessoryBackgroundColor = if (useMiniPlayerGlass) Color.Transparent else solidMiniPlayerBackgroundColor,
             ),
             sizes = FloatingTabBarDefaults.sizes(
                 tabBarContentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
@@ -387,22 +424,12 @@ private fun AppFloatingNavBarChrome(
                 tabInlineContentPadding = PaddingValues(8.dp),
                 tabWidth = tabWidth,
             ),
-            // The selection puck's lens/accent-tint effects only make sense when the
-            // bar itself is translucent liquid glass — when the user cranks surfaceOpacity
-            // up to solid (>= 0.92f) or turns glass off, sampling the app backdrop would
-            // punch a transparent window through the solid island on artwork-rich screens (Home).
-            backdrop = if (
-                NavBarMaterialTokens.shouldPuckUseBackdropRefraction(
-                    useGlass = useGlass,
-                    style = glassConfig.style,
-                    renderEffectSupported = isRenderEffectSupported(),
-                    surfaceOpacity = glassConfig.surfaceOpacity,
-                )
-            ) {
+            backdrop = if (puckGlassMode == NavBarPuckGlassMode.COMBINED_BACKDROP) {
                 LocalAppBackdrop.current
             } else {
                 null
             },
+            puckGlassMode = puckGlassMode,
             tabsBackdropSurfaceColor = if (useGlass) {
                 val resolvedTint = if (glassConfig.surfaceTintColor.isSpecified) {
                     glassConfig.surfaceTintColor
@@ -618,20 +645,13 @@ fun NavBarSearchInputBar(
     autoFocusOnEnter: Boolean = true,
 ) {
     val glassConfig = LocalGlassEffectConfig.current
-    val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
+    val glassAllowed = isGlassAllowed()
+    val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && glassAllowed
+    val useCustomSolidSearchTint = glassConfig.globalEnabled && glassAllowed && !useGlass && glassConfig.surfaceTintColor.isSpecified
     val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
     val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    // On glass, take the adaptive glass content colour rather than a flat white —
-    // the search field is the one piece of chrome the user is actively reading.
-    val onTint = resolvedTabTextColor(
-        appTextColorInt = appTextColorInt,
-        useGlass = useGlass,
-        glassTextColor = glassConfig.textColor,
-        pureBlack = pureBlack,
-        appBackgroundColorInt = appBackgroundColorInt,
-        fallback = MaterialTheme.colorScheme.onSurface,
-    )
     val solidSearchBg = when {
+        useCustomSolidSearchTint -> glassConfig.surfaceTintColor.copy(alpha = 1f)
         pureBlack -> Color.Black
         appBackgroundColorInt != 0 -> {
             val bg = Color(appBackgroundColorInt)
@@ -642,6 +662,20 @@ fun NavBarSearchInputBar(
             }
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    // On glass, take the adaptive glass content colour rather than a flat white —
+    // the search field is the one piece of chrome the user is actively reading.
+    val onTint = if (useCustomSolidSearchTint && appTextColorInt == 0) {
+        if (solidSearchBg.luminance() > 0.5f) Color.Black else Color.White
+    } else {
+        resolvedTabTextColor(
+            appTextColorInt = appTextColorInt,
+            useGlass = useGlass,
+            glassTextColor = glassConfig.textColor,
+            pureBlack = pureBlack,
+            appBackgroundColorInt = appBackgroundColorInt,
+            fallback = MaterialTheme.colorScheme.onSurface,
+        )
     }
     val fallbackSearchBgLum = when {
         pureBlack -> 0f
@@ -697,14 +731,12 @@ fun NavBarSearchInputBar(
             .height(NavBarSearchBarHeight)
             .then(
                 if (useGlass) {
-                    Modifier
-                        .liquidGlass(
-                            config = glassConfig,
-                            shape = pillShape,
-                            highlightAlpha = 0.3f,
-                            frozen = { state.query.text.isNotEmpty() },
-                        )
-                        .border(0.75.dp, searchPillMaterial.islandRimColor, pillShape)
+                    Modifier.liquidGlass(
+                        config = glassConfig,
+                        shape = pillShape,
+                        highlightAlpha = 0.3f,
+                        frozen = { state.query.text.isNotEmpty() },
+                    )
                 } else {
                     Modifier
                         .shadow(elevation = 6.dp, shape = pillShape, clip = false)

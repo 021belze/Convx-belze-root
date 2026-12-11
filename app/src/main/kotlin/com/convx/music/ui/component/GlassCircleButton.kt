@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -46,23 +47,38 @@ fun GlassCircleButton(
     onLongClick: (() -> Unit)? = null,
     size: Dp = 44.dp,
     forceFlat: Boolean = false,
+    forceDarkGlass: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = !forceFlat && glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
+    val effectiveGlassConfig = remember(glassConfig, forceDarkGlass) {
+        if (forceDarkGlass != null) glassConfig.forPlayerSurface(forceDarkGlass) else glassConfig
+    }
 
     val backgroundModifier = if (useGlass) {
         Modifier.liquidGlass(
-            config = glassConfig,
+            config = effectiveGlassConfig,
             shape = GlassCircleShape,
             highlightAlpha = 0.3f,
         )
     } else {
         Modifier
             .clip(GlassCircleShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f))
+            .background(
+                when (forceDarkGlass) {
+                    true -> Color(0xFF1C1C20).copy(alpha = 0.62f)
+                    false -> Color(0xFFF5F5F7).copy(alpha = 0.72f)
+                    null -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f)
+                }
+            )
     }
-    val contentColor = if (useGlass) glassConfig.textColor else MaterialTheme.colorScheme.onSurface
+    val contentColor = when {
+        forceDarkGlass == true -> Color.White
+        forceDarkGlass == false -> Color(0xFF1C1C1E)
+        useGlass -> glassConfig.textColor
+        else -> MaterialTheme.colorScheme.onSurface
+    }
 
     val interactionSource = remember { MutableInteractionSource() }
 

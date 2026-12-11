@@ -100,7 +100,7 @@ internal fun SharedTransitionScope.accessorySlot(
     layout(placeable.width, placeable.height) {
         placeable.place(0, 0)
         val coordinates = coordinates
-        if (!lookingAhead && coordinates != null &&
+        if (!lookingAhead && coordinates != null && coordinates.isAttached &&
             animatedVisibilityScope.transition.targetState == EnterExitState.Visible
         ) {
             val position = lookaheadScopeCoordinates.localLookaheadPositionOf(coordinates)
@@ -188,15 +188,19 @@ internal fun SharedTransitionScope.AccessoryHost(
         contentSpec.reportsNaturalHeight = visual != FloatingTabBarVisual.INLINE
         val current = if (isLookingAhead || !placed) target else rect.value
         val child = measurables.firstOrNull()
-        if (current == null || child == null) {
-            return@Layout layout(constraints.maxWidth, constraints.maxHeight) {}
-        }
-        val size = Size(current.width.coerceAtLeast(0f), current.height.coerceAtLeast(0f))
+            ?: return@Layout layout(constraints.maxWidth, constraints.maxHeight) {}
+        // Always measure the child even when `current == null` (e.g. during a lookahead pass
+        // before a new visual shape has reported its slot) so Compose's LookaheadDelegate
+        // never throws `LookaheadDelegate has not been measured yet` on the paired main pass.
+        val measureRect = current ?: if (placed) rect.value else Rect.Zero
+        val size = Size(measureRect.width.coerceAtLeast(0f), measureRect.height.coerceAtLeast(0f))
         val placeable = child.measure(Constraints.fixed(size.width.roundToInt(), size.height.roundToInt()))
         layout(constraints.maxWidth, constraints.maxHeight) {
-            // Absolute x (lookahead positions already account for layout direction), y back
-            // from the bottom edge to this frame's top-left.
-            placeable.place(current.left.roundToInt(), (constraints.maxHeight + current.top).roundToInt())
+            if (current != null) {
+                // Absolute x (lookahead positions already account for layout direction), y back
+                // from the bottom edge to this frame's top-left.
+                placeable.place(current.left.roundToInt(), (constraints.maxHeight + current.top).roundToInt())
+            }
         }
     }
 }

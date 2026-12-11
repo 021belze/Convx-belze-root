@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -266,15 +267,17 @@ fun BoxScope.HomeVideoBackground(
     )
     if (withGradient) {
         val primary = MaterialTheme.colorScheme.primary
+        val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+        val bottomBrush = remember(primary, isDarkTheme) {
+            Brush.verticalGradient(
+                0.55f to Color.Transparent,
+                1f to primary.copy(alpha = if (isDarkTheme) 0.55f else 0.14f),
+            )
+        }
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.55f to Color.Transparent,
-                        1f to primary.copy(alpha = 0.55f),
-                    ),
-                ),
+                .background(bottomBrush),
         )
     }
 }

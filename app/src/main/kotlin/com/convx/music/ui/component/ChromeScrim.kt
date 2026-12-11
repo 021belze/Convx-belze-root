@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -19,14 +20,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import com.convx.music.constants.AppBarHeight
 
-private val ChromeScrimGradientBrush = Brush.verticalGradient(
+private val DarkChromeScrimGradientBrush = Brush.verticalGradient(
     0f to Color.Black.copy(alpha = 0.55f),
     0.35f to Color.Black.copy(alpha = 0.4f),
     0.7f to Color.Black.copy(alpha = 0.12f),
     1f to Color.Transparent,
 )
+
+@Composable
+private fun rememberChromeScrimBrush(): Brush {
+    val bgColor = MaterialTheme.colorScheme.background
+    val isDark = bgColor.luminance() <= 0.5f
+    return remember(isDark, bgColor) {
+        if (isDark) {
+            DarkChromeScrimGradientBrush
+        } else {
+            Brush.verticalGradient(
+                0f to bgColor.copy(alpha = 0.78f),
+                0.35f to bgColor.copy(alpha = 0.45f),
+                0.7f to bgColor.copy(alpha = 0.12f),
+                1f to Color.Transparent,
+            )
+        }
+    }
+}
 
 /**
  * How far a hero-header list has scrolled past its art, 0..1 — feeds
@@ -62,24 +82,26 @@ fun rememberChromeScrimProgress(lazyListState: LazyListState, thresholdPx: Float
  */
 @Composable
 fun ChromeScrim(progress: Float, modifier: Modifier = Modifier) {
+    val scrimBrush = rememberChromeScrimBrush()
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(AppBarHeight * 2.5f)
             .graphicsLayer { alpha = progress.coerceIn(0f, 1f) }
-            .background(ChromeScrimGradientBrush)
+            .background(scrimBrush)
     )
 }
 
 /** Zero-recomposition overload: reads [progressState] strictly inside the draw phase. */
 @Composable
 fun ChromeScrim(progressState: State<Float>, modifier: Modifier = Modifier) {
+    val scrimBrush = rememberChromeScrimBrush()
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(AppBarHeight * 2.5f)
             .graphicsLayer { alpha = progressState.value.coerceIn(0f, 1f) }
-            .background(ChromeScrimGradientBrush)
+            .background(scrimBrush)
     )
 }
 
@@ -90,6 +112,7 @@ fun ChromeScrim(
     modifier: Modifier = Modifier,
     thresholdPx: Float = 300f,
 ) {
+    val scrimBrush = rememberChromeScrimBrush()
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -102,6 +125,6 @@ fun ChromeScrim(
                 }
                 alpha = (scrolledPx / thresholdPx).coerceIn(0f, 1f)
             }
-            .background(ChromeScrimGradientBrush)
+            .background(scrimBrush)
     )
 }

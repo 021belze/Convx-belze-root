@@ -39,6 +39,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -102,6 +103,8 @@ import com.convx.music.playback.pitchToSemitones
 import com.convx.music.playback.sanitizePlaybackSpeed
 import com.convx.music.playback.semitonesToPitch
 import com.convx.music.ui.component.CastRoutesPopoverContent
+import com.convx.music.ui.component.GlassPopupSurfaceDefaults
+import com.convx.music.ui.component.LocalGlassPopupIsLight
 import com.convx.music.ui.component.LocalPlayerPopoverHost
 import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.component.PopoverHeader
@@ -127,23 +130,33 @@ import kotlin.math.round
 import kotlin.math.roundToInt
 
 @Composable
-private fun popoverSwitchColors(): SwitchColors = SwitchDefaults.colors(
-    checkedThumbColor = Color(0xFF141416),
-    checkedTrackColor = Color.White,
-    checkedBorderColor = Color.Transparent,
-    uncheckedThumbColor = Color.White.copy(alpha = 0.85f),
-    uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
-    uncheckedBorderColor = Color.White.copy(alpha = 0.28f),
-)
+private fun popoverSwitchColors(): SwitchColors {
+    val isLight = LocalGlassPopupIsLight.current
+    val fg = LocalContentColor.current
+    val inverseFg = if (isLight) Color.White else Color(0xFF141416)
+    return SwitchDefaults.colors(
+        checkedThumbColor = inverseFg,
+        checkedTrackColor = fg,
+        checkedBorderColor = Color.Transparent,
+        uncheckedThumbColor = fg.copy(alpha = 0.85f),
+        uncheckedTrackColor = fg.copy(alpha = 0.16f),
+        uncheckedBorderColor = fg.copy(alpha = 0.28f),
+    )
+}
 
 @Composable
-private fun popoverSliderColors() = SliderDefaults.colors(
-    thumbColor = Color.White,
-    activeTrackColor = Color.White,
-    inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-    activeTickColor = Color(0xFF141416),
-    inactiveTickColor = Color.White.copy(alpha = 0.35f),
-)
+private fun popoverSliderColors() = run {
+    val isLight = LocalGlassPopupIsLight.current
+    val fg = LocalContentColor.current
+    val inverseFg = if (isLight) Color.White else Color(0xFF141416)
+    SliderDefaults.colors(
+        thumbColor = fg,
+        activeTrackColor = fg,
+        inactiveTrackColor = fg.copy(alpha = 0.22f),
+        activeTickColor = inverseFg,
+        inactiveTickColor = fg.copy(alpha = 0.35f),
+    )
+}
 
 private fun hasBluetoothConnectPermission(context: Context): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -248,7 +261,7 @@ fun PlayerQuickPopoverContent(
                     ),
                     contentDescription = null,
                     modifier = Modifier.size(22.dp),
-                    tint = Color.White,
+                    tint = LocalContentColor.current,
                 )
             },
             label = stringResource(if (isInLibrary) R.string.popover_saved else R.string.popover_library),
@@ -266,7 +279,7 @@ fun PlayerQuickPopoverContent(
                     ),
                     contentDescription = null,
                     modifier = Modifier.size(22.dp),
-                    tint = if (isLiked) Color(0xFFFF453A) else Color.White,
+                    tint = if (isLiked) Color(0xFFFF453A) else LocalContentColor.current,
                 )
             },
             label = stringResource(if (isLiked) R.string.popover_liked else R.string.action_like),
@@ -288,7 +301,7 @@ fun PlayerQuickPopoverContent(
                         painter = painterResource(R.drawable.share),
                         contentDescription = null,
                         modifier = Modifier.size(22.dp),
-                        tint = Color.White,
+                        tint = LocalContentColor.current,
                     )
                 },
                 label = stringResource(R.string.share),
@@ -703,7 +716,7 @@ private fun PopoverDownloadItem(
                 title = stringResource(R.string.downloading),
                 leadingIcon = {
                     CircularProgressIndicator(
-                        color = Color.White,
+                        color = LocalContentColor.current,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp),
                     )
@@ -794,13 +807,13 @@ fun TempoPitchPopoverContent(
                     Text(
                         text = stringResource(R.string.popover_tempo),
                         style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = LocalContentColor.current.copy(alpha = 0.78f),
                     )
                     Text(
                         text = "x${"%.2f".format(tempo).trimEnd('0').trimEnd('.')}",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = LocalContentColor.current,
                     )
                 }
                 Slider(
@@ -827,13 +840,13 @@ fun TempoPitchPopoverContent(
                 Text(
                     text = stringResource(R.string.popover_pitch),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.78f),
+                    color = LocalContentColor.current.copy(alpha = 0.78f),
                 )
                 Text(
                     text = "${if (transposeValue > 0) "+" else ""}$transposeValue",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
+                    color = LocalContentColor.current,
                 )
             }
             Row(
@@ -852,7 +865,7 @@ fun TempoPitchPopoverContent(
                     Icon(
                         painter = painterResource(R.drawable.remove),
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = LocalContentColor.current,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -883,7 +896,7 @@ fun TempoPitchPopoverContent(
                     Icon(
                         painter = painterResource(R.drawable.add),
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = LocalContentColor.current,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -905,13 +918,13 @@ fun TempoPitchPopoverContent(
                 Icon(
                     painter = painterResource(R.drawable.replay),
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = LocalContentColor.current,
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.reset),
-                    color = Color.White,
+                    color = LocalContentColor.current,
                 )
             }
         }
@@ -984,7 +997,7 @@ fun LyricsQuickPopoverContent(
                 Icon(
                     painter = painterResource(R.drawable.sync),
                     contentDescription = null,
-                    tint = if (currentLyricsHasWordSync) MaterialTheme.colorScheme.primary else Color.White,
+                    tint = if (currentLyricsHasWordSync) MaterialTheme.colorScheme.primary else LocalContentColor.current,
                     modifier = Modifier.size(20.dp),
                 )
             },
@@ -1155,7 +1168,7 @@ fun LyricsOffsetPopoverContent(
                     text = "${if (lyricsOffset >= 0) "+" else ""}${lyricsOffset} ms",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = LocalContentColor.current,
                 )
                 if (lyricsOffset != 0) {
                     IconButton(
@@ -1165,13 +1178,14 @@ fun LyricsOffsetPopoverContent(
                         Icon(
                             painter = painterResource(R.drawable.replay),
                             contentDescription = stringResource(R.string.reset),
-                            tint = Color.White,
+                            tint = LocalContentColor.current,
                             modifier = Modifier.size(18.dp),
                         )
                     }
                 }
             }
 
+            val offsetPalette = GlassPopupSurfaceDefaults.palette(LocalGlassPopupIsLight.current)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -1181,8 +1195,8 @@ fun LyricsOffsetPopoverContent(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                        .background(offsetPalette.tileFill)
+                        .border(0.6.dp, offsetPalette.tileBorder, RoundedCornerShape(12.dp))
                         .clickable { updateOffset(lyricsOffset - 50) }
                         .padding(vertical = 8.dp),
                 ) {
@@ -1190,7 +1204,7 @@ fun LyricsOffsetPopoverContent(
                         text = "-50ms",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = LocalContentColor.current,
                     )
                 }
                 Box(
@@ -1198,8 +1212,8 @@ fun LyricsOffsetPopoverContent(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.12f))
-                        .border(0.6.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                        .background(offsetPalette.tileFill)
+                        .border(0.6.dp, offsetPalette.tileBorder, RoundedCornerShape(12.dp))
                         .clickable { updateOffset(lyricsOffset + 50) }
                         .padding(vertical = 8.dp),
                 ) {
@@ -1207,7 +1221,7 @@ fun LyricsOffsetPopoverContent(
                         text = "+50ms",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = LocalContentColor.current,
                     )
                 }
             }
@@ -1435,7 +1449,7 @@ fun AudioDevicePopoverContent(
             PopoverMenuItem(
                 title = stringResource(R.string.popover_allow_bluetooth),
                 subtitle = btPermissionWarning ?: stringResource(R.string.bluetooth_permission_required),
-                accentColor = Color(0xFFFFD60A),
+                accentColor = if (LocalGlassPopupIsLight.current) Color(0xFFB26A00) else Color(0xFFFFD60A),
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Default.Bluetooth,
@@ -1459,7 +1473,7 @@ fun AudioDevicePopoverContent(
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     CircularProgressIndicator(
-                        color = Color.White,
+                        color = LocalContentColor.current,
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(22.dp),
                     )
@@ -1469,7 +1483,7 @@ fun AudioDevicePopoverContent(
                 Text(
                     text = errorMessage.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f),
+                    color = LocalContentColor.current.copy(alpha = 0.7f),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
@@ -1477,11 +1491,12 @@ fun AudioDevicePopoverContent(
                 Text(
                     text = stringResource(R.string.phone_speaker),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f),
+                    color = LocalContentColor.current.copy(alpha = 0.7f),
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
             else -> {
+                val fg = LocalContentColor.current
                 devices.forEach { device ->
                     val deviceIcon = when (device.type) {
                         AudioDeviceType.BLUETOOTH -> Icons.Default.Bluetooth
@@ -1494,7 +1509,7 @@ fun AudioDevicePopoverContent(
                     PopoverMenuItem(
                         title = device.name,
                         subtitle = device.batteryLevel?.let { "$it%" },
-                        accentColor = if (device.isActive) Color.White else Color.White.copy(alpha = 0.88f),
+                        accentColor = if (device.isActive) fg else fg.copy(alpha = 0.88f),
                         leadingIcon = {
                             Icon(
                                 imageVector = deviceIcon,
@@ -1507,7 +1522,7 @@ fun AudioDevicePopoverContent(
                                 Icon(
                                     painter = painterResource(R.drawable.check),
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = fg,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -1550,7 +1565,7 @@ fun AudioDevicePopoverContent(
             PopoverMenuItem(
                 title = stringResource(R.string.audio_quality),
                 subtitle = stringResource(R.string.feat_download_title),
-                accentColor = Color.White.copy(alpha = 0.65f),
+                accentColor = LocalContentColor.current.copy(alpha = 0.65f),
                 leadingIcon = {
                     Icon(
                         painter = painterResource(R.drawable.offline),
@@ -1616,17 +1631,18 @@ fun AudioQualitySelectorPopoverContent(
             title = stringResource(R.string.audio_quality_title),
             onBack = onBack,
         )
+        val fg = LocalContentColor.current
         options.forEach { (quality, label) ->
             val selected = audioQuality == quality
             PopoverMenuItem(
                 title = label,
-                accentColor = if (selected) Color.White else Color.White.copy(alpha = 0.85f),
+                accentColor = if (selected) fg else fg.copy(alpha = 0.85f),
                 trailing = if (selected) {
                     {
                         Icon(
                             painter = painterResource(R.drawable.check),
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = fg,
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -1763,6 +1779,8 @@ fun SleepTimerCustomPopoverContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val isLight = LocalGlassPopupIsLight.current
+            val fg = LocalContentColor.current
             Text(
                 text = pluralStringResource(
                     R.plurals.minute,
@@ -1771,7 +1789,7 @@ fun SleepTimerCustomPopoverContent(
                 ),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = fg,
                 textAlign = TextAlign.Center,
             )
             Slider(
@@ -1789,8 +1807,8 @@ fun SleepTimerCustomPopoverContent(
                 },
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = Color(0xFF141416),
+                    containerColor = fg,
+                    contentColor = if (isLight) Color.White else Color(0xFF141416),
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -1826,7 +1844,7 @@ fun QueueItemQuickPopoverContent(
             text = mediaMetadata.title,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            color = LocalContentColor.current,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1834,7 +1852,7 @@ fun QueueItemQuickPopoverContent(
         Text(
             text = mediaMetadata.artists.joinToString { it.name },
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.65f),
+            color = LocalContentColor.current.copy(alpha = 0.65f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
@@ -2022,7 +2040,7 @@ fun QueueItemMorePopoverContent(
                 leadingIcon = {
                     if (isRefetching) {
                         CircularProgressIndicator(
-                            color = Color.White,
+                            color = LocalContentColor.current,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(18.dp),
                         )
@@ -2184,23 +2202,24 @@ fun AudioQualityPopoverContent() {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            val detailColor = LocalContentColor.current.copy(alpha = 0.85f)
             Text(
                 text = "${stringResource(R.string.popover_codec)}: $codecs ($mime)",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.85f),
+                color = detailColor,
             )
             if (bitrate != null && bitrate > 0) {
                 Text(
                     text = "${stringResource(R.string.popover_bitrate)}: ${bitrate / 1000} kbps",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = detailColor,
                 )
             }
             if (sampleRate != null && sampleRate > 0) {
                 Text(
                     text = "${stringResource(R.string.popover_sample_rate)}: ${sampleRate / 1000}.${(sampleRate % 1000) / 100} kHz",
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = detailColor,
                 )
             }
         }

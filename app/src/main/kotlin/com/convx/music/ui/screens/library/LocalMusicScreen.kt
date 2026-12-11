@@ -76,6 +76,7 @@ import com.convx.music.db.entities.Song
 import com.convx.music.extensions.toMediaItem
 import com.convx.music.playback.queues.ListQueue
 import com.convx.music.ui.component.GlassMorphSearchPill
+import com.convx.music.ui.component.GlassMorphSearchTopBar
 import com.convx.music.ui.component.ListScrollRail
 import com.convx.music.ui.component.LocalAppPopoverHost
 import com.convx.music.ui.component.LocalMenuState
@@ -184,29 +185,30 @@ fun LocalMusicScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                GlassMorphSearchTopBar(
+                    isSearching = showSearch,
+                    reserveTrailingSearchSpace = hasStoragePermission,
+                    searchPill = {
+                        if (hasStoragePermission) {
+                            GlassMorphSearchPill(
+                                expanded = showSearch,
+                                query = searchQuery,
+                                onQueryChange = { searchQuery = it },
+                                onExpandedChange = { showSearch = it },
+                                placeholder = stringResource(R.string.search_local_music),
+                                useBackdropGlass = false,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
                 ) {
-                    if (!showSearch) {
-                        Text(
-                            text = stringResource(R.string.filter_local),
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                    Text(
+                        text = stringResource(R.string.filter_local),
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
                     if (hasStoragePermission) {
-                        GlassMorphSearchPill(
-                            expanded = showSearch,
-                            query = searchQuery,
-                            onQueryChange = { searchQuery = it },
-                            onExpandedChange = { showSearch = it },
-                            placeholder = stringResource(R.string.search_local_music),
-                            useBackdropGlass = false,
-                            modifier = if (showSearch) Modifier.weight(1f) else Modifier,
-                        )
-                        if (!showSearch) {
                         // Sort
                         Box {
                             var sortAnchor by remember { mutableStateOf(PopoverAnchorRect(0f, 0f, 0f, 0f)) }
@@ -293,7 +295,6 @@ fun LocalMusicScreen(
                                     contentDescription = stringResource(R.string.rescan),
                                 )
                             }
-                        }
                         }
                     }
                 }

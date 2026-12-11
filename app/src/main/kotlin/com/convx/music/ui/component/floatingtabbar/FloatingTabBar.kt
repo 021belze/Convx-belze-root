@@ -121,6 +121,7 @@ import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import com.convx.music.ui.component.GlassStyle
 import com.convx.music.ui.component.LocalGlassEffectConfig
+import com.convx.music.ui.component.NavBarPuckGlassMode
 import com.convx.music.ui.component.glassResolutionScale
 import com.convx.music.ui.component.backdrop.Backdrop
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
@@ -199,6 +200,7 @@ fun FloatingTabBar(
     puckRestAlpha: Float? = null,
     puckRimColor: Color = Color.Unspecified,
     tabsBackdropSurfaceColor: Color = Color.Unspecified,
+    puckGlassMode: NavBarPuckGlassMode = if (backdrop != null) NavBarPuckGlassMode.COMBINED_BACKDROP else NavBarPuckGlassMode.FLAT,
     // Vendored addition: when true (and searchBarContent non-null), the
     // expanded state renders SearchExpandedBar instead of ExpandedBar — the
     // tab group shrinks to the current screen's own icon and the standalone
@@ -327,6 +329,7 @@ fun FloatingTabBar(
                     puckRestAlpha = puckRestAlpha,
                     puckRimColor = puckRimColor,
                     tabsBackdropSurfaceColor = tabsBackdropSurfaceColor,
+                    puckGlassMode = puckGlassMode,
                     targetWidthPx = expandedContentWidthPx,
                     onWidthMeasured = onExpandedWidthChanged
                 )
@@ -875,6 +878,7 @@ private fun SharedTransitionScope.ExpandedBar(
     puckRestAlpha: Float? = null,
     puckRimColor: Color = Color.Unspecified,
     tabsBackdropSurfaceColor: Color = Color.Unspecified,
+    puckGlassMode: NavBarPuckGlassMode = if (backdrop != null) NavBarPuckGlassMode.COMBINED_BACKDROP else NavBarPuckGlassMode.FLAT,
     // Vendored addition: reports this row's own measured width upward so
     // SearchExpandedBar can hold the bar at the exact same overall width
     // instead of expanding to fill all available space in search mode.
@@ -962,6 +966,7 @@ private fun SharedTransitionScope.ExpandedBar(
                     puckRestAlpha = puckRestAlpha,
                     puckRimColor = puckRimColor,
                     tabsBackdropSurfaceColor = tabsBackdropSurfaceColor,
+                    puckGlassMode = puckGlassMode,
                     onScaleProviderChanged = { searchScaleProvider = it },
                     modifier = Modifier
                 )
@@ -1222,6 +1227,7 @@ private fun SharedTransitionScope.ExpandedTabs(
     puckRestAlpha: Float? = null,
     puckRimColor: Color = Color.Unspecified,
     tabsBackdropSurfaceColor: Color = Color.Unspecified,
+    puckGlassMode: NavBarPuckGlassMode = if (backdrop != null) NavBarPuckGlassMode.COMBINED_BACKDROP else NavBarPuckGlassMode.FLAT,
     onScaleProviderChanged: ((() -> Float) -> Unit)? = null,
 ) {
     // The standalone tab (e.g. search) never appears here — it's always its
@@ -1444,10 +1450,9 @@ private fun SharedTransitionScope.ExpandedTabs(
                     boundsTransform = LocalBarBoundsTransforms.current.bar,
                     zIndexInOverlay = 1f
                 )
-                .shadow(
-                    shape = shapes.tabBarShape.shadowShape,
+                .pillShadow(
+                    shape = shapes.tabBarShape,
                     elevation = elevations.expandedElevation,
-                    clip = false,
                 )
                 .background(
                     color = colors.backgroundColor,
@@ -1523,9 +1528,15 @@ private fun SharedTransitionScope.ExpandedTabs(
         // Press-only liquid glass: only compose the hidden tinted row and offscreen
         // lens/dispersion pass while pressed or settling; idle and scrolling frames pay nothing.
         val plainBlur = glassConfig.style == GlassStyle.BLUR
-        if (backdrop != null && pressed) {
+        val useCombinedPuckGlass = puckGlassMode == NavBarPuckGlassMode.COMBINED_BACKDROP && combinedBackdrop != null
+        val useLocalSolidPuckGlass = puckGlassMode == NavBarPuckGlassMode.LOCAL_SOLID_TABS_ONLY
+        val opaqueSolidSurface = (
+            if (tabsBackdropSurfaceColor.isSpecified) tabsBackdropSurfaceColor else colors.backgroundColor
+        ).copy(alpha = 1f)
+
+        if (pressed && (useCombinedPuckGlass || useLocalSolidPuckGlass)) {
             val tabsBackdropScale = 1f
-            Row(
+            val hiddenRowModifier = if (useCombinedPuckGlass) {
                 Modifier
                     .fillMaxWidth()
                     .clearAndSetSemantics {}
@@ -1534,16 +1545,17 @@ private fun SharedTransitionScope.ExpandedTabs(
                     .graphicsLayer { translationX = panelOffset }
                     .padding(sizes.tabBarContentPadding)
                     .drawBackdrop(
-                        backdrop = backdrop,
+                        backdrop = backdrop!!,
                         shape = { shapes.tabBarShape },
                         effects = {
                             val progress = dampedDragAnimation.pressProgress
                             vibrancy()
                             blur(glassConfig.blurRadius.dp.toPx() * tabsBackdropScale)
                             if (!plainBlur) {
+                                val (lensH, lensA) = glassConfig.scaledLensDp(15f, 18f)
                                 lens(
-                                    15f.dp.toPx() * progress * tabsBackdropScale,
-                                    18f.dp.toPx() * progress * tabsBackdropScale
+                                    lensH.dp.toPx() * progress * tabsBackdropScale,
+                                    lensA.dp.toPx() * progress * tabsBackdropScale
                                 )
                             }
                         },
@@ -1561,7 +1573,24 @@ private fun SharedTransitionScope.ExpandedTabs(
                         frozen = LocalTabBarBackdropFrozen.current
                     )
                     .then(interactiveHighlight.modifier)
-                    .graphicsLayer(colorFilter = ColorFilter.tint(accentColor)),
+                    .graphicsLayer(colorFilter = ColorFilter.tint(accentColor))
+            } else {
+                // Solid island with real Liquid Glass puck: sample ONLY this opaque tab row
+                // (never appBackdrop) so zero Home artwork bleeds through the puck lens.
+                Modifier
+                    .fillMaxSize()
+                    .clearAndSetSemantics {}
+                    .alpha(0f)
+                    .layerBackdrop(tabsBackdrop)
+                    .graphicsLayer { translationX = panelOffset }
+                    .background(opaqueSolidSurface, shapes.tabBarShape)
+                    .clipWhilePressed(interactiveHighlight, shapes.tabBarShape)
+                    .then(interactiveHighlight.modifier)
+                    .padding(sizes.tabBarContentPadding)
+                    .graphicsLayer(colorFilter = ColorFilter.tint(accentColor))
+            }
+            Row(
+                hiddenRowModifier,
                 horizontalArrangement = Arrangement.spacedBy(sizes.tabSpacing)
             ) {
                 allTabs.forEachIndexed { index, tab ->
@@ -1585,6 +1614,12 @@ private fun SharedTransitionScope.ExpandedTabs(
             }
         }
 
+        val activePuckBackdrop: Backdrop? = when {
+            useCombinedPuckGlass -> combinedBackdrop
+            useLocalSolidPuckGlass -> tabsBackdrop
+            else -> null
+        }
+
         Box(
             Modifier
                 .padding(sizes.tabBarContentPadding)
@@ -1598,16 +1633,17 @@ private fun SharedTransitionScope.ExpandedTabs(
                 .width(sizes.tabWidth)
                 .fillMaxHeight()
                 .then(
-                    if (combinedBackdrop != null && pressed) {
+                    if (activePuckBackdrop != null && pressed) {
                         Modifier.drawBackdrop(
-                            backdrop = combinedBackdrop,
+                            backdrop = activePuckBackdrop,
                             shape = { shapes.tabShape },
                             effects = {
                                 if (!plainBlur) {
                                     val progress = dampedDragAnimation.pressProgress
+                                    val (lensH, lensA) = glassConfig.scaledLensDp(10f, 14f)
                                     lens(
-                                        refractionHeight = lerp(0f.dp.toPx(), 10f.dp.toPx(), progress),
-                                        refractionAmount = lerp(0f.dp.toPx(), 14f.dp.toPx(), progress),
+                                        refractionHeight = lerp(0f.dp.toPx(), lensH.dp.toPx(), progress),
+                                        refractionAmount = lerp(0f.dp.toPx(), lensA.dp.toPx(), progress),
                                         depthEffect = true,
                                         chromaticAberration = glassConfig.chromaticAberration,
                                         chromaticAberrationAmount = 0.5f,
@@ -1639,11 +1675,21 @@ private fun SharedTransitionScope.ExpandedTabs(
                                 scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
                                 scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
                             },
+                            onDrawBackdrop = { drawBackdrop ->
+                                if (useLocalSolidPuckGlass) {
+                                    drawRect(opaqueSolidSurface)
+                                }
+                                drawBackdrop()
+                            },
                             onDrawSurface = {
                                 val progress = dampedDragAnimation.pressProgress
                                 drawRect(puckWash.copy(alpha = effectivePuckRestAlpha * (1f - 0.75f * progress)))
                             },
-                            frozen = LocalTabBarBackdropFrozen.current
+                            frozen = if (useLocalSolidPuckGlass) {
+                                { false }
+                            } else {
+                                LocalTabBarBackdropFrozen.current
+                            }
                         )
                     } else {
                         Modifier
@@ -1660,13 +1706,6 @@ private fun SharedTransitionScope.ExpandedTabs(
                                         .coerceIn(0f, 1f),
                                 ),
                                 shapes.tabShape
-                            )
-                            .then(
-                                if (puckRimColor.isSpecified) {
-                                    Modifier.border(0.75.dp, puckRimColor, shapes.tabShape)
-                                } else {
-                                    Modifier
-                                }
                             )
                     }
                 )

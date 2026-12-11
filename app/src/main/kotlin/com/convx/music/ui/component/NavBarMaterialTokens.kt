@@ -14,6 +14,16 @@ import kotlin.math.max
 import kotlin.math.min
 
 @Immutable
+enum class NavBarPuckGlassMode {
+    /** Translucent glass bar: puck refracts both `appBackdrop` and `tabsBackdrop`. */
+    COMBINED_BACKDROP,
+    /** Solid bar (toggle OFF or opacity >= 92%) with global glass ON: puck refracts ONLY solid `tabsBackdrop` (zero Home bleed). */
+    LOCAL_SOLID_TABS_ONLY,
+    /** Global glass OFF or unsupported/transparent style: flat non-refractive puck. */
+    FLAT,
+}
+
+@Immutable
 internal data class NavBarMaterialColors(
     val effectiveLuminance: Float,
     val isLightSurface: Boolean,
@@ -33,16 +43,36 @@ internal object NavBarMaterialTokens {
      */
     const val SOLID_GLASS_OPACITY_THRESHOLD = 0.92f
 
+    fun resolveNavBarPuckGlassMode(
+        globalGlassEnabled: Boolean,
+        navBarGlassEnabled: Boolean,
+        style: GlassStyle,
+        renderEffectSupported: Boolean,
+        surfaceOpacity: Float,
+    ): NavBarPuckGlassMode {
+        if (!globalGlassEnabled) return NavBarPuckGlassMode.FLAT
+        if (shouldUseTranslucentGlassFallback(style, renderEffectSupported)) {
+            return NavBarPuckGlassMode.FLAT
+        }
+        return if (navBarGlassEnabled && surfaceOpacity.coerceIn(0f, 1f) < SOLID_GLASS_OPACITY_THRESHOLD) {
+            NavBarPuckGlassMode.COMBINED_BACKDROP
+        } else {
+            NavBarPuckGlassMode.LOCAL_SOLID_TABS_ONLY
+        }
+    }
+
     fun shouldPuckUseBackdropRefraction(
         useGlass: Boolean,
         style: GlassStyle,
         renderEffectSupported: Boolean,
         surfaceOpacity: Float,
-    ): Boolean {
-        if (!useGlass) return false
-        if (shouldUseTranslucentGlassFallback(style, renderEffectSupported)) return false
-        return surfaceOpacity.coerceIn(0f, 1f) < SOLID_GLASS_OPACITY_THRESHOLD
-    }
+    ): Boolean = resolveNavBarPuckGlassMode(
+        globalGlassEnabled = useGlass,
+        navBarGlassEnabled = useGlass,
+        style = style,
+        renderEffectSupported = renderEffectSupported,
+        surfaceOpacity = surfaceOpacity,
+    ) == NavBarPuckGlassMode.COMBINED_BACKDROP
 
     fun resolveEffectivePureBlack(
         pureBlackEnabled: Boolean,

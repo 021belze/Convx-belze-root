@@ -2744,11 +2744,14 @@ private fun LyricsGlassCircleButton(
     val glow = remember(glowScope) { InteractiveHighlight(animationScope = glowScope) }
     val interactionSource = remember { MutableInteractionSource() }
 
+    val tunedGlassConfig = remember(glassConfig, darkGlass) {
+        glassConfig.forPlayerSurface(darkGlass)
+    }
     val surfaceModifier = if (useGlass) {
         Modifier
             .clip(LyricsGlassCircleShape)
             .liquidGlass(
-                config = glassConfig,
+                config = tunedGlassConfig,
                 shape = LyricsGlassCircleShape,
                 highlightAlpha = 0.38f,
                 backdropScale = 1f,
@@ -2781,7 +2784,7 @@ private fun LyricsGlassCircleButton(
     }
     val contentColor = when {
         darkGlass -> Color.White
-        useGlass -> glassConfig.textColor
+        useGlass -> tunedGlassConfig.textColor
         else -> Color(0xFF1A1A1A)
     }
 

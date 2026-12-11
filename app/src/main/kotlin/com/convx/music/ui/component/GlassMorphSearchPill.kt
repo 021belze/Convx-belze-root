@@ -17,11 +17,17 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +55,7 @@ import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -68,13 +75,84 @@ import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
 import com.convx.music.ui.utils.FluidMotion
 import com.convx.music.ui.utils.bounceClick
 import com.convx.music.utils.rememberPreference
+import kotlinx.coroutines.delay
 
 internal object GlassMorphSearchDefaults {
-    val PillHeight: Dp = 48.dp
-    val CollapsedSize: Dp = 48.dp
+    val PillHeight: Dp = 44.dp
+    val CollapsedSize: Dp = 44.dp
     val PillShape = ContinuousRoundedRectangle(percent = 50)
+    const val FocusDelayMs: Long = 160L
 
     fun resolveSearchPillProgress(expanded: Boolean): Float = if (expanded) 1f else 0f
+}
+
+/**
+ * Overlay top bar pairing normal header chrome (back button, title, trailing actions)
+ * underneath a right-aligned [GlassMorphSearchPill]. Expanding/collapsing search morphs the
+ * capsule smoothly across the bar width using [FluidMotion.SurfaceWidthPop] / [FluidMotion.Travel]
+ * while the underlying chrome softly fades & scales (`1f -> 0.92f`) without unmounting on frame 0.
+ */
+@Composable
+fun GlassMorphSearchTopBar(
+    isSearching: Boolean,
+    modifier: Modifier = Modifier,
+    reserveTrailingSearchSpace: Boolean = true,
+    searchPill: @Composable BoxScope.() -> Unit,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (isSearching) 0f else 1f,
+        animationSpec = tween(
+            durationMillis = if (isSearching) 160 else 240,
+            easing = FluidMotion.Travel,
+        ),
+        label = "searchTopBarContentAlpha",
+    )
+    val contentScale by animateFloatAsState(
+        targetValue = if (isSearching) 0.92f else 1f,
+        animationSpec = tween(
+            durationMillis = if (isSearching) 200 else 260,
+            easing = FluidMotion.Travel,
+        ),
+        label = "searchTopBarContentScale",
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = GlassMorphSearchDefaults.PillHeight),
+        contentAlignment = Alignment.CenterEnd,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isSearching) Modifier.clearAndSetSemantics {} else Modifier)
+                .graphicsLayer {
+                    alpha = contentAlpha
+                    scaleX = contentScale
+                    scaleY = contentScale
+                },
+        ) {
+            content()
+            if (reserveTrailingSearchSpace) {
+                Spacer(Modifier.width(GlassMorphSearchDefaults.CollapsedSize))
+            }
+        }
+        // Absorb stray taps over the faded header chrome while search is open/morphing so
+        // invisible Back/Refresh/Sort buttons underneath cannot be triggered accidentally.
+        if (isSearching) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+            )
+        }
+        searchPill()
+    }
 }
 
 /**
@@ -107,6 +185,7 @@ fun GlassMorphSearchPill(
 
     LaunchedEffect(expanded) {
         if (expanded) {
+            delay(GlassMorphSearchDefaults.FocusDelayMs)
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -183,6 +262,7 @@ fun GlassMorphSearchPill(
 
     LaunchedEffect(expanded) {
         if (expanded) {
+            delay(GlassMorphSearchDefaults.FocusDelayMs)
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -243,7 +323,9 @@ private fun GlassMorphSearchShell(
     inputField: @Composable androidx.compose.foundation.layout.RowScope.(contentColor: Color) -> Unit,
 ) {
     val glassConfig = LocalGlassEffectConfig.current
-    val useGlass = useBackdropGlass && glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
+    val glassAllowed = isGlassAllowed()
+    val useGlass = useBackdropGlass && glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && glassAllowed
+    val useCustomSolidTint = glassConfig.globalEnabled && glassAllowed && !useGlass && glassConfig.surfaceTintColor.isSpecified
     val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
     val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
     val (pureBlackPref) = rememberPreference(PureBlackKey, false)
@@ -251,6 +333,7 @@ private fun GlassMorphSearchShell(
     val pureBlack = pureBlackPref && isDark
 
     val solidBg = when {
+        useCustomSolidTint -> glassConfig.surfaceTintColor.copy(alpha = 1f)
         pureBlack -> Color.Black
         appBackgroundColorInt != 0 -> {
             val bg = Color(appBackgroundColorInt)
@@ -266,6 +349,7 @@ private fun GlassMorphSearchShell(
         contentColorOverride.isSpecified && useGlass -> contentColorOverride
         appTextColorInt != 0 -> Color(appTextColorInt)
         useGlass -> glassConfig.textColor
+        useCustomSolidTint -> if (solidBg.luminance() > 0.5f) Color.Black else Color.White
         pureBlack -> Color.White
         appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
         else -> MaterialTheme.colorScheme.onSurface
@@ -292,14 +376,12 @@ private fun GlassMorphSearchShell(
     val pillGlow = remember(coroutineScope) { InteractiveHighlight(animationScope = coroutineScope) }
 
     val surfaceModifier = if (useGlass) {
-        Modifier
-            .liquidGlass(
-                config = glassConfig,
-                shape = pillShape,
-                highlightAlpha = 0.3f,
-                frozen = { isQueryNonEmpty },
-            )
-            .border(0.75.dp, material.islandRimColor, pillShape)
+        Modifier.liquidGlass(
+            config = glassConfig,
+            shape = pillShape,
+            highlightAlpha = 0.3f,
+            frozen = { isQueryNonEmpty },
+        )
     } else {
         Modifier
             .shadow(elevation = 6.dp, shape = pillShape, clip = false)
@@ -310,15 +392,16 @@ private fun GlassMorphSearchShell(
 
     val expandFraction by animateFloatAsState(
         targetValue = GlassMorphSearchDefaults.resolveSearchPillProgress(expanded),
-        animationSpec = spring(
-            dampingRatio = 0.68f,
-            stiffness = 480f,
-        ),
+        animationSpec = if (expanded) {
+            tween(durationMillis = 380, easing = FluidMotion.SurfaceWidthPop)
+        } else {
+            tween(durationMillis = 320, easing = FluidMotion.Travel)
+        },
         label = "GlassMorphSearchWidth",
     )
 
     // Outer container receives caller layout weight/alignment while the inner capsule
-    // physically morphs from CollapsedSize (48.dp circle) to full available width.
+    // physically morphs from CollapsedSize (44.dp circle) to full available width.
     BoxWithConstraints(
         modifier = modifier.height(GlassMorphSearchDefaults.PillHeight),
         contentAlignment = Alignment.CenterEnd,
@@ -330,13 +413,11 @@ private fun GlassMorphSearchShell(
         } else {
             collapsedWidth
         }
-        val bounceScaleX = 1f + (expandFraction - 1f).coerceAtLeast(0f) * 0.35f
 
         Box(
             modifier = Modifier
                 .width(targetWidth)
                 .height(GlassMorphSearchDefaults.PillHeight)
-                .graphicsLayer { scaleX = bounceScaleX }
                 .then(surfaceModifier)
                 .then(pillGlow.gestureModifier)
                 .clipWhilePressed(pillGlow, pillShape)

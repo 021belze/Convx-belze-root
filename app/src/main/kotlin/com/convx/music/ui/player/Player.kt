@@ -2256,6 +2256,12 @@ fun BottomSheetPlayer(
                         { videoLoopClock.bucket(VideoLoopBucketMs) }
                     }
                     val videoCanvasActive = enableCanvas && canvasArtwork != null && backgroundVisible
+                    val playerDarkGlass = when (playerBackground) {
+                        PlayerBackgroundStyle.DEFAULT -> effectiveDark
+                        PlayerBackgroundStyle.STATIC -> staticColorLuminance <= 0.4f
+                        PlayerBackgroundStyle.CUSTOM_GRADIENT -> !customGradientIsLight
+                        else -> true
+                    }
                     CompositionLocalProvider(
                         LocalAppBackdrop provides playerBackdrop,
                         LocalBackdropLoopBucket provides if (videoCanvasActive) loopBucketProvider else null,
@@ -2268,6 +2274,7 @@ fun BottomSheetPlayer(
                     }
                     if (!showInlineLyrics && !isClassicLocalTrack) {
                         GlassCircleButton(
+                            forceDarkGlass = playerDarkGlass,
                             onClick = {
                                 mediaMetadata.let { meta ->
                                     when (download?.state) {
@@ -2327,6 +2334,7 @@ fun BottomSheetPlayer(
                         Spacer(modifier = Modifier.size(12.dp))
                     }
                     GlassCircleButton(
+                        forceDarkGlass = playerDarkGlass,
                         onClick = {
                             menuState.show {
                                 OldPlayerMenu(
@@ -2356,6 +2364,7 @@ fun BottomSheetPlayer(
                     if (showInlineLyrics) {
                         Spacer(modifier = Modifier.size(12.dp))
                         GlassCircleButton(
+                            forceDarkGlass = playerDarkGlass,
                             onClick = {
                                 if (hasActiveTranslations) {
                                     currentLyrics?.let { lyrics ->
@@ -2391,6 +2400,7 @@ fun BottomSheetPlayer(
                         if (showLyrics) {
                             val currentLyrics by playerConnection.currentLyrics.collectAsStateWithLifecycle(initialValue =null)
                             GlassCircleButton(
+                                forceDarkGlass = playerDarkGlass,
                                 onClick = {
                                     menuState.show {
                                         com.convx.music.ui.menu.LyricsMenu(
@@ -2418,6 +2428,7 @@ fun BottomSheetPlayer(
                             }
                         } else {
                             GlassCircleButton(
+                                forceDarkGlass = playerDarkGlass,
                                 onClick = playerConnection::toggleLike,
                             ) {
                                 PlayerGlyph(

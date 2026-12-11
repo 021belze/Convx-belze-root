@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -282,6 +283,7 @@ fun CastRoutesPopoverContent(
         } else null
     }
 
+    val fg = LocalContentColor.current
     Column(modifier = Modifier.fillMaxWidth()) {
         if (onBack != null) {
             PopoverSubpageHeader(
@@ -293,7 +295,7 @@ fun CastRoutesPopoverContent(
                 text = stringResource(R.string.popover_cast_to_device),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White.copy(alpha = 0.65f),
+                color = fg.copy(alpha = 0.65f),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
         }
@@ -306,7 +308,7 @@ fun CastRoutesPopoverContent(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 CircularProgressIndicator(
-                    color = Color.White,
+                    color = fg,
                     strokeWidth = 2.dp,
                     modifier = Modifier.size(18.dp),
                 )
@@ -327,7 +329,7 @@ fun CastRoutesPopoverContent(
                     Icon(
                         painter = painterResource(R.drawable.check),
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = fg,
                         modifier = Modifier.size(18.dp),
                     )
                 },
@@ -340,7 +342,7 @@ fun CastRoutesPopoverContent(
             Text(
                 text = stringResource(R.string.popover_no_cast_devices),
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.65f),
+                color = fg.copy(alpha = 0.65f),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             )
         } else {

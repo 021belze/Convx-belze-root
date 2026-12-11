@@ -105,6 +105,69 @@ data class GlassEffectConfig(
         surfaceOpacity = sidePanelSurfaceOpacity,
         textColor = sidePanelTextColor,
     )
+
+    /**
+     * Adapts this config for controls sitting over the Player/Lyrics/Queue backdrop so
+     * Light Theme never paints them white (`#FAFAFA`) over dark album artwork.
+     */
+    fun forPlayerSurface(darkBackdrop: Boolean): GlassEffectConfig = if (darkBackdrop) {
+        copy(
+            surfaceTintColor = Color(0xFF1C1C20),
+            surfaceOpacity = surfaceOpacity.coerceIn(0.22f, 0.38f),
+            textColor = Color.White,
+        )
+    } else {
+        copy(
+            surfaceTintColor = Color(0xFFF5F5F7),
+            surfaceOpacity = surfaceOpacity.coerceIn(0.35f, 0.52f),
+            textColor = Color(0xFF1C1C1E),
+        )
+    }
+
+    /**
+     * Shared config resolver for Mini Popups (`PlayerPopoverOverlay`) and Large Popups
+     * (`OverlayMenu`): preserves user blur/vibrancy/lens/chromatic/custom tint while mapping
+     * opacity into a single clear, readable glass layer (`0.28f..0.68f`, zero double-tint).
+     */
+    fun forPopupSurface(isLight: Boolean): GlassEffectConfig {
+        val resolvedTint = if (surfaceTintColor.isSpecified) {
+            surfaceTintColor
+        } else if (isLight) {
+            Color(0xFFF5F5F7)
+        } else {
+            Color(0xFF18181A)
+        }
+        val mappedOpacity = (0.28f + surfaceOpacity.coerceIn(0f, 1f) * 0.40f).coerceIn(0.28f, 0.68f)
+        return copy(
+            surfaceTintColor = resolvedTint,
+            surfaceOpacity = mappedOpacity,
+        )
+    }
+
+    /**
+     * Proportionally scales a compact capsule's lens height/amount (Switch thumb, NavBar/SideBar puck)
+     * from user [lensHeight]/[lensAmount] sliders with safe clamps so tiny capsules never distort.
+     */
+    fun scaledLensDp(
+        baseHeightDp: Float,
+        baseAmountDp: Float,
+        minFactor: Float = 0.45f,
+        maxFactor: Float = 1.65f,
+    ): Pair<Float, Float> {
+        val hFactor = (lensHeight / 0.4f).coerceIn(minFactor, maxFactor)
+        val aFactor = (lensAmount / 0.6f).coerceIn(minFactor, maxFactor)
+        return (baseHeightDp * hFactor) to (baseAmountDp * aFactor)
+    }
+
+    /**
+     * Proportionally scales a compact component's blur radius from user [blurRadius] slider
+     * (default 2f dp) with safe bounds so small glass pills remain crisp and responsive.
+     */
+    fun scaledCompactBlurDp(
+        baseBlurDp: Float,
+        minDp: Float = 0f,
+        maxDp: Float = 16f,
+    ): Float = (baseBlurDp * (blurRadius / 2f).coerceIn(0f, 2.5f)).coerceIn(minDp, maxDp)
     /**
      * Whether the glass effect should be rendered for [component], taking the master
      * switch and the per-component switch into account.

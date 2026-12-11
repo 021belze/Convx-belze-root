@@ -412,8 +412,14 @@ fun FloatingMiniPlayer(
                 ) {
                     AnimatedVisibility(
                         visible = !isInline && miniPlayerWaveform,
-                        enter = fadeIn(tween(135, delayMillis = 85, easing = LinearOutSlowInEasing)),
-                        exit = if (PlayerMorph.active) ExitTransition.None else fadeOut(tween(65, easing = FastOutLinearInEasing)),
+                        enter = fadeIn(tween(150, delayMillis = 60, easing = LinearOutSlowInEasing)) +
+                            expandHorizontally(tween(240, easing = FluidMotion.Travel)),
+                        exit = if (PlayerMorph.active) {
+                            ExitTransition.None
+                        } else {
+                            fadeOut(tween(80, easing = FastOutLinearInEasing)) +
+                                shrinkHorizontally(tween(180, easing = FluidMotion.Travel))
+                        },
                     ) {
                         val playbackFraction = rememberPlaybackFraction(
                             player = playerConnection.player,
@@ -468,8 +474,14 @@ fun FloatingMiniPlayer(
 
                     AnimatedVisibility(
                         visible = !isInline,
-                        enter = fadeIn(tween(135, delayMillis = 85, easing = LinearOutSlowInEasing)),
-                        exit = if (PlayerMorph.active) ExitTransition.None else fadeOut(tween(65, easing = FastOutLinearInEasing)),
+                        enter = fadeIn(tween(150, delayMillis = 60, easing = LinearOutSlowInEasing)) +
+                            expandHorizontally(tween(240, easing = FluidMotion.Travel)),
+                        exit = if (PlayerMorph.active) {
+                            ExitTransition.None
+                        } else {
+                            fadeOut(tween(80, easing = FastOutLinearInEasing)) +
+                                shrinkHorizontally(tween(180, easing = FluidMotion.Travel))
+                        },
                     ) {
                         IconButton(
                             onClick = { playerConnection.seekToNext() },

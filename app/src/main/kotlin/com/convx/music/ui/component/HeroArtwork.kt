@@ -531,12 +531,21 @@ fun HeroBackground(
                     )
                 }
                 if (!isDarkTheme) {
-                    // Light Mode frost scrim so dark foreground text stays legible even
-                    // over dark or high-contrast album artwork.
+                    // Light Mode progressive frost wash: softens the upper artwork while
+                    // seamlessly dissolving into `effectiveTint` by ~62% height so there is
+                    // never a visible horizontal cut or double-background overlap band.
+                    val lightWashBrush = remember(effectiveTint, blurArtwork) {
+                        Brush.verticalGradient(
+                            0f to effectiveTint.copy(alpha = if (blurArtwork) 0.58f else 0.45f),
+                            0.38f to effectiveTint.copy(alpha = 0.85f),
+                            0.62f to effectiveTint,
+                            1f to effectiveTint,
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(effectiveTint.copy(alpha = if (blurArtwork) 0.72f else 0.62f))
+                            .background(lightWashBrush)
                     )
                 }
             }
@@ -545,15 +554,16 @@ fun HeroBackground(
             }
         }
         if (bottomGradient) {
+            val bottomBrush = remember(primaryColor, isDarkTheme) {
+                Brush.verticalGradient(
+                    0.55f to Color.Transparent,
+                    1f to primaryColor.copy(alpha = if (isDarkTheme) 0.55f else 0.06f),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.55f to Color.Transparent,
-                            1f to primaryColor.copy(alpha = if (isDarkTheme) 0.55f else 0.14f),
-                        ),
-                    ),
+                    .background(bottomBrush),
             )
         }
         content()

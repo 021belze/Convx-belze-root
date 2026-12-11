@@ -134,6 +134,7 @@ import com.convx.music.ui.component.ListScrollRail
 import com.convx.music.ui.component.AnimatedPlayPauseIcon
 import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.GlassMorphSearchPill
+import com.convx.music.ui.component.GlassMorphSearchTopBar
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.rememberChromeScrimProgress
 import com.convx.music.ui.component.IconButton
@@ -283,11 +284,6 @@ fun OnlinePlaylistScreen(
     }
 
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(isSearching, inSelectMode) {
-        if (isSearching && !inSelectMode) {
-            runCatching { focusRequester.requestFocus() }
-        }
-    }
 
     LaunchedEffect(filteredSongs) {
         selection.fastForEachReversed { songId ->
@@ -708,7 +704,20 @@ fun OnlinePlaylistScreen(
                     }
                 }
             } else {
-                if (!isSearching) {
+                GlassMorphSearchTopBar(
+                    isSearching = isSearching,
+                    searchPill = {
+                        GlassMorphSearchPill(
+                            expanded = isSearching,
+                            query = query,
+                            onQueryChange = { query = it },
+                            onExpandedChange = { isSearching = it },
+                            focusRequester = focusRequester,
+                            contentColorOverride = chromeContentColor,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                ) {
                     GlassCircleButton(
                         onClick = { navController.navigateUp() },
                         onLongClick = { navController.backToMain() },
@@ -739,16 +748,6 @@ fun OnlinePlaylistScreen(
                         }
                     }
                 }
-
-                GlassMorphSearchPill(
-                    expanded = isSearching,
-                    query = query,
-                    onQueryChange = { query = it },
-                    onExpandedChange = { isSearching = it },
-                    focusRequester = focusRequester,
-                    contentColorOverride = chromeContentColor,
-                    modifier = if (isSearching) Modifier.weight(1f) else Modifier,
-                )
             }
         }
         }

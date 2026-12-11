@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -58,7 +57,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -67,12 +65,13 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.Constraints
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -80,8 +79,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.convx.music.R
@@ -125,6 +122,7 @@ internal fun calculatePopoverPlacement(
     insetTopPx: Int = 0,
     insetRightPx: Int = 0,
     insetBottomPx: Int = 0,
+    preferCenterBalance: Boolean = false,
 ): PopoverPlacement {
     val safeW = popupWidthPx.coerceAtLeast(1)
     val safeH = popupHeightPx.coerceAtLeast(1)
@@ -145,12 +143,18 @@ internal fun calculatePopoverPlacement(
         (insetLeftPx + (innerWidth - safeW) / 2).coerceAtLeast(0)
     } else {
         val maxX = safeRight - safeW
-        val desiredX = if (anchorCenterX > viewportWidthPx * 0.55f) {
+        val rawDesiredX = if (anchorCenterX > viewportWidthPx * 0.55f) {
             anchor.right - safeW
         } else if (anchorCenterX < viewportWidthPx * 0.45f) {
             anchor.left
         } else {
             anchorCenterX - safeW / 2f
+        }
+        val desiredX = if (preferCenterBalance) {
+            val viewportCenterX = safeLeft + (availW - safeW) / 2f
+            lerp(rawDesiredX, viewportCenterX, 0.30f)
+        } else {
+            rawDesiredX
         }
         desiredX.roundToInt().coerceIn(safeLeft, maxX)
     }
@@ -162,14 +166,20 @@ internal fun calculatePopoverPlacement(
         safeTop
     } else {
         val maxY = safeBottom - safeH
-        val preferBelow = when {
-            relY <= 0.45f -> true
-            relY >= 0.65f -> false
-            spaceAbove >= safeH -> false
-            spaceBelow >= safeH -> true
-            else -> spaceBelow > spaceAbove
+        val desiredY = if (preferCenterBalance) {
+            val viewportCenterY = safeTop + (availH - safeH) / 2f
+            val anchorCenteredY = (anchorCenterY - safeH / 2f).coerceIn(safeTop.toFloat(), maxY.toFloat())
+            lerp(viewportCenterY, anchorCenteredY, 0.35f)
+        } else {
+            val preferBelow = when {
+                relY <= 0.45f -> true
+                relY >= 0.65f -> false
+                spaceAbove >= safeH -> false
+                spaceBelow >= safeH -> true
+                else -> spaceBelow > spaceAbove
+            }
+            if (preferBelow) anchor.bottom + gapPx else anchor.top - gapPx - safeH
         }
-        val desiredY = if (preferBelow) anchor.bottom + gapPx else anchor.top - gapPx - safeH
         desiredY.roundToInt().coerceIn(safeTop, maxY)
     }
 
@@ -195,6 +205,8 @@ class PlayerPopoverHostState {
         private set
     internal var anchor by mutableStateOf(PopoverAnchorRect(0f, 0f, 0f, 0f))
         private set
+    internal var preferCenterBalance by mutableStateOf(false)
+        private set
     private val pages = mutableStateListOf<PopoverPageEntry>()
     private var nextPageId = 0
     internal var pageIndex by mutableIntStateOf(0)
@@ -213,9 +225,11 @@ class PlayerPopoverHostState {
 
     fun show(
         anchor: PopoverAnchorRect,
+        preferCenterBalance: Boolean = false,
         content: @Composable (dismiss: () -> Unit) -> Unit,
     ) {
         this.anchor = anchor
+        this.preferCenterBalance = preferCenterBalance
         pages.clear()
         pages.add(PopoverPageEntry(++nextPageId, content))
         navDirection = 1
@@ -249,6 +263,7 @@ class PlayerPopoverHostState {
         if (!isVisible) {
             pages.clear()
             pageIndex = 0
+            preferCenterBalance = false
         }
     }
 }
@@ -380,7 +395,7 @@ internal fun Modifier.glassPopupSurface(
 ): Modifier {
     val palette = GlassPopupSurfaceDefaults.palette(isLight)
     val tunedConfig = remember(glassConfig, isLight) {
-        GlassPopupSurfaceDefaults.glassConfigFor(glassConfig, isLight)
+        glassConfig.forPopupSurface(isLight)
     }
     val rimBrush = if (isLight) GlassPopupSurfaceDefaults.LightRimBrush else GlassPopupSurfaceDefaults.RimBrush
     val surface = if (useGlass) {
@@ -390,9 +405,8 @@ internal fun Modifier.glassPopupSurface(
                 config = tunedConfig,
                 shape = shape,
                 highlightAlpha = if (isLight) 0.45f else 0.34f,
-                backdropScale = 0.75f,
+                backdropScale = 0.85f,
             )
-            .background(palette.surfaceTint.copy(alpha = palette.glassOverlayAlpha), shape)
     } else {
         this
             .shadow(elevation = 16.dp, shape = shape, clip = false)
@@ -504,15 +518,9 @@ fun PlayerPopoverOverlay(
         val safeHeightDp = with(density) {
             (viewportHeightPx - localInsetTopPx - insetBottomPx - marginPx * 2).coerceAtLeast(0).toDp()
         }.coerceAtLeast(120.dp)
-        val popupWidthDp: Dp = 264.dp.coerceAtMost(safeWidthDp)
+        val popupWidthDp: Dp = 276.dp.coerceAtMost(safeWidthDp)
         val minPopupHeightDp: Dp = minOf(180.dp, safeHeightDp)
-        val maxPopupHeightDp: Dp = (safeHeightDp * 0.56f).coerceIn(minPopupHeightDp, safeHeightDp)
-
-        var measuredSize by remember(state.anchor) { mutableStateOf(IntSize.Zero) }
-        val fallbackWidthPx = with(density) { popupWidthDp.roundToPx() }
-        val fallbackHeightPx = with(density) { 300.dp.roundToPx() }
-        val effectiveW = if (measuredSize.width > 0) measuredSize.width else fallbackWidthPx
-        val effectiveH = if (measuredSize.height > 0) measuredSize.height else fallbackHeightPx
+        val maxPopupHeightDp: Dp = (safeHeightDp * 0.84f).coerceIn(minPopupHeightDp, safeHeightDp)
 
         val localAnchor = remember(state.anchor, overlayOrigin) {
             PopoverAnchorRect(
@@ -522,33 +530,13 @@ fun PlayerPopoverOverlay(
                 bottom = state.anchor.bottom - overlayOrigin.y,
             )
         }
-        val placement = remember(
-            localAnchor,
-            effectiveW,
-            effectiveH,
-            viewportWidthPx,
-            viewportHeightPx,
-            localInsetLeftPx,
-            localInsetTopPx,
-            insetRightPx,
-            insetBottomPx,
-        ) {
-            calculatePopoverPlacement(
-                anchor = localAnchor,
-                popupWidthPx = effectiveW,
-                popupHeightPx = effectiveH,
-                viewportWidthPx = viewportWidthPx,
-                viewportHeightPx = viewportHeightPx,
-                marginPx = marginPx,
-                gapPx = gapPx,
-                insetLeftPx = localInsetLeftPx,
-                insetTopPx = localInsetTopPx,
-                insetRightPx = insetRightPx,
-                insetBottomPx = insetBottomPx,
-            )
-        }
 
-        val isLightPopup = forceLightGlass || (!forceDarkGlass && MaterialTheme.colorScheme.background.luminance() > 0.5f)
+        val baseIsLight = forceLightGlass || (!forceDarkGlass && MaterialTheme.colorScheme.background.luminance() > 0.5f)
+        val isLightPopup = if (useGlass && glassConfig.surfaceTintColor.isSpecified) {
+            glassConfig.surfaceTintColor.luminance() > 0.5f
+        } else {
+            baseIsLight
+        }
         val popupPalette = GlassPopupSurfaceDefaults.palette(isLightPopup)
 
         // Tap-outside light scrim
@@ -568,25 +556,101 @@ fun PlayerPopoverOverlay(
         )
 
         val hasValidAnchor = state.anchor.right > state.anchor.left && state.anchor.bottom > state.anchor.top
+        val travelPx = with(density) { 20.dp.toPx() }
+        val popupWidthPx = with(density) { popupWidthDp.roundToPx() }
+        val maxPopupHeightPx = with(density) { maxPopupHeightDp.roundToPx() }
 
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(placement.offsetX, placement.offsetY) }
-                .onSizeChanged { newSize ->
-                    if (state.isVisible &&
-                        (kotlin.math.abs(newSize.width - measuredSize.width) > 2 ||
-                            kotlin.math.abs(newSize.height - measuredSize.height) > 2)
-                    ) {
-                        measuredSize = newSize
+        // Single-pass Layout: measures the popup card first so placement & transformOrigin
+        // are exact on frame 1 (zero frame-1 -> frame-2 jump) and follow subpage resizes cleanly.
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                Box(
+                    modifier = Modifier
+                        .width(popupWidthDp)
+                        .heightIn(max = maxPopupHeightDp)
+                        .glassPopupSurface(
+                            shape = PopoverCardShape,
+                            useGlass = useGlass,
+                            glassConfig = glassConfig,
+                            isLight = isLightPopup,
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {},
+                        )
+                ) {
+                    ProvideGlassPopupTheme(isLight = isLightPopup) {
+                        CompositionLocalProvider(
+                            LocalGlassPopupSurface provides true,
+                            LocalGlassPopupIsLight provides isLightPopup,
+                            LocalDialogDarkGlass provides !isLightPopup,
+                            LocalContentColor provides popupPalette.contentColor,
+                        ) {
+                            AnimatedContent(
+                                targetState = state.currentPageEntry,
+                                contentKey = { it?.id },
+                                transitionSpec = {
+                                    val forward = state.navDirection >= 0
+                                    (slideInHorizontally(animationSpec = tween(180, easing = FluidMotion.Travel)) { width ->
+                                        if (forward) width / 3 else -width / 3
+                                    } + fadeIn(tween(160, easing = FluidMotion.Travel))) togetherWith
+                                        (slideOutHorizontally(animationSpec = tween(140, easing = FluidMotion.Travel)) { width ->
+                                            if (forward) -width / 3 else width / 3
+                                        } + fadeOut(tween(120, easing = FluidMotion.Travel)))
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer { alpha = contentAlphaAnim.value.coerceIn(0f, 1f) }
+                                    .animateContentSize(animationSpec = spring(dampingRatio = 0.64f, stiffness = 580f)),
+                                label = "PopoverSubpage",
+                            ) { pageEntry ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(vertical = 6.dp),
+                                ) {
+                                    pageEntry?.content?.invoke(state::dismiss)
+                                }
+                            }
+                        }
                     }
                 }
-                .graphicsLayer {
+            },
+        ) { measurables, layoutConstraints ->
+            val child = measurables.firstOrNull()
+                ?: return@Layout layout(layoutConstraints.maxWidth, layoutConstraints.maxHeight) {}
+            val placeable = child.measure(
+                Constraints(
+                    minWidth = popupWidthPx.coerceAtMost(layoutConstraints.maxWidth),
+                    maxWidth = popupWidthPx.coerceAtMost(layoutConstraints.maxWidth),
+                    minHeight = 0,
+                    maxHeight = maxPopupHeightPx.coerceAtMost(layoutConstraints.maxHeight),
+                )
+            )
+            val placement = calculatePopoverPlacement(
+                anchor = localAnchor,
+                popupWidthPx = placeable.width,
+                popupHeightPx = placeable.height,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                marginPx = marginPx,
+                gapPx = gapPx,
+                insetLeftPx = localInsetLeftPx,
+                insetTopPx = localInsetTopPx,
+                insetRightPx = insetRightPx,
+                insetBottomPx = insetBottomPx,
+                preferCenterBalance = state.preferCenterBalance,
+            )
+            layout(layoutConstraints.maxWidth, layoutConstraints.maxHeight) {
+                placeable.placeWithLayer(placement.offsetX, placement.offsetY) {
                     val p = expandAnim.value
                     if (hasValidAnchor) {
                         // Apple Liquid Glass anisotropic expand from the trigger's center.
                         scaleX = lerp(0.46f, 1f, p)
                         scaleY = lerp(0.38f, 1f, p)
-                        val travelPx = 20.dp.toPx()
                         translationX = lerp((placement.transformOriginX - 0.5f) * travelPx * 2f, 0f, p)
                         translationY = lerp((placement.transformOriginY - 0.5f) * travelPx * 2f, 0f, p)
                         transformOrigin = TransformOrigin(
@@ -599,55 +663,6 @@ fun PlayerPopoverOverlay(
                         transformOrigin = TransformOrigin(0.15f, 0.15f)
                     }
                     alpha = (p * 1.6f).coerceIn(0f, 1f)
-                }
-                .width(popupWidthDp)
-                .heightIn(max = maxPopupHeightDp)
-                .glassPopupSurface(
-                    shape = PopoverCardShape,
-                    useGlass = useGlass,
-                    glassConfig = glassConfig,
-                    isLight = isLightPopup,
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
-                )
-        ) {
-            ProvideGlassPopupTheme(isLight = isLightPopup) {
-                CompositionLocalProvider(
-                    LocalGlassPopupSurface provides true,
-                    LocalGlassPopupIsLight provides isLightPopup,
-                    LocalDialogDarkGlass provides !isLightPopup,
-                    LocalContentColor provides popupPalette.contentColor,
-                ) {
-                    AnimatedContent(
-                        targetState = state.currentPageEntry,
-                        contentKey = { it?.id },
-                        transitionSpec = {
-                            val forward = state.navDirection >= 0
-                            (slideInHorizontally(animationSpec = tween(180, easing = FluidMotion.Travel)) { width ->
-                                if (forward) width / 3 else -width / 3
-                            } + fadeIn(tween(160, easing = FluidMotion.Travel))) togetherWith
-                                (slideOutHorizontally(animationSpec = tween(140, easing = FluidMotion.Travel)) { width ->
-                                    if (forward) -width / 3 else width / 3
-                                } + fadeOut(tween(120, easing = FluidMotion.Travel)))
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer { alpha = contentAlphaAnim.value.coerceIn(0f, 1f) }
-                            .animateContentSize(animationSpec = spring(dampingRatio = 0.64f, stiffness = 580f)),
-                        label = "PopoverSubpage",
-                    ) { pageEntry ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(vertical = 8.dp),
-                        ) {
-                            pageEntry?.content?.invoke(state::dismiss)
-                        }
-                    }
                 }
             }
         }
@@ -755,7 +770,7 @@ fun PopoverDivider() {
     HorizontalDivider(
         color = palette.dividerColor,
         thickness = 0.6.dp,
-        modifier = Modifier.padding(vertical = 4.dp, horizontal = 14.dp),
+        modifier = Modifier.padding(vertical = 3.dp, horizontal = 14.dp),
     )
 }
 
@@ -778,7 +793,7 @@ fun PopoverMenuItem(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 9.dp),
     ) {
         if (leadingIcon != null) {
             Box(

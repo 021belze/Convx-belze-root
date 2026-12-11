@@ -117,6 +117,7 @@ import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.ExpandableText
 import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.GlassMorphSearchPill
+import com.convx.music.ui.component.GlassMorphSearchTopBar
 import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.rememberChromeScrimProgress
@@ -705,7 +706,20 @@ fun AutoPlaylistScreen(
                             }
                         }
                     } else {
-                        if (!isSearching) {
+                        GlassMorphSearchTopBar(
+                            isSearching = isSearching,
+                            searchPill = {
+                                GlassMorphSearchPill(
+                                    expanded = isSearching,
+                                    query = query,
+                                    onQueryChange = { query = it },
+                                    onExpandedChange = { isSearching = it },
+                                    focusRequester = focusRequester,
+                                    contentColorOverride = onTint,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            },
+                        ) {
                             GlassCircleButton(
                                 onClick = { navController.navigateUp() },
                                 onLongClick = { navController.backToMain() },
@@ -745,16 +759,6 @@ fun AutoPlaylistScreen(
                                 Spacer(Modifier.width(8.dp))
                             }
                         }
-
-                        GlassMorphSearchPill(
-                            expanded = isSearching,
-                            query = query,
-                            onQueryChange = { query = it },
-                            onExpandedChange = { isSearching = it },
-                            focusRequester = focusRequester,
-                            contentColorOverride = onTint,
-                            modifier = if (isSearching) Modifier.weight(1f) else Modifier,
-                        )
                     }
                 }
                 }

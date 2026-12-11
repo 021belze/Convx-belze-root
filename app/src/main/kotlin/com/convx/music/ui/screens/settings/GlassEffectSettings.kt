@@ -558,6 +558,7 @@ fun GlassEffectSettings(
                 Material3SettingsItem(
                     icon = painterResource(R.drawable.nav_bar),
                     title = { Text(stringResource(R.string.liquid_glass_nav_bar)) },
+                    description = { Text(stringResource(R.string.liquid_glass_nav_bar_desc)) },
                     trailingContent = {
                         Switch(
                             checked = navBarEnabled,
@@ -1184,8 +1185,17 @@ private fun GlassLivePreview(
             } else {
                 Color(0xFF4A4A4E)
             }
-            val solidSurface = MaterialTheme.colorScheme.surfaceContainerHigh
-            val previewContentColor = if (navBarEnabled) config.textColor else MaterialTheme.colorScheme.onSurface
+            val solidSurface = if (config.surfaceTintColor.isSpecified) {
+                config.surfaceTintColor.copy(alpha = 1f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            }
+            val previewContentColor = when {
+                navBarEnabled -> config.textColor
+                config.surfaceTintColor.isSpecified ->
+                    if (solidSurface.luminance() > 0.5f) Color.Black else Color.White
+                else -> MaterialTheme.colorScheme.onSurface
+            }
             val previewPuckColor = if (config.puckColor.isSpecified) {
                 config.puckColor
             } else if (isLight) {

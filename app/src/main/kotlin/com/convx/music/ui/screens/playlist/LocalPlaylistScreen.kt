@@ -161,6 +161,7 @@ import com.convx.music.ui.component.DefaultDialog
 import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.GlassMorphSearchPill
+import com.convx.music.ui.component.GlassMorphSearchTopBar
 import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.IconButton
@@ -276,11 +277,6 @@ fun LocalPlaylistScreen(
 
     val focusRequester = remember { FocusRequester() }
     var inSelectMode by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(isSearching, inSelectMode) {
-        if (isSearching && !inSelectMode) {
-            runCatching { focusRequester.requestFocus() }
-        }
-    }
     val selection = rememberSaveable(
         saver = listSaver<MutableList<Int>, Int>(
             save = { it.toList() },
@@ -1034,7 +1030,20 @@ fun LocalPlaylistScreen(
                     }
                 }
             } else {
-                if (!isSearching) {
+                GlassMorphSearchTopBar(
+                    isSearching = isSearching,
+                    searchPill = {
+                        GlassMorphSearchPill(
+                            expanded = isSearching,
+                            query = query,
+                            onQueryChange = { query = it },
+                            onExpandedChange = { isSearching = it },
+                            focusRequester = focusRequester,
+                            contentColorOverride = chromeContentColor,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                ) {
                     GlassCircleButton(
                         onClick = { navController.navigateUp() },
                         onLongClick = { navController.backToMain() },
@@ -1061,16 +1070,6 @@ fun LocalPlaylistScreen(
                         Spacer(Modifier.weight(1f))
                     }
                 }
-
-                GlassMorphSearchPill(
-                    expanded = isSearching,
-                    query = query,
-                    onQueryChange = { query = it },
-                    onExpandedChange = { isSearching = it },
-                    focusRequester = focusRequester,
-                    contentColorOverride = chromeContentColor,
-                    modifier = if (isSearching) Modifier.weight(1f) else Modifier,
-                )
             }
         }
         }

@@ -127,9 +127,9 @@ class Plan217ThemeAndMorphTest {
     // --- Track B (2.17-U2): GlassMorphSearchDefaults ---
 
     @Test
-    fun `GlassMorphSearchDefaults keeps consistent 48dp capsule morph dimensions`() {
-        assertEquals(48.dp, GlassMorphSearchDefaults.PillHeight)
-        assertEquals(48.dp, GlassMorphSearchDefaults.CollapsedSize)
+    fun `GlassMorphSearchDefaults keeps consistent 44dp capsule morph dimensions matching GlassCircleButton`() {
+        assertEquals(44.dp, GlassMorphSearchDefaults.PillHeight)
+        assertEquals(44.dp, GlassMorphSearchDefaults.CollapsedSize)
         assertEquals(0f, GlassMorphSearchDefaults.resolveSearchPillProgress(false), 0.001f)
         assertEquals(1f, GlassMorphSearchDefaults.resolveSearchPillProgress(true), 0.001f)
     }

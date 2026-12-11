@@ -317,7 +317,13 @@ fun AppFloatingSideBar(
                     Modifier
                 }
             )
-            .border(0.75.dp, navMaterial.islandRimColor, panelShape)
+            .then(
+                if (!useGlass) {
+                    Modifier.border(0.75.dp, navMaterial.islandRimColor, panelShape)
+                } else {
+                    Modifier
+                }
+            )
             .then(interactiveHighlight.modifier)
             .padding(vertical = 14.dp),
     ) {
@@ -533,9 +539,10 @@ private fun SideNavTabs(
                                 // than the frost around it.
                                 blur(glassConfig.sidePanelBlurRadius.dp.toPx() * puckScale)
                                 if (!plainBlur) {
+                                    val (lensH, lensA) = glassConfig.forSidePanel().scaledLensDp(32f, 28f)
                                     lens(
-                                        32f.dp.toPx() * puckScale,
-                                        28f.dp.toPx() * puckScale,
+                                        lensH.dp.toPx() * puckScale,
+                                        lensA.dp.toPx() * puckScale,
                                         chromaticAberration = glassConfig.chromaticAberration,
                                     )
                                 }
@@ -551,9 +558,7 @@ private fun SideNavTabs(
                             frozen = frozen,
                         )
                     } else {
-                        Modifier
-                            .background(puckWash.copy(alpha = puckRestAlpha), SideRowShape)
-                            .border(0.75.dp, puckRimColor, SideRowShape)
+                        Modifier.background(puckWash.copy(alpha = puckRestAlpha), SideRowShape)
                     }
                 )
         )
@@ -668,14 +673,12 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
         // global glass settings directly, same as the phone's docked
         // accessory. (forSidePanel() here was a bug: dialing the side panel
         // rail's glass was leaking into this pill too.)
-        Modifier
-            .liquidGlass(
-                config = glassConfig,
-                shape = pillShape,
-                highlightAlpha = 0.3f,
-                frozen = combinedFrozen,
-            )
-            .border(0.75.dp, pillMaterial.islandRimColor, pillShape)
+        Modifier.liquidGlass(
+            config = glassConfig,
+            shape = pillShape,
+            highlightAlpha = 0.3f,
+            frozen = combinedFrozen,
+        )
     } else {
         Modifier
             .clip(pillShape)

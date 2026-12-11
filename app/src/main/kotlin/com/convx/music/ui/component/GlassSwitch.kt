@@ -440,11 +440,13 @@ fun GlassSwitch(
                 shape = { capsuleShape },
                 effects = {
                     val p = pressAnim.value.coerceIn(0f, 1f)
-                    blur(6.dp.toPx() * (1f - p))
+                    val compactBlur = glassConfig.scaledCompactBlurDp(6f, minDp = 1.5f, maxDp = 14f)
+                    blur(compactBlur.dp.toPx() * (1f - p))
                     if (glassConfig.style != GlassStyle.BLUR) {
+                        val (lensH, lensA) = glassConfig.scaledLensDp(5f, 10f)
                         lens(
-                            refractionHeight = 5.dp.toPx() * p,
-                            refractionAmount = 10.dp.toPx() * p,
+                            refractionHeight = lensH.dp.toPx() * p,
+                            refractionAmount = lensA.dp.toPx() * p,
                             chromaticAberration = glassConfig.chromaticAberration,
                         )
                     }

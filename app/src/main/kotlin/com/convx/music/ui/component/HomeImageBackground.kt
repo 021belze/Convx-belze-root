@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -216,10 +217,11 @@ fun BoxScope.HomeImageBackground(
     )
     if (withGradient) {
         val primary = MaterialTheme.colorScheme.primary
-        val bottomBrush = remember(primary) {
+        val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+        val bottomBrush = remember(primary, isDarkTheme) {
             Brush.verticalGradient(
                 0.55f to Color.Transparent,
-                1f to primary.copy(alpha = 0.55f),
+                1f to primary.copy(alpha = if (isDarkTheme) 0.55f else 0.14f),
             )
         }
         Box(

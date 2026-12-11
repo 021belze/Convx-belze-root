@@ -1079,6 +1079,7 @@
     <string name="liquid_glass_player">Glass Pemutar</string>
     <string name="liquid_glass_mini_player">Glass Mini Pemutar</string>
     <string name="liquid_glass_nav_bar">Bilah Navigasi Kaca</string>
+    <string name="liquid_glass_nav_bar_desc">Matikan untuk bilah solid mengikuti tema/warna kustom sambil mempertahankan efek pill kaca</string>
     <string name="liquid_glass_side_panel">Panel Samping Kaca</string>
     <string name="liquid_glass_side_panel_desc">Efek kaca panel samping tablet, diatur terpisah dari bilah navigasi ponsel</string>
     <string name="liquid_glass_side_panel_overrides">Efek Panel Samping (menimpa pengaturan di atas)</string>

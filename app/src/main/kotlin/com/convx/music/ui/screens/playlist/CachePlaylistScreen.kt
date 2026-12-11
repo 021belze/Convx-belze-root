@@ -141,6 +141,7 @@ import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.material3.LocalContentColor
 import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.GlassMorphSearchPill
+import com.convx.music.ui.component.GlassMorphSearchTopBar
 import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.rememberChromeScrimProgress
@@ -612,7 +613,20 @@ fun CachePlaylistScreen(
                         }
                     }
                 } else {
-                    if (!isSearching) {
+                    GlassMorphSearchTopBar(
+                        isSearching = isSearching,
+                        searchPill = {
+                            GlassMorphSearchPill(
+                                expanded = isSearching,
+                                query = query,
+                                onQueryChange = { query = it },
+                                onExpandedChange = { isSearching = it },
+                                focusRequester = focusRequester,
+                                contentColorOverride = onTint,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
+                    ) {
                         GlassCircleButton(
                             onClick = { navController.navigateUp() },
                             onLongClick = { navController.backToMain() },
@@ -625,16 +639,6 @@ fun CachePlaylistScreen(
 
                         Spacer(Modifier.weight(1f))
                     }
-
-                    GlassMorphSearchPill(
-                        expanded = isSearching,
-                        query = query,
-                        onQueryChange = { query = it },
-                        onExpandedChange = { isSearching = it },
-                        focusRequester = focusRequester,
-                        contentColorOverride = onTint,
-                        modifier = if (isSearching) Modifier.weight(1f) else Modifier,
-                    )
                 }
             }
             }

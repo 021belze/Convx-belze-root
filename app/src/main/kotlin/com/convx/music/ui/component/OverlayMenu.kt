@@ -26,8 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
@@ -73,12 +72,16 @@ fun OverlayMenu(
     val maxHeight = (configuration.screenHeightDp - if (isLandscape) 16 else 32).dp
     val maxWidth = if (isLandscape) 740.dp else MenuMaxWidth
     val glassConfig = LocalGlassEffectConfig.current
-    val isLightPopup = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val popupPalette = GlassPopupSurfaceDefaults.palette(isLightPopup)
     val useGlass = isGlassAllowed() &&
         backdropCaptureAllowed &&
         glassConfig.style != GlassStyle.TRANSPARENT &&
         glassConfig.isEnabledFor(GlassComponent.NAV_BAR)
+    val isLightPopup = if (useGlass && glassConfig.surfaceTintColor.isSpecified) {
+        glassConfig.surfaceTintColor.luminance() > 0.5f
+    } else {
+        MaterialTheme.colorScheme.background.luminance() > 0.5f
+    }
+    val popupPalette = GlassPopupSurfaceDefaults.palette(isLightPopup)
     val cardShape = ContinuousRoundedRectangle(if (isLandscape) 24.dp else 28.dp)
     val expandOrigin = TransformOrigin(0.5f, if (isLandscape) 0.5f else 0.92f)
 
@@ -109,63 +112,60 @@ fun OverlayMenu(
         ) {
             BackHandler(onBack = ::dismiss)
 
-            // The scrim fades (above); the Large Glass Popup expands with Apple-style fluid motion.
-            AnimatedVisibility(
-                visible = state.isVisible,
-                enter = scaleIn(
-                    initialScale = 0.86f,
-                    transformOrigin = expandOrigin,
-                    animationSpec = spring(dampingRatio = 0.70f, stiffness = 520f),
-                ) + slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.74f, stiffness = 520f),
-                    initialOffsetY = { if (isLandscape) it / 14 else it / 8 },
-                ) + fadeIn(tween(durationMillis = 160, easing = FluidMotion.Travel)),
-                exit = scaleOut(
-                    targetScale = 0.90f,
-                    transformOrigin = expandOrigin,
-                    animationSpec = tween(durationMillis = 150, easing = FastOutLinearInEasing),
-                ) + fadeOut(tween(durationMillis = 140, easing = FastOutLinearInEasing)),
-            ) {
-                ProvideGlassPopupTheme(isLight = isLightPopup) {
-                    CompositionLocalProvider(
-                        LocalGlassPopupSurface provides true,
-                        LocalGlassPopupIsLight provides isLightPopup,
-                        LocalDialogDarkGlass provides !isLightPopup,
-                        LocalContentColor provides popupPalette.contentColor,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .windowInsetsPadding(
-                                    if (isLandscape) WindowInsets.systemBars
-                                    else WindowInsets.systemBars.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-                                )
-                                .imePadding()
-                                .padding(horizontal = if (isLandscape) 16.dp else 12.dp, vertical = if (isLandscape) 6.dp else 12.dp)
-                                .widthIn(max = maxWidth)
-                                .heightIn(max = maxHeight)
-                                .fillMaxWidth()
-                                .glassPopupSurface(
-                                    shape = cardShape,
-                                    useGlass = useGlass,
-                                    glassConfig = glassConfig,
-                                    isLight = isLightPopup,
-                                )
-                                // Swallows taps so a press on the menu itself does not reach the
-                                // scrim's dismiss handler underneath.
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = {},
-                                )
-                                // Deliberately NOT verticalScroll: the menus put a LazyColumn inside
-                                // this Column, and a lazy list measured inside a scrolling parent gets
-                                // an infinite height constraint and throws. The menus scroll
-                                // themselves; this Column only has to stay bounded, which the
-                                // fillMaxSize parent and heightIn guarantee.
-                                .padding(horizontal = if (isLandscape) 14.dp else 16.dp, vertical = if (isLandscape) 8.dp else 12.dp),
-                            content = { state.content(this) },
-                        )
-                    }
+            // The scrim fades (above); the Large Glass Popup expands with Apple-style fluid motion
+            // via animateEnterExit on the outer AnimatedVisibility scope (avoids nested AnimatedVisibility
+            // killing the opening scaleIn animation).
+            ProvideGlassPopupTheme(isLight = isLightPopup) {
+                CompositionLocalProvider(
+                    LocalGlassPopupSurface provides true,
+                    LocalGlassPopupIsLight provides isLightPopup,
+                    LocalDialogDarkGlass provides !isLightPopup,
+                    LocalContentColor provides popupPalette.contentColor,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .windowInsetsPadding(WindowInsets.systemBars)
+                            .imePadding()
+                            .padding(horizontal = if (isLandscape) 16.dp else 12.dp, vertical = if (isLandscape) 6.dp else 12.dp)
+                            .animateEnterExit(
+                                enter = scaleIn(
+                                    initialScale = 0.86f,
+                                    transformOrigin = expandOrigin,
+                                    animationSpec = spring(dampingRatio = 0.70f, stiffness = 520f),
+                                ) + slideInVertically(
+                                    animationSpec = spring(dampingRatio = 0.74f, stiffness = 520f),
+                                    initialOffsetY = { if (isLandscape) it / 14 else it / 8 },
+                                ) + fadeIn(tween(durationMillis = 160, easing = FluidMotion.Travel)),
+                                exit = scaleOut(
+                                    targetScale = 0.90f,
+                                    transformOrigin = expandOrigin,
+                                    animationSpec = tween(durationMillis = 150, easing = FastOutLinearInEasing),
+                                ) + fadeOut(tween(durationMillis = 140, easing = FastOutLinearInEasing)),
+                            )
+                            .widthIn(max = maxWidth)
+                            .heightIn(max = maxHeight)
+                            .fillMaxWidth()
+                            .glassPopupSurface(
+                                shape = cardShape,
+                                useGlass = useGlass,
+                                glassConfig = glassConfig,
+                                isLight = isLightPopup,
+                            )
+                            // Swallows taps so a press on the menu itself does not reach the
+                            // scrim's dismiss handler underneath.
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {},
+                            )
+                            // Deliberately NOT verticalScroll: the menus put a LazyColumn inside
+                            // this Column, and a lazy list measured inside a scrolling parent gets
+                            // an infinite height constraint and throws. The menus scroll
+                            // themselves; this Column only has to stay bounded, which the
+                            // fillMaxSize parent and heightIn guarantee.
+                            .padding(horizontal = if (isLandscape) 14.dp else 16.dp, vertical = if (isLandscape) 8.dp else 12.dp),
+                        content = { state.content(this) },
+                    )
                 }
             }
         }

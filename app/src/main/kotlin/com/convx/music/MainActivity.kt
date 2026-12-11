@@ -2193,10 +2193,10 @@ class MainActivity : ComponentActivity() {
                                                     .background(
                                                         Brush.verticalGradient(
                                                             0f to Color.Transparent,
-                                                            0.35f to baseBg.copy(alpha = 0.15f),
-                                                            0.6f to baseBg.copy(alpha = 0.4f),
-                                                            0.85f to baseBg.copy(alpha = 0.7f),
-                                                            1f to baseBg,
+                                                            0.42f to baseBg.copy(alpha = 0.08f),
+                                                            0.72f to baseBg.copy(alpha = 0.24f),
+                                                            0.92f to baseBg.copy(alpha = 0.45f),
+                                                            1f to baseBg.copy(alpha = 0.68f),
                                                         )
                                                     )
                                             )
