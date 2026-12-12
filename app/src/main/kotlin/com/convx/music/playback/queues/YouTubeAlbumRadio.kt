@@ -28,7 +28,13 @@ class YouTubeAlbumRadio(
     private var firstTimeLoaded: Boolean = false
 
     override suspend fun getInitialStatus(): Queue.Status = withContext(IO) {
-        val albumSongs = YouTube.albumSongs(playlistId).getOrThrow()
+        val albumSongs = if (playlistId.startsWith("MPRE")) {
+            val page = YouTube.album(playlistId, withSongs = true).getOrThrow()
+            playlistId = page.album.playlistId
+            page.songs
+        } else {
+            YouTube.albumSongs(playlistId).getOrThrow()
+        }
         albumSongCount = albumSongs.size
         Queue.Status(
             title = albumSongs.firstOrNull()?.album?.name.orEmpty(),

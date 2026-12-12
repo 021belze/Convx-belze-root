@@ -18,7 +18,10 @@ import com.convx.music.utils.get
 import com.convx.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -40,14 +43,26 @@ constructor(
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
 
+    private var loadJob: Job? = null
+
     private suspend fun load() {
-        if (explorePage.value == null) {
-            _isLoading.value = true
-        }
+        val thisJob = currentCoroutineContext()[Job]
+        _isLoading.value = true
         _error.value = null
-        YouTube
-            .explore()
-            .onSuccess { page ->
+        try {
+            val exploreResult = YouTube.explore()
+            exploreResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            val basePage = exploreResult.getOrNull()
+            val rawAlbums = when {
+                basePage != null && basePage.newReleaseAlbums.isNotEmpty() -> basePage.newReleaseAlbums
+                else -> {
+                    val fallbackResult = YouTube.newReleaseAlbums()
+                    fallbackResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                    fallbackResult.getOrNull().orEmpty()
+                }
+            }
+
+            if (basePage != null || rawAlbums.isNotEmpty()) {
                 val artists: MutableMap<Int, String> = mutableMapOf()
                 val favouriteArtists: MutableMap<Int, String> = mutableMapOf()
                 database.allArtistsByPlayTime().first().let { list ->
@@ -60,28 +75,39 @@ constructor(
                         }
                     }
                 }
-                explorePage.value =
-                    page.copy(
-                        newReleaseAlbums =
-                        page.newReleaseAlbums
-                            .sortedBy { album ->
-                                val artistIds = album.artists.orEmpty().mapNotNull { it.id }
-                                val firstArtistKey =
-                                    artistIds.firstNotNullOfOrNull { artistId ->
-                                        if (artistId in favouriteArtists.values) {
-                                            favouriteArtists.entries.firstOrNull { it.value == artistId }?.key
-                                        } else {
-                                            artists.entries.firstOrNull { it.value == artistId }?.key
-                                        }
-                                    } ?: Int.MAX_VALUE
-                                firstArtistKey
-                            }.filterExplicit(context.dataStore.get(HideExplicitKey, false)),
-                    )
-            }.onFailure {
-                _error.value = it.message ?: "Failed to load explore"
-                reportException(it)
+                val sortedAlbums = rawAlbums
+                    .distinctBy { it.id }
+                    .sortedBy { album ->
+                        val artistIds = album.artists.orEmpty().mapNotNull { it.id }
+                        val firstArtistKey =
+                            artistIds.firstNotNullOfOrNull { artistId ->
+                                if (artistId in favouriteArtists.values) {
+                                    favouriteArtists.entries.firstOrNull { it.value == artistId }?.key
+                                } else {
+                                    artists.entries.firstOrNull { it.value == artistId }?.key
+                                }
+                            } ?: Int.MAX_VALUE
+                        firstArtistKey
+                    }.filterExplicit(context.dataStore.get(HideExplicitKey, false))
+                explorePage.value = (basePage ?: ExplorePage(
+                    newReleaseAlbums = emptyList(),
+                    moodAndGenres = emptyList(),
+                )).copy(newReleaseAlbums = sortedAlbums)
+            } else {
+                val failure = exploreResult.exceptionOrNull()
+                _error.value = failure?.message ?: "Failed to load explore"
+                if (failure != null) reportException(failure)
             }
-        _isLoading.value = false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            _error.value = t.message ?: "Failed to load explore"
+            reportException(t)
+        } finally {
+            if (loadJob === thisJob) {
+                _isLoading.value = false
+            }
+        }
     }
 
     init {
@@ -90,7 +116,8 @@ constructor(
 
     /** Re-fetches the explore page. Bound to the pull-to-refresh gesture. */
     fun refresh() {
-        viewModelScope.launch(Dispatchers.IO) {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
             load()
         }
     }

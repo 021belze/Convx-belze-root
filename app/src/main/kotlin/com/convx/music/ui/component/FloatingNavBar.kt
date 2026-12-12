@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
@@ -86,6 +87,7 @@ import com.convx.music.ui.component.floatingtabbar.FloatingTabBarScrollConnectio
 import com.convx.music.ui.component.floatingtabbar.clipWhilePressed
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
 import com.convx.music.ui.theme.LocalAccentTextColor
+import com.convx.music.ui.theme.resolveAdaptiveCustomTextColor
 import com.convx.music.ui.utils.bounceClick
 import kotlinx.coroutines.delay
 
@@ -270,23 +272,25 @@ private fun AppFloatingNavBarChrome(
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val backgroundColor = if (useGlass) Color.Transparent else solidPillBackgroundColor
+    val navRefBg = if (useGlass) MaterialTheme.colorScheme.surface else solidPillBackgroundColor
+    val miniRefBg = if (useMiniPlayerGlass) MaterialTheme.colorScheme.surface else solidMiniPlayerBackgroundColor
     val solidPillTextColor = when {
-        appTextColorInt != 0 -> Color(appTextColorInt)
+        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, navRefBg.toArgb())
         useCustomSolidNavTint ->
-            if (solidPillBackgroundColor.luminance() > 0.5f) Color.Black else Color.White
+            if (solidPillBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
         pureBlack -> Color.White
         appBackgroundColorInt != 0 -> {
-            if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+            if (solidPillBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
         }
         else -> MaterialTheme.colorScheme.onSurface
     }
     val solidMiniPlayerTextColor = when {
-        appTextColorInt != 0 -> Color(appTextColorInt)
+        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, miniRefBg.toArgb())
         useCustomSolidMiniTint ->
-            if (solidMiniPlayerBackgroundColor.luminance() > 0.5f) Color.Black else Color.White
+            if (solidMiniPlayerBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
         pureBlack -> Color.White
         appBackgroundColorInt != 0 -> {
-            if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+            if (solidMiniPlayerBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
         }
         else -> MaterialTheme.colorScheme.onSurface
     }
@@ -306,6 +310,7 @@ private fun AppFloatingNavBarChrome(
             glassTextColor = glassConfig.textColor,
             pureBlack = pureBlack,
             appBackgroundColorInt = appBackgroundColorInt,
+            referenceBackgroundColor = navRefBg,
             fallback = MaterialTheme.colorScheme.onSurface,
         )
     }
@@ -627,12 +632,13 @@ private fun resolvedTabTextColor(
     glassTextColor: Color,
     pureBlack: Boolean,
     appBackgroundColorInt: Int,
+    referenceBackgroundColor: Color,
     fallback: Color,
 ): Color = when {
-    appTextColorInt != 0 -> Color(appTextColorInt)
+    appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, referenceBackgroundColor.toArgb())
     useGlass -> glassTextColor
     pureBlack -> Color.White
-    appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+    appBackgroundColorInt != 0 -> if (referenceBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
     else -> fallback
 }
 
@@ -665,6 +671,7 @@ fun NavBarSearchInputBar(
     }
     // On glass, take the adaptive glass content colour rather than a flat white —
     // the search field is the one piece of chrome the user is actively reading.
+    val searchRefBg = if (useGlass) MaterialTheme.colorScheme.surface else solidSearchBg
     val onTint = if (useCustomSolidSearchTint && appTextColorInt == 0) {
         if (solidSearchBg.luminance() > 0.5f) Color.Black else Color.White
     } else {
@@ -674,6 +681,7 @@ fun NavBarSearchInputBar(
             glassTextColor = glassConfig.textColor,
             pureBlack = pureBlack,
             appBackgroundColorInt = appBackgroundColorInt,
+            referenceBackgroundColor = searchRefBg,
             fallback = MaterialTheme.colorScheme.onSurface,
         )
     }

@@ -54,6 +54,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import com.convx.music.ui.theme.resolveAdaptiveCustomTextColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.painterResource
@@ -345,13 +347,14 @@ private fun GlassMorphSearchShell(
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
+    val refBg = if (useGlass) MaterialTheme.colorScheme.surface else solidBg
     val baseContentColor = when {
         contentColorOverride.isSpecified && useGlass -> contentColorOverride
-        appTextColorInt != 0 -> Color(appTextColorInt)
+        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, refBg.toArgb())
         useGlass -> glassConfig.textColor
-        useCustomSolidTint -> if (solidBg.luminance() > 0.5f) Color.Black else Color.White
+        useCustomSolidTint -> if (solidBg.luminance() > 0.30f) Color.Black else Color.White
         pureBlack -> Color.White
-        appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+        appBackgroundColorInt != 0 -> if (refBg.luminance() > 0.30f) Color.Black else Color.White
         else -> MaterialTheme.colorScheme.onSurface
     }
     val fallbackBgLum = when {

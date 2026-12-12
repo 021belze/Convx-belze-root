@@ -302,7 +302,10 @@ fun YouTubeAlbumMenu(
                                     onDismiss()
                                     album?.songs?.let { songs ->
                                         if (songs.isNotEmpty()) {
-                                            playerConnection.playQueue(YouTubeAlbumRadio(albumItem.playlistId))
+                                            val resolvedPlaylistId = album?.album?.playlistId
+                                                ?.takeIf { it.isNotBlank() && !it.startsWith("MPRE") }
+                                                ?: albumItem.playlistId
+                                            playerConnection.playQueue(YouTubeAlbumRadio(resolvedPlaylistId))
                                         }
                                     }
                                 }
@@ -323,7 +326,12 @@ fun YouTubeAlbumMenu(
                                     onDismiss()
                                     album?.songs?.let { songs ->
                                         if (songs.isNotEmpty()) {
-                                            playerConnection.service.getAutomix(albumItem.playlistId)
+                                            val resolvedPlaylistId = album?.album?.playlistId
+                                                ?.takeIf { it.isNotBlank() && !it.startsWith("MPRE") }
+                                                ?: albumItem.playlistId
+                                            if (!resolvedPlaylistId.startsWith("MPRE")) {
+                                                playerConnection.service.getAutomix(resolvedPlaylistId)
+                                            }
                                             playerConnection.playQueue(
                                                 com.convx.music.playback.queues.ListQueue(
                                                     title = albumItem.title,

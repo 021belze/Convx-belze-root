@@ -150,6 +150,9 @@ fun vivimusicTheme(
             } else {
                 androidx.compose.ui.graphics.lerp(bg, Color.White, 0.18f)
             }
+            val bgOutline = if (isBgLight) Color.Black.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.26f)
+            val bgOutlineVariant = if (isBgLight) Color.Black.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.14f)
+            val bgOnSurface = if (isBgLight) Color(0xFF1C1C1E) else Color.White
             withBlack.copy(
                 surface = bg,
                 background = bg,
@@ -159,14 +162,43 @@ fun vivimusicTheme(
                 surfaceContainerHigh = containerHigh,
                 surfaceContainerHighest = containerHighest,
                 surfaceVariant = containerHighest,
+                primaryContainer = containerHigh,
+                secondaryContainer = containerHigh,
+                tertiaryContainer = container,
+                outline = bgOutline,
+                outlineVariant = bgOutlineVariant,
+                surfaceTint = bg,
+                inverseSurface = bgOnSurface,
+                inverseOnSurface = bg,
             )
         } else withBlack
-        val withAccentText = withBg.accentText(themeColor, effectiveDark)
-        // Theme screen's explicit text color, when set and legible against the active background,
-        // replaces the accent-tinted text roles everywhere they're read from MaterialTheme.colorScheme.
-        val useCustomText = appTextColorInt != 0 &&
-            isReadableTextContrast(appTextColorInt, withBg.background.toArgb())
-        if (useCustomText) withAccentText.flatText(Color(appTextColorInt)) else withAccentText
+        // 1. Explicit custom text color: preserves the user's chosen hue (tuning only HSL
+        //    lightness if needed for 4.5:1 contrast) and adapts all M3 tokens via flatText.
+        // 2. Explicit custom background with default text: uses clean auto-contrast text on
+        //    the custom background (avoiding pink accent text leaking onto colored surfaces).
+        // 3. Default preset: keeps Convx's signature accent text.
+        when {
+            appTextColorInt != 0 -> {
+                val resolvedText = resolveAdaptiveCustomTextColor(
+                    textArgb = appTextColorInt,
+                    backgroundArgb = withBg.background.toArgb(),
+                )
+                withBg.flatText(resolvedText)
+            }
+            appBackgroundColorInt != 0 -> {
+                val defaultOnBg = if (withBg.background.luminance() > 0.30f) Color(0xFF1C1C1E) else Color.White
+                withBg.flatText(defaultOnBg)
+            }
+            else -> withBg.accentText(themeColor, effectiveDark)
+        }
+    }
+
+    val resolvedAccentTextColor = remember(colorScheme, appTextColorInt, appBackgroundColorInt, themeColor, effectiveDark) {
+        if (appTextColorInt != 0 || appBackgroundColorInt != 0) {
+            colorScheme.onSurface
+        } else {
+            accentTextColor(themeColor, effectiveDark)
+        }
     }
 
     val (selectedFont) = rememberPreference(SelectedFontKey, defaultValue = AppFont.SYSTEM.value)
@@ -188,14 +220,7 @@ fun vivimusicTheme(
         // when set, wins over the accent-derived one — this is what the shared
         // top bar (wordmark + every screen's title, including Settings) actually
         // reads, since it sits outside any screen's own theme scope.
-        LocalAccentTextColor provides (
-            if (appTextColorInt != 0 && isReadableTextContrast(appTextColorInt, colorScheme.background.toArgb())) {
-                Color(appTextColorInt)
-            } else {
-                val effectiveDark = if (appBackgroundColorInt != 0) Color(appBackgroundColorInt).luminance() <= 0.5f else darkTheme
-                accentTextColor(themeColor, effectiveDark)
-            }
-        ),
+        LocalAccentTextColor provides resolvedAccentTextColor,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
@@ -408,11 +433,10 @@ fun ColorScheme.accentText(accent: Color, dark: Boolean): ColorScheme {
  * picked color's own luminance rather than the theme's — a dark text color picked in
  * dark mode would otherwise leave black-on-dark button labels.
  */
-internal fun isReadableTextContrast(
-    textArgb: Int,
+internal fun colorContrastRatio(
+    foregroundArgb: Int,
     backgroundArgb: Int,
-    minRatio: Double = 2.0,
-): Boolean {
+): Double {
     fun linearize(channel: Int): Double {
         val c = (channel and 0xFF) / 255.0
         return if (c <= 0.03928) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
@@ -423,16 +447,121 @@ internal fun isReadableTextContrast(
         val b = linearize(argb)
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
-    val l1 = relLuminance(textArgb or 0xFF000000.toInt())
+    val l1 = relLuminance(foregroundArgb or 0xFF000000.toInt())
     val l2 = relLuminance(backgroundArgb or 0xFF000000.toInt())
-    val ratio = (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
-    return ratio >= minRatio
+    return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
+}
+
+internal fun isReadableTextContrast(
+    textArgb: Int,
+    backgroundArgb: Int,
+    minRatio: Double = 2.0,
+): Boolean = colorContrastRatio(textArgb, backgroundArgb) >= minRatio
+
+/**
+ * Resolves a user-picked custom text color against [backgroundArgb] while preserving the
+ * user's chosen hue: returns the exact color when contrast is already readable, or adjusts
+ * only HSL lightness away from the background until [minRatio] is reached so custom text
+ * never silently snaps back to the default accent pink.
+ */
+internal fun argbToHsl(argb: Int, outHsl: FloatArray) {
+    val r = ((argb ushr 16) and 0xFF) / 255f
+    val g = ((argb ushr 8) and 0xFF) / 255f
+    val b = (argb and 0xFF) / 255f
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val d = max - min
+    val l = (max + min) * 0.5f
+    val h: Float
+    val s: Float
+    if (d == 0f) {
+        h = 0f
+        s = 0f
+    } else {
+        s = d / (1f - kotlin.math.abs(2f * l - 1f))
+        h = when (max) {
+            r -> ((g - b) / d) % 6f
+            g -> (b - r) / d + 2f
+            else -> (r - g) / d + 4f
+        } * 60f
+    }
+    outHsl[0] = ((h % 360f) + 360f) % 360f
+    outHsl[1] = s.coerceIn(0f, 1f)
+    outHsl[2] = l.coerceIn(0f, 1f)
+}
+
+internal fun hslToArgb(hsl: FloatArray): Int {
+    val h = ((hsl[0] % 360f) + 360f) % 360f
+    val s = hsl[1].coerceIn(0f, 1f)
+    val l = hsl[2].coerceIn(0f, 1f)
+    val c = (1f - kotlin.math.abs(2f * l - 1f)) * s
+    val x = c * (1f - kotlin.math.abs((h / 60f) % 2f - 1f))
+    val m = l - c * 0.5f
+    val (rf, gf, bf) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    val r = ((rf + m) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    val g = ((gf + m) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    val b = ((bf + m) * 255f + 0.5f).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+internal fun resolveAdaptiveCustomTextColor(
+    textArgb: Int,
+    backgroundArgb: Int,
+    minRatio: Double = 4.5,
+): Color {
+    val opaqueText = textArgb or 0xFF000000.toInt()
+    val opaqueBg = backgroundArgb or 0xFF000000.toInt()
+    if (colorContrastRatio(opaqueText, opaqueBg) >= minRatio) {
+        return Color(opaqueText)
+    }
+
+    val baseHsl = FloatArray(3)
+    argbToHsl(opaqueText, baseHsl)
+
+    fun tuneToward(lighter: Boolean): Pair<Int, Double> {
+        val hsl = baseHsl.copyOf()
+        val targetL = if (lighter) 0.96f else 0.07f
+        val step = if (lighter) 0.035f else -0.035f
+        var bestArgb = hslToArgb(hsl)
+        var bestRatio = colorContrastRatio(bestArgb, opaqueBg)
+        repeat(28) {
+            if (bestRatio >= minRatio) return bestArgb to bestRatio
+            hsl[2] = if (lighter) {
+                (hsl[2] + step).coerceAtMost(targetL)
+            } else {
+                (hsl[2] + step).coerceAtLeast(targetL)
+            }
+            val candidate = hslToArgb(hsl)
+            val ratio = colorContrastRatio(candidate, opaqueBg)
+            if (ratio > bestRatio) {
+                bestArgb = candidate
+                bestRatio = ratio
+            }
+            if (hsl[2] == targetL) return bestArgb to bestRatio
+        }
+        return bestArgb to bestRatio
+    }
+
+    val preferLighter = Color(opaqueBg).luminance() <= 0.42f
+    val primary = tuneToward(lighter = preferLighter)
+    if (primary.second >= minRatio) return Color(primary.first)
+
+    val alternate = tuneToward(lighter = !preferLighter)
+    val winner = if (alternate.second > primary.second) alternate else primary
+    return Color(winner.first)
 }
 
 fun ColorScheme.flatText(color: Color) = copy(
     onSurface = color,
     onBackground = color,
-    onSurfaceVariant = color.copy(alpha = 0.68f),
+    onSurfaceVariant = color.copy(alpha = 0.78f),
     onSecondaryContainer = color.copy(alpha = 0.80f),
     onTertiaryContainer = color.copy(alpha = 0.80f),
     onPrimaryContainer = color,
@@ -440,6 +569,15 @@ fun ColorScheme.flatText(color: Color) = copy(
     secondary = color.copy(alpha = 0.72f),
     primary = color,
     onPrimary = if (color.luminance() > 0.5f) Color.Black else Color.White,
+    primaryContainer = androidx.compose.ui.graphics.lerp(surfaceContainerHigh, color, 0.18f),
+    secondaryContainer = androidx.compose.ui.graphics.lerp(surfaceContainerHigh, color, 0.14f),
+    tertiary = color.copy(alpha = 0.84f),
+    onTertiary = if (color.luminance() > 0.5f) Color.Black else Color.White,
+    tertiaryContainer = androidx.compose.ui.graphics.lerp(surfaceContainer, color, 0.14f),
+    inversePrimary = color,
+    outline = color.copy(alpha = 0.34f),
+    outlineVariant = color.copy(alpha = 0.16f),
+    surfaceTint = color,
 )
 
 fun ColorScheme.pureBlack(apply: Boolean) =

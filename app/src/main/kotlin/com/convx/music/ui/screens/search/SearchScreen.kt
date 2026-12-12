@@ -6,6 +6,9 @@
 package com.convx.music.ui.screens.search
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +33,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -39,6 +43,7 @@ import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -98,7 +103,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.CircularWavyProgressIndicator
-import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.layout.PaddingValues
@@ -109,9 +113,6 @@ import com.convx.music.ui.component.LargeScreenTitle
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.YouTubeGridItem
 import com.convx.music.ui.menu.YouTubeAlbumMenu
-import com.convx.music.constants.GridThumbnailHeight
-import com.convx.music.constants.GridItemsSizeKey
-import com.convx.music.constants.GridItemSize
 import com.convx.music.ui.component.HeroBackground
 import com.convx.music.ui.component.HomeImageBackground
 import com.convx.music.ui.component.rememberAppBackgroundColor
@@ -419,6 +420,7 @@ fun ExploreTabContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AlbumsTabContent(
     navController: NavController,
@@ -434,56 +436,96 @@ fun AlbumsTabContent(
     val coroutineScope = rememberCoroutineScope()
     
     val explorePage by viewModel.explorePage.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val error by viewModel.error.collectAsState()
     val newReleaseAlbums = explorePage?.newReleaseAlbums
 
-    val gridItemSize by rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
-
-    if (newReleaseAlbums == null) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            CircularWavyProgressIndicator()
-        }
-    } else {
-        LazyVerticalGrid(
-            columns = rememberGridColumns(),
-            contentPadding = PaddingValues(
-                start = 12.dp,
-                top = 12.dp,
-                end = 12.dp,
-                bottom = 12.dp + contentPadding.calculateBottomPadding()
-            ),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(
-                items = newReleaseAlbums.distinctBy { it.id },
-                key = { it.id }
-            ) { album ->
-                YouTubeGridItem(
-                    item = album,
-                    isActive = mediaMetadata?.album?.id == album.id,
-                    isPlaying = isPlaying,
-                    coroutineScope = coroutineScope,
-                    fillMaxWidth = true,
+    PullToRefreshBox(
+        isRefreshing = isLoading && !newReleaseAlbums.isNullOrEmpty(),
+        onRefresh = viewModel::refresh,
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        when {
+            isLoading && newReleaseAlbums.isNullOrEmpty() -> {
+                Box(
                     modifier = Modifier
-                        .combinedBounceClick(
-                            onClick = {
-                                navController.navigate("album/${album.id}")
-                                onDismiss()
-                            },
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                menuState.show {
-                                    YouTubeAlbumMenu(
-                                        albumItem = album,
-                                        navController = navController,
-                                        onDismiss = menuState::dismiss,
-                                    )
-                                }
-                            },
+                        .fillMaxSize()
+                        .padding(bottom = contentPadding.calculateBottomPadding()),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularWavyProgressIndicator()
+                }
+            }
+            newReleaseAlbums.isNullOrEmpty() -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp)
+                        .padding(bottom = contentPadding.calculateBottomPadding()),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.album),
+                        contentDescription = null,
+                        tint = LocalContentColor.current.copy(alpha = 0.65f),
+                        modifier = Modifier.size(56.dp),
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = error ?: stringResource(R.string.search_albums_empty),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = LocalContentColor.current,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    FilledTonalButton(onClick = viewModel::retry) {
+                        Text(text = stringResource(R.string.retry))
+                    }
+                }
+            }
+            else -> {
+                LazyVerticalGrid(
+                    columns = rememberGridColumns(),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        top = 12.dp,
+                        end = 12.dp,
+                        bottom = 12.dp + contentPadding.calculateBottomPadding()
+                    ),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(
+                        items = newReleaseAlbums.distinctBy { it.id },
+                        key = { it.id }
+                    ) { album ->
+                        YouTubeGridItem(
+                            item = album,
+                            isActive = mediaMetadata?.album?.id == album.id,
+                            isPlaying = isPlaying,
+                            coroutineScope = coroutineScope,
+                            fillMaxWidth = true,
+                            modifier = Modifier
+                                .combinedBounceClick(
+                                    onClick = {
+                                        navController.navigate("album/${album.id}")
+                                        onDismiss()
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        menuState.show {
+                                            YouTubeAlbumMenu(
+                                                albumItem = album,
+                                                navController = navController,
+                                                onDismiss = menuState::dismiss,
+                                            )
+                                        }
+                                    },
+                                )
                         )
-                )
+                    }
+                }
             }
         }
     }

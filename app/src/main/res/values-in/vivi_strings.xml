@@ -652,7 +652,16 @@
     <string name="sync_completed_success">Berhasil menyinkronkan %1$d lagu</string>
     <string name="sync_completed_partial">Menyinkronkan %1$d dari %2$d lagu</string>
     <string name="app_background_text_color">Warna Latar Belakang &amp; Teks</string>
-    <string name="app_background_text_color_desc">Berlaku untuk latar belakang Beranda (saat tidak ada gambar kustom) dan bilah aplikasi saat Liquid Glass mati</string>
+    <string name="app_background_text_color_desc">Atur warna latar dan teks aplikasi — otomatis adaptif ke halaman, kartu, tombol, dan chip</string>
+    <string name="background_color_role_desc">Latar utama halaman, kartu &amp; permukaan solid</string>
+    <string name="text_color_role_desc">Judul, ikon, label &amp; aksen tombol</string>
+    <string name="theme_color_custom">Kustom</string>
+    <string name="theme_color_preset">Bawaan</string>
+    <string name="theme_color_auto_contrast">Kontras otomatis</string>
+    <string name="theme_mode_system">Sistem</string>
+    <string name="theme_mode_light">Terang</string>
+    <string name="theme_mode_dark">Gelap</string>
+    <string name="theme_mode_oled">OLED</string>
     <string name="save_album">Simpan</string>
     <string name="about_album">Tentang</string>
     <string name="about_playlist">Tentang</string>
@@ -1251,4 +1260,5 @@
     <string name="ai_modify_starting">Memulai modifikasi…</string>
     <string name="ai_modify_start">Mulai</string>
     <string name="ai_modify_processing">Memproses…</string>
+    <string name="search_albums_empty">Belum ada album rilis baru</string>
 </resources>

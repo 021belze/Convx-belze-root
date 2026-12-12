@@ -106,17 +106,42 @@ object SearchPage {
                 )
             }
             renderer.isAlbum -> {
+                val browseId = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null
+                val playlistId =
+                    renderer.overlay
+                        ?.musicItemThumbnailOverlayRenderer
+                        ?.content
+                        ?.musicPlayButtonRenderer
+                        ?.playNavigationEndpoint
+                        ?.anyWatchEndpoint
+                        ?.playlistId
+                        ?: renderer.menu?.menuRenderer?.items?.firstNotNullOfOrNull { item ->
+                            item.menuNavigationItemRenderer?.navigationEndpoint?.anyWatchEndpoint?.playlistId
+                                ?: item.menuServiceItemRenderer?.serviceEndpoint?.queueAddEndpoint?.queueTarget?.playlistId
+                        }
+                        ?: browseId
+                fun isPureYearSegment(segment: List<com.music.innertube.models.Run>): Boolean =
+                    segment.size == 1 && segment.firstOrNull()?.text?.trim()?.toIntOrNull() != null
+                val artistRuns = when {
+                    secondaryLine.size >= 3 -> secondaryLine[1]
+                    secondaryLine.size == 2 -> {
+                        if (isPureYearSegment(secondaryLine[1])) {
+                            secondaryLine[0].takeIf { runs ->
+                                runs.any { it.navigationEndpoint?.browseEndpoint != null }
+                            }.orEmpty()
+                        } else {
+                            secondaryLine[1]
+                        }
+                    }
+                    secondaryLine.size == 1 -> {
+                        val only = secondaryLine[0]
+                        if (isPureYearSegment(only)) emptyList() else only
+                    }
+                    else -> emptyList()
+                }
                 AlbumItem(
-                    browseId = renderer.navigationEndpoint?.browseEndpoint?.browseId ?: return null,
-                    playlistId =
-                        renderer.overlay
-                            ?.musicItemThumbnailOverlayRenderer
-                            ?.content
-                            ?.musicPlayButtonRenderer
-                            ?.playNavigationEndpoint
-                            ?.anyWatchEndpoint
-                            ?.playlistId
-                            ?: return null,
+                    browseId = browseId,
+                    playlistId = playlistId,
                     title =
                         renderer.flexColumns
                             .firstOrNull()
@@ -126,18 +151,23 @@ object SearchPage {
                             ?.firstOrNull()
                             ?.text ?: return null,
                     artists =
-                        secondaryLine.getOrNull(1)?.oddElements()?.map {
+                        artistRuns.oddElements().map {
                             Artist(
                                 name = it.text,
                                 id = it.navigationEndpoint?.browseEndpoint?.browseId,
                             )
-                        } ?: return null,
+                        },
                     year =
                         secondaryLine
                             .getOrNull(2)
                             ?.firstOrNull()
                             ?.text
-                            ?.toIntOrNull(),
+                            ?.toIntOrNull()
+                            ?: secondaryLine
+                                .lastOrNull()
+                                ?.lastOrNull()
+                                ?.text
+                                ?.toIntOrNull(),
                     thumbnail = renderer.thumbnail?.musicThumbnailRenderer?.getThumbnailUrl() ?: return null,
                     explicit =
                         renderer.badges?.find {

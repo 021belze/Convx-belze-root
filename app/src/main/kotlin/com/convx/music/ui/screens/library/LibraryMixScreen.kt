@@ -207,7 +207,7 @@ fun LibraryMixScreen(
             rememberAppBackgroundColor(fallback)
         }
         libraryBackgroundMode == LibraryBackgroundMode.PLAIN -> MaterialTheme.colorScheme.background
-        else -> rememberHeroTint(heroUrl)
+        else -> rememberHeroTint(heroUrl, adaptToLightMode = true)
     }
     val onTint = AppleTokens.onColor(tint)
     val heroBackdrop = rememberLayerBackdrop()

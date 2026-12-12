@@ -56,7 +56,11 @@ data class AlbumItem(
     val description: String? = null,
 ) : YTItem() {
     override val shareLink: String
-        get() = "https://music.youtube.com/playlist?list=$playlistId"
+        get() = if (playlistId == browseId || playlistId.startsWith("MPRE")) {
+            "https://music.youtube.com/browse/$browseId"
+        } else {
+            "https://music.youtube.com/playlist?list=$playlistId"
+        }
 }
 
 data class PlaylistItem(

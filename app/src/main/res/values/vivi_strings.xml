@@ -84,7 +84,16 @@
     <string name="secondary_text_color">Secondary text color</string>
     <string name="background_color">Background color</string>
     <string name="app_background_text_color">Background &amp; Text Color</string>
-    <string name="app_background_text_color_desc">Applies to Home\'s background (when no custom image is set) and the app\'s chrome when Liquid Glass is off</string>
+    <string name="app_background_text_color_desc">Customize app canvas and text colors — adaptive across pages, cards, buttons, and chips</string>
+    <string name="background_color_role_desc">Main screen canvas, cards &amp; solid surfaces</string>
+    <string name="text_color_role_desc">Titles, icons, labels &amp; button accents</string>
+    <string name="theme_color_custom">Custom</string>
+    <string name="theme_color_preset">Convx Preset</string>
+    <string name="theme_color_auto_contrast">Auto-contrast</string>
+    <string name="theme_mode_system">System</string>
+    <string name="theme_mode_light">Light</string>
+    <string name="theme_mode_dark">Dark</string>
+    <string name="theme_mode_oled">OLED</string>
 
     <string name="added_to_play_next">Added to play next</string>
     <string name="added_to_queue">Added to the queue</string>
@@ -1377,4 +1386,5 @@
     <string name="ai_modify_starting">Starting modification…</string>
     <string name="ai_modify_start">Start</string>
     <string name="ai_modify_processing">Processing…</string>
+    <string name="search_albums_empty">No new release albums available</string>
 </resources>

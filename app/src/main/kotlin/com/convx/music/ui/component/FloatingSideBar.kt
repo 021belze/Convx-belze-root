@@ -67,7 +67,9 @@ import com.convx.music.constants.AppBackgroundColorKey
 import com.convx.music.constants.AppTextColorKey
 import com.convx.music.utils.rememberPreference
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.isSpecified
+import com.convx.music.ui.theme.resolveAdaptiveCustomTextColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -254,11 +256,12 @@ fun AppFloatingSideBar(
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val sidePanelConfig = glassConfig.forSidePanel()
+    val panelRefBg = if (useGlass) MaterialTheme.colorScheme.surface else backgroundColor
     val panelContentColor = when {
-        appTextColorInt != 0 -> Color(appTextColorInt)
+        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, panelRefBg.toArgb())
         useGlass -> sidePanelConfig.textColor
         pureBlack -> Color.White
-        appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+        appBackgroundColorInt != 0 -> if (panelRefBg.luminance() > 0.30f) Color.Black else Color.White
         else -> MaterialTheme.colorScheme.onSurface
     }
     val fallbackBgLum = when {
@@ -649,12 +652,13 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
         appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
         else -> MaterialTheme.colorScheme.surface.luminance()
     }
+    val pillRefBg = if (useGlass) MaterialTheme.colorScheme.surface else solidPillBackground
     val pillContentColor = when {
-        appTextColorInt != 0 -> Color(appTextColorInt)
+        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, pillRefBg.toArgb())
         useGlass -> glassConfig.textColor
         pureBlack -> Color.White
         appBackgroundColorInt != 0 ->
-            if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+            if (pillRefBg.luminance() > 0.30f) Color.Black else Color.White
         else -> MaterialTheme.colorScheme.onSurface
     }
     val pillMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
@@ -731,11 +735,12 @@ fun SideBarAccountRow(
         }
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
+    val rowRefBg = if (useGlass) MaterialTheme.colorScheme.surface else solidSurfaceColor
     val baseContentColor = when {
-        appTextColorInt != 0 -> Color(appTextColorInt)
+        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, rowRefBg.toArgb())
         useGlass -> sidePanelConfig.textColor
         pureBlack -> Color.White
-        appBackgroundColorInt != 0 -> if (Color(appBackgroundColorInt).luminance() > 0.5f) Color.Black else Color.White
+        appBackgroundColorInt != 0 -> if (rowRefBg.luminance() > 0.30f) Color.Black else Color.White
         else -> MaterialTheme.colorScheme.onSurface
     }
     val fallbackBgLum = when {

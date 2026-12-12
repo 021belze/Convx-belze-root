@@ -25,6 +25,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -68,6 +69,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -89,6 +91,7 @@ import com.convx.music.constants.AppBackgroundColorKey
 import com.convx.music.constants.AppTextColorKey
 import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.theme.DefaultThemeColor
+import com.convx.music.ui.theme.resolveAdaptiveCustomTextColor
 import com.convx.music.ui.theme.vivimusicTheme
 import com.convx.music.ui.theme.ConvxThemePresets
 import androidx.compose.foundation.layout.FlowRow
@@ -364,8 +367,8 @@ fun ThemeControls(
                 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.Top
                 ) {
                     // System mode (AUTO)
                     ModeCircle(
@@ -373,6 +376,7 @@ fun ThemeControls(
                         pureBlack = pureBlack,
                         targetMode = DarkMode.AUTO,
                         targetPureBlack = false,
+                        label = stringResource(R.string.theme_mode_system),
                         onClick = {
                             onThemeModeSelect(DarkMode.AUTO, false)
                         },
@@ -382,6 +386,7 @@ fun ThemeControls(
                     // Vertical divider to separate System from manual modes
                     Box(
                         modifier = Modifier
+                            .padding(top = 8.dp)
                             .width(1.dp)
                             .height(32.dp)
                             .background(MaterialTheme.colorScheme.outlineVariant)
@@ -393,6 +398,7 @@ fun ThemeControls(
                         pureBlack = pureBlack,
                         targetMode = DarkMode.OFF,
                         targetPureBlack = false,
+                        label = stringResource(R.string.theme_mode_light),
                         onClick = {
                             onThemeModeSelect(DarkMode.OFF, false)
                         },
@@ -404,6 +410,7 @@ fun ThemeControls(
                         pureBlack = pureBlack,
                         targetMode = DarkMode.ON,
                         targetPureBlack = false,
+                        label = stringResource(R.string.theme_mode_dark),
                         onClick = {
                             onThemeModeSelect(DarkMode.ON, false)
                         },
@@ -415,6 +422,7 @@ fun ThemeControls(
                         pureBlack = pureBlack,
                         targetMode = DarkMode.ON,
                         targetPureBlack = true,
+                        label = stringResource(R.string.theme_mode_oled),
                         onClick = {
                             onThemeModeSelect(DarkMode.ON, true)
                         },
@@ -467,7 +475,12 @@ private fun AppBackgroundTextColorSection(
     }
 
     val backgroundColor = if (backgroundColorInt == 0) convxPreset.first else Color(backgroundColorInt)
-    val textColor = if (textColorInt == 0) convxPreset.second else Color(textColorInt)
+    val defaultTextForCurrentBg = if (backgroundColorInt != 0) {
+        if (backgroundColor.luminance() > 0.30f) Color(0xFF1C1C1E) else Color.White
+    } else {
+        convxPreset.second
+    }
+    val textColor = if (textColorInt == 0) defaultTextForCurrentBg else Color(textColorInt)
 
     val isCurrentConvxDefault = backgroundColorInt == 0 && textColorInt == 0
 
@@ -512,23 +525,43 @@ private fun AppBackgroundTextColorSection(
             }
         }
 
+        val displayedTextColor = if (textColorInt != 0) {
+            resolveAdaptiveCustomTextColor(textColorInt, backgroundColor.toArgb())
+        } else {
+            textColor
+        }
+        val textContrastAdjusted = textColorInt != 0 &&
+            displayedTextColor.toArgb() != (textColorInt or 0xFF000000.toInt())
+
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             AppColorSwatchCard(
                 label = stringResource(R.string.background_color),
+                roleDescription = stringResource(R.string.background_color_role_desc),
                 color = backgroundColor,
-                isCustom = backgroundColorInt != 0,
+                statusText = stringResource(if (backgroundColorInt != 0) R.string.theme_color_custom else R.string.theme_color_preset),
                 onClick = { showBackgroundPicker = true },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
             AppColorSwatchCard(
                 label = stringResource(R.string.text_color),
-                color = textColor,
-                isCustom = textColorInt != 0,
+                roleDescription = stringResource(R.string.text_color_role_desc),
+                color = displayedTextColor,
+                statusText = when {
+                    textContrastAdjusted -> stringResource(R.string.theme_color_auto_contrast)
+                    textColorInt != 0 -> stringResource(R.string.theme_color_custom)
+                    else -> stringResource(R.string.theme_color_preset)
+                },
                 onClick = { showTextPicker = true },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
             )
         }
 
@@ -651,7 +684,7 @@ private fun AppBackgroundTextColorSection(
         ColorPickerDialog(
             initialColor = textColor,
             title = stringResource(R.string.text_color),
-            defaultColor = convxPreset.second,
+            defaultColor = defaultTextForCurrentBg,
             onDismiss = { showTextPicker = false },
             onConfirm = {
                 onTextColorChange(it.toArgb())
@@ -668,8 +701,9 @@ private fun AppBackgroundTextColorSection(
 @Composable
 private fun AppColorSwatchCard(
     label: String,
+    roleDescription: String,
     color: Color,
-    isCustom: Boolean,
+    statusText: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -681,32 +715,46 @@ private fun AppColorSwatchCard(
         ),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(color)
-                    .border(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), CircleShape)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(color)
+                        .border(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), CircleShape)
                 )
                 Text(
-                    text = if (isCustom) "Custom" else "Convx Preset",
+                    text = statusText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            Text(
+                text = roleDescription,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -743,6 +791,7 @@ fun ModeCircle(
     pureBlack: Boolean,
     targetMode: DarkMode,
     targetPureBlack: Boolean,
+    label: String,
     showIcon: Boolean,
     onClick: () -> Unit
 ) {
@@ -802,6 +851,10 @@ fun ModeCircle(
         else -> stringResource(R.string.cd_system_mode)
     }
     
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
     Box(
         modifier = Modifier
             .size(48.dp)
@@ -815,11 +868,15 @@ fun ModeCircle(
                 if (borderWidth > 0.dp) {
                     Modifier.border(
                         width = borderWidth,
-                        color = MaterialTheme.colorScheme.inversePrimary,
+                        color = MaterialTheme.colorScheme.primary,
                         shape = CircleShape
                     )
                 } else {
-                    Modifier
+                    Modifier.border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        shape = CircleShape
+                    )
                 }
             )
             .bounceClick(
@@ -842,7 +899,7 @@ fun ModeCircle(
                 )
             }
             isSelected -> {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = isSelected,
                     enter = fadeIn(animationSpec = tween(300)) + scaleIn(
                         initialScale = 0.3f,
@@ -859,12 +916,20 @@ fun ModeCircle(
                     Icon(
                         painter = painterResource(R.drawable.check),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.inversePrimary,
+                        tint = if (fillColor.luminance() > 0.5f) Color(0xFF1C1C1E) else Color.White,
                         modifier = Modifier.size(20.dp)
                     )
                 }
             }
         }
+    }
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+    )
     }
 }
 
@@ -932,29 +997,37 @@ fun ThemeMockup(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Text(
+                        text = "Aa",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(32.dp)
-                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
+                            .weight(1f)
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(6.dp))
                     )
                     
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1.2f),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
-                                .background(MaterialTheme.colorScheme.secondary, RoundedCornerShape(6.dp))
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(6.dp))
                         )
                         
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
-                                .background(MaterialTheme.colorScheme.tertiary, RoundedCornerShape(6.dp))
+                                .fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.tertiaryContainer, RoundedCornerShape(6.dp))
                         )
                     }
                 }
@@ -1041,11 +1114,17 @@ fun ThemeMockupPortrait(
                         .padding(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    Text(
+                        text = "Aa",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(4.dp))
                     )
                     
                     Row(
@@ -1058,14 +1137,14 @@ fun ThemeMockupPortrait(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.secondary, RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(4.dp))
                         )
                         
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.tertiary, RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.tertiaryContainer, RoundedCornerShape(4.dp))
                         )
                     }
                 }

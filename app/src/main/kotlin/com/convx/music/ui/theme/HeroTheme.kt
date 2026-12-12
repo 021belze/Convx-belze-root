@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.graphics.ColorUtils
 import com.convx.music.constants.AppTextColorKey
 import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.LocalGlassEffectConfig
 import com.convx.music.ui.component.backdrop.Backdrop
 import com.convx.music.utils.rememberPreference
 
@@ -40,6 +41,15 @@ fun HeroTintedContent(
 ) {
     val base = MaterialTheme.colorScheme
     val onDark = tint.luminance() <= 0.5f
+    val globalThemeIsDark = base.background.luminance() <= 0.5f
+    val globalGlassConfig = LocalGlassEffectConfig.current
+    val adaptedGlassConfig = remember(globalGlassConfig, onDark, globalThemeIsDark) {
+        if (onDark && !globalThemeIsDark) {
+            globalGlassConfig.forPlayerSurface(darkBackdrop = true)
+        } else {
+            globalGlassConfig
+        }
+    }
 
     // Theme screen's explicit text color, when set, wins over the tint-derived
     // hero text colors below — same override vivimusicTheme's own flatText
@@ -55,19 +65,56 @@ fun HeroTintedContent(
     // to the hero-tint-derived color and ignored the global text color setting.
     // flatText is the same override vivimusicTheme applies at the root; it has to
     // be re-applied here because this MaterialTheme rebuilds the scheme from scratch.
-    val useCustomText = appTextColorInt != 0 &&
-        isReadableTextContrast(appTextColorInt, tint.toArgb(), minRatio = 2.2)
-
-    val scheme = remember(base, tint, onDark, appTextColorInt, useCustomText) {
-        val tinted = base.accentText(tint, onDark)
-        if (useCustomText) tinted.flatText(Color(appTextColorInt)) else tinted
+    val resolvedCustomText = remember(appTextColorInt, tint) {
+        if (appTextColorInt != 0) {
+            resolveAdaptiveCustomTextColor(appTextColorInt, tint.toArgb())
+        } else {
+            null
+        }
     }
-    val contentColor = if (useCustomText) Color(appTextColorInt) else AppleTokens.onColor(tint)
-    val headingColor = if (useCustomText) Color(appTextColorInt) else AppleTokens.onColorHeading(tint)
 
-    if (tint.isHueless()) {
+    val scheme = remember(base, tint, onDark, globalThemeIsDark, resolvedCustomText) {
+        val surfaceAdaptedBase = if (onDark && !globalThemeIsDark) {
+            // Subpage has a rich dark artwork tint while the global app is in Light Mode:
+            // adapt surface/container tokens to the dark tint so pills, chips, and
+            // ExpandableText ("Show more") never render light-mode white/pink containers
+            // behind light text.
+            val containerLow = androidx.compose.ui.graphics.lerp(tint, Color.Black, 0.18f)
+            val container = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.08f)
+            val containerHigh = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.14f)
+            val containerHighest = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.20f)
+            base.copy(
+                surface = tint,
+                background = tint,
+                surfaceContainerLowest = containerLow,
+                surfaceContainerLow = containerLow,
+                surfaceContainer = container,
+                surfaceContainerHigh = containerHigh,
+                surfaceContainerHighest = containerHighest,
+                surfaceVariant = containerHighest,
+                primaryContainer = containerHigh,
+                secondaryContainer = containerHigh,
+                tertiaryContainer = container,
+                outline = Color.White.copy(alpha = 0.28f),
+                outlineVariant = Color.White.copy(alpha = 0.16f),
+            )
+        } else {
+            base
+        }
+        val tinted = if (tint.isHueless()) {
+            if (onDark) surfaceAdaptedBase.flatText(Color.White) else surfaceAdaptedBase
+        } else {
+            surfaceAdaptedBase.accentText(tint, onDark)
+        }
+        if (resolvedCustomText != null) tinted.flatText(resolvedCustomText) else tinted
+    }
+    val contentColor = resolvedCustomText ?: AppleTokens.onColor(tint)
+    val headingColor = resolvedCustomText ?: AppleTokens.onColorHeading(tint)
+
+    if (tint.isHueless() && onDark == globalThemeIsDark) {
         androidx.compose.runtime.CompositionLocalProvider(
             LocalAppBackdrop provides backdrop,
+            LocalGlassEffectConfig provides adaptedGlassConfig,
             LocalContentColor provides contentColor,
             LocalAccentTextColor provides headingColor,
         ) {
@@ -81,6 +128,7 @@ fun HeroTintedContent(
         ) {
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalAppBackdrop provides backdrop,
+                LocalGlassEffectConfig provides adaptedGlassConfig,
                 LocalContentColor provides contentColor,
                 LocalAccentTextColor provides headingColor,
             ) {

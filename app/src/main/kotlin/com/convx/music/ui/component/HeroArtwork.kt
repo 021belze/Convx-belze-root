@@ -174,23 +174,41 @@ fun rememberHeroSource(
  */
 fun Color.asDeepTint(): Color {
     val hsl = FloatArray(3)
-    androidx.core.graphics.ColorUtils.colorToHSL(toArgb(), hsl)
-    hsl[1] = hsl[1].coerceAtLeast(0.28f)   // floor saturation
+    com.convx.music.ui.theme.argbToHsl(toArgb(), hsl)
+    // Preserve monochrome/achromatic covers as neutral dark grey so Light Mode
+    // `asSoftLightTint()` also stays neutral grey instead of shifting to salmon pink.
+    hsl[1] = if (hsl[1] < 0.05f) 0f else hsl[1].coerceAtLeast(0.28f)
     hsl[2] = hsl[2].coerceIn(0.14f, 0.34f) // cap lightness → deep, not pale
-    return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
+    return Color(com.convx.music.ui.theme.hslToArgb(hsl))
 }
 
 /**
- * Light-mode counterpart to [asDeepTint]: produces a soft, airy pastel wash from an
- * extracted artwork color so Light Mode hero/library backgrounds never turn muddy or dark.
+ * Light-mode counterpart to [asDeepTint]: keeps the extracted artwork hue vivid and
+ * expressive in Light Mode while guaranteeing relative luminance >= 0.56 so dark text
+ * (`AppleTokens.onColor`) always maintains strong contrast across all hues.
  */
 fun Color.asSoftLightTint(): Color {
     val hsl = FloatArray(3)
-    androidx.core.graphics.ColorUtils.colorToHSL(toArgb(), hsl)
-    hsl[1] = if (hsl[1] < 0.05f) 0f else hsl[1].coerceIn(0.08f, 0.24f)
-    hsl[2] = hsl[2].coerceIn(0.88f, 0.95f)
-    return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
+    com.convx.music.ui.theme.argbToHsl(toArgb(), hsl)
+    hsl[1] = if (hsl[1] < 0.05f) 0f else hsl[1].coerceIn(0.32f, 0.56f)
+    hsl[2] = hsl[2].coerceIn(0.76f, 0.85f)
+    var candidate = Color(com.convx.music.ui.theme.hslToArgb(hsl))
+    while (candidate.luminance() < 0.56f && hsl[2] < 0.93f) {
+        hsl[2] = (hsl[2] + 0.025f).coerceAtMost(0.93f)
+        candidate = Color(com.convx.music.ui.theme.hslToArgb(hsl))
+    }
+    return candidate
 }
+
+internal fun resolveHeroBottomGradientColor(effectiveTint: Color): Color =
+    if (effectiveTint.luminance() <= 0.5f) {
+        androidx.compose.ui.graphics.lerp(effectiveTint, Color.Black, 0.34f).copy(alpha = 0.52f)
+    } else {
+        effectiveTint.copy(alpha = 0.14f)
+    }
+
+internal fun shouldApplyLightHeroWash(effectiveTint: Color): Boolean =
+    effectiveTint.luminance() > 0.5f
 
 internal fun resolveEffectiveHeroTint(
     tint: Color,
@@ -245,37 +263,40 @@ fun prewarmHeroTint(context: Context, url: String?) {
 private val heroTintScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 @Composable
-fun rememberHeroTint(url: String?): Color {
+fun rememberHeroTint(
+    url: String?,
+    adaptToLightMode: Boolean = false,
+): Color {
     val context = LocalContext.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+    val useLightTint = adaptToLightMode && !isDarkTheme
     val neutralPending = if (isDarkTheme) Color.Black else MaterialTheme.colorScheme.background
 
-    // Where a failed extraction lands. Resolves to the user's own theme colour
-    // adapted to the active light/dark polarity, never forcing black in Light Mode.
-    val accent = LocalAccentColor.current
-    val fallbackTint = if (isDarkTheme) accent.asDeepTint() else accent.asSoftLightTint()
+    // Where a failed extraction lands: neutral surface (never DefaultThemeColor pink)
+    // so an offline/uncached screen never flashes unexpected pink.
+    val fallbackTint = if (isDarkTheme) Color(0xFF1C1C20) else MaterialTheme.colorScheme.background
 
-    var tint by remember(isDarkTheme) {
+    var tint by remember(useLightTint, isDarkTheme) {
         val cached = url?.let { heroTintCache.get(it) }
         val seeded = when {
             cached == null -> neutralPending
-            isDarkTheme -> cached
-            else -> cached.asSoftLightTint()
+            useLightTint -> cached.asSoftLightTint()
+            else -> cached
         }
         mutableStateOf(seeded)
     }
 
-    LaunchedEffect(url, isDarkTheme, neutralPending, fallbackTint) {
+    LaunchedEffect(url, useLightTint, neutralPending, fallbackTint) {
         if (url != null) {
             val cached = heroTintCache.get(url)
             if (cached != null) {
-                tint = if (isDarkTheme) cached else cached.asSoftLightTint()
+                tint = if (useLightTint) cached.asSoftLightTint() else cached
             }
             val extracted = heroTintOf(context, url)
             tint = when {
                 extracted == null -> fallbackTint
-                isDarkTheme -> extracted
-                else -> extracted.asSoftLightTint()
+                useLightTint -> extracted.asSoftLightTint()
+                else -> extracted
             }
         } else {
             tint = neutralPending
@@ -414,7 +435,6 @@ fun HeroBackground(
     heroScale: Float = 1f,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
-    val primaryColor = MaterialTheme.colorScheme.primary
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
     val (pureBlack) = rememberPreference(PureBlackHeroBackgroundKey, false)
     val applyPureBlack = pureBlack && isDarkTheme
@@ -530,15 +550,15 @@ fun HeroBackground(
                         onSuccess = { visible = true },
                     )
                 }
-                if (!isDarkTheme) {
-                    // Light Mode progressive frost wash: softens the upper artwork while
-                    // seamlessly dissolving into `effectiveTint` by ~62% height so there is
-                    // never a visible horizontal cut or double-background overlap band.
+                if (shouldApplyLightHeroWash(effectiveTint)) {
+                    // Light-surface progressive wash: only applied when this screen's
+                    // effective tint itself is light (e.g. main Library in Light Mode),
+                    // never bleaching rich artwork-colored subpages pale.
                     val lightWashBrush = remember(effectiveTint, blurArtwork) {
                         Brush.verticalGradient(
-                            0f to effectiveTint.copy(alpha = if (blurArtwork) 0.58f else 0.45f),
-                            0.38f to effectiveTint.copy(alpha = 0.85f),
-                            0.62f to effectiveTint,
+                            0f to effectiveTint.copy(alpha = if (blurArtwork) 0.50f else 0.42f),
+                            0.42f to effectiveTint.copy(alpha = 0.80f),
+                            0.68f to effectiveTint,
                             1f to effectiveTint,
                         )
                     }
@@ -554,10 +574,14 @@ fun HeroBackground(
             }
         }
         if (bottomGradient) {
-            val bottomBrush = remember(primaryColor, isDarkTheme) {
+            // Subtle bottom depth gradient derived from the screen's own effective tint
+            // instead of global MaterialTheme.colorScheme.primary (which leaked pink
+            // behind the floating navbar on dark subpages like Downloads).
+            val bottomColor = resolveHeroBottomGradientColor(effectiveTint)
+            val bottomBrush = remember(bottomColor) {
                 Brush.verticalGradient(
                     0.55f to Color.Transparent,
-                    1f to primaryColor.copy(alpha = if (isDarkTheme) 0.55f else 0.06f),
+                    1f to bottomColor,
                 )
             }
             Box(

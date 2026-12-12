@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -33,7 +34,8 @@ private val DarkChromeScrimGradientBrush = Brush.verticalGradient(
 @Composable
 private fun rememberChromeScrimBrush(): Brush {
     val bgColor = MaterialTheme.colorScheme.background
-    val isDark = bgColor.luminance() <= 0.5f
+    val contentIsLight = LocalContentColor.current.luminance() > 0.5f
+    val isDark = bgColor.luminance() <= 0.5f || contentIsLight
     return remember(isDark, bgColor) {
         if (isDark) {
             DarkChromeScrimGradientBrush

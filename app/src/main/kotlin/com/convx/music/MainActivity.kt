@@ -104,6 +104,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -305,6 +306,7 @@ import com.convx.music.ui.component.SideBarLink
 import com.convx.music.ui.component.SideBarSection
 import com.convx.music.ui.component.LibraryShortcutAction
 import com.convx.music.ui.component.NavBarMaterialTokens
+import com.convx.music.ui.component.RailTabNavigationAction
 import com.convx.music.ui.component.TabletSidebarNavigationPolicy
 import com.convx.music.ui.component.TabletWidthThreshold
 import com.convx.music.ui.component.AppNavigationRail
@@ -2266,7 +2268,9 @@ class MainActivity : ComponentActivity() {
                                 ChipSortTypeKey,
                                 defaultValue = LibraryFilter.LIBRARY
                             )
-                            val onRailItemClick: (Screens, Boolean) -> Unit = remember(navController, coroutineScope, topAppBarScrollBehavior, playerBottomSheetState, enterSearch, dismissSearchOverlay, currentLibraryFilter, onLibraryFilterChange) {
+                            val latestSearchOverlayOpen by rememberUpdatedState(searchOverlayOpen)
+                            val latestLibraryFilter by rememberUpdatedState(currentLibraryFilter)
+                            val onRailItemClick: (Screens, Boolean) -> Unit = remember(navController, coroutineScope, topAppBarScrollBehavior, playerBottomSheetState, enterSearch, dismissSearchOverlay, onLibraryFilterChange) {
                                 var lastNavRoute: String? = null
                                 var lastNavTimeMs = 0L
                                 { screen: Screens, isSelected: Boolean ->
@@ -2282,13 +2286,55 @@ class MainActivity : ComponentActivity() {
                                     if (screen == Screens.Search) {
                                         enterSearch()
                                     } else {
-                                        if (searchOverlayOpen) {
+                                        val wasSearchOpen = latestSearchOverlayOpen
+                                        if (wasSearchOpen) {
                                             dismissSearchOverlay()
                                         }
-                                        if (isSelected) {
-                                            if (effectiveRoute != screen.route) {
+                                        val liveRoute = navController.currentDestination?.route
+                                        when (
+                                            TabletSidebarNavigationPolicy.decideRailTabNavigation(
+                                                liveRoute = liveRoute,
+                                                targetRoute = screen.route,
+                                                isTargetSelected = isSelected,
+                                                currentLibraryFilter = latestLibraryFilter,
+                                                wasSearchOverlayOpen = wasSearchOpen,
+                                            )
+                                        ) {
+                                            RailTabNavigationAction.NONE -> Unit
+                                            RailTabNavigationAction.SCROLL_TO_TOP -> {
+                                                navController.currentBackStackEntry?.savedStateHandle?.set("scrollToTop", true)
+                                                coroutineScope.launch {
+                                                    topAppBarScrollBehavior.state.resetHeightOffset()
+                                                }
+                                            }
+                                            RailTabNavigationAction.RESET_LIBRARY_FILTER -> {
+                                                onLibraryFilterChange(LibraryFilter.LIBRARY)
+                                            }
+                                            RailTabNavigationAction.POP_TO_DESTINATION_OR_NAVIGATE_FRESH -> {
+                                                if (screen == Screens.Library && latestLibraryFilter != LibraryFilter.LIBRARY) {
+                                                    onLibraryFilterChange(LibraryFilter.LIBRARY)
+                                                }
                                                 val popped = navController.popBackStack(screen.route, inclusive = false)
                                                 if (!popped) {
+                                                    navController.navigate(screen.route) {
+                                                        popUpTo(navController.graph.startDestinationId) {
+                                                            saveState = false
+                                                        }
+                                                        launchSingleTop = true
+                                                        restoreState = false
+                                                    }
+                                                }
+                                                lastNavRoute = screen.route
+                                                lastNavTimeMs = SystemClock.elapsedRealtime()
+                                            }
+                                            RailTabNavigationAction.NAVIGATE_WITH_RESTORE -> {
+                                                val now = SystemClock.elapsedRealtime()
+                                                if (liveRoute != lastNavRoute) {
+                                                    lastNavRoute = null
+                                                }
+                                                if (screen.route != lastNavRoute || now - lastNavTimeMs >= NavDebounceMs) {
+                                                    lastNavRoute = screen.route
+                                                    lastNavTimeMs = now
                                                     navController.navigate(screen.route) {
                                                         popUpTo(navController.graph.startDestinationId) {
                                                             saveState = true
@@ -2296,31 +2342,6 @@ class MainActivity : ComponentActivity() {
                                                         launchSingleTop = true
                                                         restoreState = true
                                                     }
-                                                }
-                                            } else if (screen == Screens.Library && currentLibraryFilter != LibraryFilter.LIBRARY) {
-                                                onLibraryFilterChange(LibraryFilter.LIBRARY)
-                                            } else {
-                                                navController.currentBackStackEntry?.savedStateHandle?.set("scrollToTop", true)
-                                                coroutineScope.launch {
-                                                    topAppBarScrollBehavior.state.resetHeightOffset()
-                                                }
-                                            }
-                                        } else {
-                                            val now = SystemClock.elapsedRealtime()
-                                            if (effectiveRoute != lastNavRoute) {
-                                                lastNavRoute = null
-                                            }
-                                            if (screen.route != lastNavRoute || now - lastNavTimeMs >= NavDebounceMs) {
-                                                lastNavRoute = screen.route
-                                                lastNavTimeMs = now
-                                                // Plain navigate() with the standard multi-back-stack
-                                                // pattern, same as every other route.
-                                                navController.navigate(screen.route) {
-                                                    popUpTo(navController.graph.startDestinationId) {
-                                                        saveState = true
-                                                    }
-                                                    launchSingleTop = true
-                                                    restoreState = true
                                                 }
                                             }
                                         }

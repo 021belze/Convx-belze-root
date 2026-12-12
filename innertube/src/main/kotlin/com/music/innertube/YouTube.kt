@@ -717,13 +717,45 @@ object YouTube {
 
     suspend fun explore(): Result<ExplorePage> = runCatching {
         val response = innerTube.browse(WEB_REMIX, browseId = "FEmusic_explore").body<BrowseResponse>()
+        val sections = response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
+            ?.tabRenderer?.content?.sectionListRenderer?.contents.orEmpty()
+
+        val primaryShelf = sections.find { section ->
+            val moreBrowseId = section.musicCarouselShelfRenderer?.header
+                ?.musicCarouselShelfBasicHeaderRenderer?.moreContentButton
+                ?.buttonRenderer?.navigationEndpoint?.browseEndpoint?.browseId
+            moreBrowseId == "FEmusic_new_releases_albums" || moreBrowseId == "FEmusic_new_releases"
+        }
+        val primaryMoreBrowseId = primaryShelf?.musicCarouselShelfRenderer?.header
+            ?.musicCarouselShelfBasicHeaderRenderer?.moreContentButton
+            ?.buttonRenderer?.navigationEndpoint?.browseEndpoint?.browseId
+        val primaryNewReleases = primaryShelf?.musicCarouselShelfRenderer?.contents
+            ?.mapNotNull { it.musicTwoRowItemRenderer }
+            ?.let { items ->
+                if (primaryMoreBrowseId == "FEmusic_new_releases") items.filter { it.isAlbum } else items
+            }
+            ?.mapNotNull(NewReleaseAlbumPage::fromMusicTwoRowItemRenderer)
+            .orEmpty()
+
+        val resolvedNewReleases = if (primaryNewReleases.isNotEmpty()) {
+            primaryNewReleases
+        } else {
+            sections.flatMap { section ->
+                val carouselItems = section.musicCarouselShelfRenderer?.contents
+                    ?.mapNotNull { it.musicTwoRowItemRenderer }
+                    .orEmpty()
+                val gridItems = section.gridRenderer?.items
+                    ?.mapNotNull { it.musicTwoRowItemRenderer }
+                    .orEmpty()
+                carouselItems + gridItems
+            }.filter { it.isAlbum }
+                .mapNotNull(NewReleaseAlbumPage::fromMusicTwoRowItemRenderer)
+                .distinctBy { it.browseId }
+        }
+
         ExplorePage(
-            newReleaseAlbums = response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()?.tabRenderer?.content?.sectionListRenderer?.contents?.find {
-                it.musicCarouselShelfRenderer?.header?.musicCarouselShelfBasicHeaderRenderer?.moreContentButton?.buttonRenderer?.navigationEndpoint?.browseEndpoint?.browseId == "FEmusic_new_releases_albums"
-            }?.musicCarouselShelfRenderer?.contents
-                ?.mapNotNull { it.musicTwoRowItemRenderer }
-                ?.mapNotNull(NewReleaseAlbumPage::fromMusicTwoRowItemRenderer).orEmpty(),
-            moodAndGenres = response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()?.tabRenderer?.content?.sectionListRenderer?.contents?.find {
+            newReleaseAlbums = resolvedNewReleases,
+            moodAndGenres = sections.find {
                 it.musicCarouselShelfRenderer?.header?.musicCarouselShelfBasicHeaderRenderer?.moreContentButton?.buttonRenderer?.navigationEndpoint?.browseEndpoint?.browseId == "FEmusic_moods_and_genres"
             }?.musicCarouselShelfRenderer?.contents
                 ?.mapNotNull { it.musicNavigationButtonRenderer }
@@ -733,11 +765,39 @@ object YouTube {
     }
 
     suspend fun newReleaseAlbums(): Result<List<AlbumItem>> = runCatching {
-        val response = innerTube.browse(WEB_REMIX, browseId = "FEmusic_new_releases_albums").body<BrowseResponse>()
-        response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()?.tabRenderer?.content?.sectionListRenderer?.contents?.firstOrNull()?.gridRenderer?.items
-            ?.mapNotNull { it.musicTwoRowItemRenderer }
-            ?.mapNotNull(NewReleaseAlbumPage::fromMusicTwoRowItemRenderer)
-            .orEmpty()
+        fun extractAlbumsFromBrowse(response: BrowseResponse, onlyExplicitAlbums: Boolean): List<AlbumItem> {
+            val sections = response.contents?.singleColumnBrowseResultsRenderer?.tabs?.firstOrNull()
+                ?.tabRenderer?.content?.sectionListRenderer?.contents.orEmpty()
+            return sections.flatMap { section ->
+                val gridItems = section.gridRenderer?.items
+                    ?.mapNotNull { it.musicTwoRowItemRenderer }
+                    .orEmpty()
+                val carouselItems = section.musicCarouselShelfRenderer?.contents
+                    ?.mapNotNull { it.musicTwoRowItemRenderer }
+                    .orEmpty()
+                gridItems + carouselItems
+            }.let { items ->
+                if (onlyExplicitAlbums) items.filter { it.isAlbum } else items
+            }.mapNotNull(NewReleaseAlbumPage::fromMusicTwoRowItemRenderer)
+                .distinctBy { it.browseId }
+        }
+
+        val primaryResult = runCatching {
+            extractAlbumsFromBrowse(
+                innerTube.browse(WEB_REMIX, browseId = "FEmusic_new_releases_albums").body<BrowseResponse>(),
+                onlyExplicitAlbums = false,
+            )
+        }
+        primaryResult.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+        val primary = primaryResult.getOrNull().orEmpty()
+        if (primary.isNotEmpty()) {
+            primary
+        } else {
+            extractAlbumsFromBrowse(
+                innerTube.browse(WEB_REMIX, browseId = "FEmusic_new_releases").body<BrowseResponse>(),
+                onlyExplicitAlbums = true,
+            )
+        }
     }
 
     suspend fun moodAndGenres(): Result<List<MoodAndGenres>> = runCatching {
