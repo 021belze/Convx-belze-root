@@ -283,10 +283,10 @@ fun ArtistScreen(
     // read as a doubled/ghosted image, or as no glass at all where the list is
     // sparse. This is the difference that made the nav bar look right and these
     // screens look wrong.
+    val tintState = androidx.compose.runtime.rememberUpdatedState(tint)
     val listBackdrop = rememberLayerBackdrop(
-        onDraw = remember(tint) {
-            val bg = tint
-            { drawRect(bg); drawContent() }
+        onDraw = remember {
+            { drawRect(tintState.value); drawContent() }
         }
     )
     val backdropFreeze = rememberBackdropFreeze()
@@ -347,6 +347,7 @@ fun ArtistScreen(
             state = lazyListState,
             // No bounce here: the top pull drives the hero zoom instead.
             overscrollEffect = heroZoom.listOverscroll(),
+            flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
             modifier = Modifier.heroPullZoom(heroZoom),
             contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
         ) {
@@ -881,10 +882,9 @@ fun ArtistScreen(
 
                 if (showLocal) {
                     if (librarySongs.isNotEmpty()) {
-                        item(key = "local_songs_title") {
+                        item(key = "local_songs_title", contentType = "section_title") {
                             NavigationTitle(
                                 title = stringResource(R.string.songs),
-                                modifier = Modifier.animateItem(),
                                 onClick = {
                                     navController.navigate("artist/${viewModel.artistId}/songs")
                                 }
@@ -898,7 +898,8 @@ fun ArtistScreen(
                         }
                         itemsIndexed(
                             items = filteredLibrarySongs,
-                            key = { index, item -> "local_song_${item.id}_$index" }
+                            key = { index, item -> "local_song_${item.id}_$index" },
+                            contentType = { _, _ -> "local_song" },
                         ) { index, song ->
                             SongListItem(
                                 song = song,
@@ -951,24 +952,22 @@ fun ArtistScreen(
                                                 )
                                             }
                                         },
-                                    )
-                                    .animateItem(),
+                                    ),
                             )
                         }
                     }
 
                     if (libraryAlbums.isNotEmpty()) {
-                        item(key = "local_albums_title") {
+                        item(key = "local_albums_title", contentType = "section_title") {
                             NavigationTitle(
                                 title = stringResource(R.string.albums),
-                                modifier = Modifier.animateItem(),
                                 onClick = {
                                     navController.navigate("artist/${viewModel.artistId}/albums")
                                 }
                             )
                         }
 
-                        item(key = "local_albums_list") {
+                        item(key = "local_albums_list", contentType = "horizontal_row") {
                             val filteredLibraryAlbums = if (hideExplicit) {
                                 libraryAlbums.filter { !it.album.explicit }
                             } else {
@@ -1041,12 +1040,12 @@ fun ArtistScreen(
                         // Check if this is a "Latest Release" style section to render as a card
                         val firstItem = section.items.firstOrNull()
                         if (section.title.contains("Latest", ignoreCase = true) && firstItem is AlbumItem) {
-                            item(key = "featured_release_$sectionIndex") {
+                            item(key = "featured_release_$sectionIndex", contentType = "featured_release") {
                                 FeaturedReleaseCard(
                                     album = firstItem,
                                     onTint = onTint,
                                     onClick = { navController.navigate("album/${firstItem.id}") },
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).animateItem()
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                                 )
                             }
                         } else if ((section.items.firstOrNull() as? SongItem)?.album != null) {
@@ -1056,6 +1055,7 @@ fun ArtistScreen(
                             itemsIndexed(
                                 items = distinctSongs,
                                 key = { _, it -> "youtube_song_${sectionIndex}_${it.id}" },
+                                contentType = { _, _ -> "youtube_song" },
                             ) { index, song ->
                                 YouTubeListItem(
                                     item = song,
@@ -1105,12 +1105,11 @@ fun ArtistScreen(
                                                     )
                                                 }
                                             },
-                                        )
-                                        .animateItem(),
+                                        ),
                                 )
                             }
                         } else {
-                            item(key = "section_list_${sectionIndex}_${section.title}") {
+                            item(key = "section_list_${sectionIndex}_${section.title}", contentType = "horizontal_row") {
                                 LazyRow(
                                     contentPadding = PaddingValues(horizontal = 16.dp).plusStart(sideInset),
                                     modifier = Modifier.bleedStart(sideInset),
@@ -1118,6 +1117,7 @@ fun ArtistScreen(
                                     items(
                                         items = section.items.distinctBy { it.id },
                                         key = { "youtube_album_${sectionIndex}_${it.id}" },
+                                        contentType = { it::class.simpleName ?: "yt_item" },
                                     ) { item ->
                                         YouTubeGridItem(
                                             item = item,

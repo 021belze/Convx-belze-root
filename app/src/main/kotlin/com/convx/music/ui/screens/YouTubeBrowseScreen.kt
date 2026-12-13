@@ -141,7 +141,7 @@ fun YouTubeBrowseScreen(
         // instead of the sharp top-hero. Fully blurred (no sharp-top split).
         blurArtwork = true,
         fullBlur = true,
-        heroScale = heroZoom.scale,
+        heroScaleProvider = { heroZoom.scale },
         modifier = Modifier.fillMaxSize(),
     ) {
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {

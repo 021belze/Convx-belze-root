@@ -441,9 +441,18 @@ fun HomeBackgroundControls() {
             LibraryBackgroundModeKey,
             LibraryBackgroundMode.PLAIN,
         )
+        val effectiveLibraryBgMode = if (libraryBackgroundMode == LibraryBackgroundMode.THUMBNAIL_BLUR) {
+            LibraryBackgroundMode.PLAIN
+        } else {
+            libraryBackgroundMode
+        }
+        val visibleLibraryBgModes = listOf(
+            LibraryBackgroundMode.PLAIN,
+            LibraryBackgroundMode.THEME,
+        )
         Material3SettingsGroup(
             title = stringResource(R.string.library_background),
-            items = LibraryBackgroundMode.entries.map { mode ->
+            items = visibleLibraryBgModes.map { mode ->
                 Material3SettingsItem(
                     icon = painterResource(
                         when (mode) {
@@ -464,7 +473,7 @@ fun HomeBackgroundControls() {
                         )
                     },
                     trailingContent = {
-                        if (mode == libraryBackgroundMode) {
+                        if (mode == effectiveLibraryBgMode) {
                             Icon(painter = painterResource(R.drawable.check), contentDescription = null)
                         }
                     },

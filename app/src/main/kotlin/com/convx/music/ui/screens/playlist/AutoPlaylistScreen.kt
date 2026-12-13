@@ -309,7 +309,7 @@ fun AutoPlaylistScreen(
         fullBlur = true,
         bottomGradient = true,
         // topBlurProgress = heroTopBlur,
-        heroScale = heroZoom.scale,
+        heroScaleProvider = { heroZoom.scale },
         modifier = Modifier.fillMaxSize(),
     ) {
         HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
@@ -344,6 +344,7 @@ fun AutoPlaylistScreen(
                     state = lazyListState,
                     // No bounce here: the top pull drives the hero zoom instead.
                     overscrollEffect = heroZoom.listOverscroll(),
+                    flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                     modifier = Modifier.heroPullZoom(heroZoom),
                     contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
                 ) {

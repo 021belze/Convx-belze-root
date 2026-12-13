@@ -241,7 +241,7 @@ fun HistoryScreen(
         bottomGradient = true,
         // Scroll-linked sharp-top/blurred-bottom split, replaced by fullBlur above.
         // topBlurProgress = rememberHeroTopBlur(lazyListState),
-        heroScale = heroZoom.scale,
+        heroScaleProvider = { heroZoom.scale },
         modifier = Modifier.fillMaxSize(),
     ) {
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {

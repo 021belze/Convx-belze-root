@@ -348,6 +348,8 @@ fun AlbumStyleHeroImage(
     // Driven by rememberHeroZoom() for pull-to-zoom. Applied to the drawn image
     // only, so growing it never re-lays-out the list underneath.
     heroScale: Float = 1f,
+    // Draw-phase scale provider so pulling/bouncing never recomposes the parent screen.
+    heroScaleProvider: (() -> Float)? = null,
 ) {
     val topInset = androidx.compose.foundation.layout.WindowInsets.systemBars
         .asPaddingValues().calculateTopPadding()
@@ -367,20 +369,24 @@ fun AlbumStyleHeroImage(
                 }
             }
             .graphicsLayer {
-                scaleX = heroScale
-                scaleY = heroScale
+                val scale = heroScaleProvider?.invoke() ?: heroScale
+                scaleX = scale
+                scaleY = scale
                 compositingStrategy = CompositingStrategy.Offscreen
             }
-            .drawWithContent {
-                drawContent()
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color.Black, Color.Transparent),
-                        startY = size.height * 0.45f,
-                        endY = size.height,
-                    ),
-                    blendMode = BlendMode.DstIn,
+            .drawWithCache {
+                val fadeBrush = Brush.verticalGradient(
+                    colors = listOf(Color.Black, Color.Transparent),
+                    startY = size.height * 0.45f,
+                    endY = size.height,
                 )
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = fadeBrush,
+                        blendMode = BlendMode.DstIn,
+                    )
+                }
             },
     ) {
         if (!artworkUrl.isNullOrBlank()) {
@@ -433,6 +439,8 @@ fun HeroBackground(
     topBlurProgressState: State<Float>? = null,
     // Pull-to-zoom scale for the hero artwork (1 = rest; >1 while overscrolling the top).
     heroScale: Float = 1f,
+    // Draw-phase scale provider so pulling/bouncing never recomposes the parent screen.
+    heroScaleProvider: (() -> Float)? = null,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
@@ -471,8 +479,9 @@ fun HeroBackground(
                             .fillMaxSize()
                             .graphicsLayer {
                                 this.alpha = alpha
-                                scaleX = heroScale
-                                scaleY = heroScale
+                                val scale = heroScaleProvider?.invoke() ?: heroScale
+                                scaleX = scale
+                                scaleY = scale
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
                             .drawWithCache {
@@ -505,8 +514,9 @@ fun HeroBackground(
                                 // scroll — no per-frame RenderEffect, so it stays smooth.
                                 val blurProgress = (topBlurProgressState?.value ?: topBlurProgress).coerceIn(0f, 1f)
                                 this.alpha = alpha * (1f - blurProgress)
-                                scaleX = heroScale
-                                scaleY = heroScale
+                                val scale = heroScaleProvider?.invoke() ?: heroScale
+                                scaleX = scale
+                                scaleY = scale
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
                             .drawWithCache {
@@ -534,18 +544,24 @@ fun HeroBackground(
                             .fillMaxSize()
                             .graphicsLayer {
                                 this.alpha = alpha
+                                val scale = heroScaleProvider?.invoke() ?: heroScale
+                                scaleX = scale
+                                scaleY = scale
                                 compositingStrategy = CompositingStrategy.Offscreen
                             }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(Color.Black, Color.Transparent),
-                                        startY = size.height * 0.4f,
-                                        endY = size.height
-                                    ),
-                                    blendMode = BlendMode.DstIn
+                            .drawWithCache {
+                                val fadeBrush = Brush.verticalGradient(
+                                    colors = listOf(Color.Black, Color.Transparent),
+                                    startY = size.height * 0.4f,
+                                    endY = size.height,
                                 )
+                                onDrawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = fadeBrush,
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
                             },
                         onSuccess = { visible = true },
                     )

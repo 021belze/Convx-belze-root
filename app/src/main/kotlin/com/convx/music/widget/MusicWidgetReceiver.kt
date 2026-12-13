@@ -165,6 +165,20 @@ open class MusicWidgetReceiver : AppWidgetProvider() {
         const val EXTRA_STARTED_AS_FOREGROUND = "extra_started_as_foreground"
 
         internal fun startWidgetServiceCommand(context: Context, serviceIntent: Intent) {
+            val mayStartPlayback = serviceIntent.action in setOf(
+                ACTION_PLAY_PAUSE,
+                ACTION_NEXT,
+                ACTION_PREVIOUS,
+            )
+            if (mayStartPlayback && !MusicService.isRunning) {
+                // Cold-starting playback from a widget PendingIntent carries an Android 12+/14+
+                // FGS exemption; pass a copy so we never mutate serviceIntent on failure.
+                val fgsIntent = Intent(serviceIntent).putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+                runCatching {
+                    ContextCompat.startForegroundService(context, fgsIntent)
+                }
+                return
+            }
             if (MusicService.isRunning) {
                 try {
                     context.startService(serviceIntent)
@@ -175,9 +189,9 @@ open class MusicWidgetReceiver : AppWidgetProvider() {
                     return
                 }
             }
-            serviceIntent.putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
+            val fgsIntent = Intent(serviceIntent).putExtra(EXTRA_STARTED_AS_FOREGROUND, true)
             runCatching {
-                ContextCompat.startForegroundService(context, serviceIntent)
+                ContextCompat.startForegroundService(context, fgsIntent)
             }
         }
     }

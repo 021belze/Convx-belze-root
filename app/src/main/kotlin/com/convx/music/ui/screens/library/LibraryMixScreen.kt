@@ -115,14 +115,12 @@ import com.convx.music.ui.component.PlaylistListItem
 import com.convx.music.ui.component.SortHeader
 import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.convx.music.ui.component.rememberHeroSource
-import com.convx.music.ui.component.rememberHeroTint
 import com.convx.music.ui.menu.AlbumMenu
 import com.convx.music.ui.menu.ArtistMenu
 import com.convx.music.ui.theme.LocalAccentColor
 import com.convx.music.ui.menu.PlaylistMenu
 import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.theme.HeroTintedContent
-import com.convx.music.ui.utils.bounceClick
 import com.convx.music.ui.utils.combinedBounceClick
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.convx.music.utils.rememberEnumPreference
@@ -140,7 +138,6 @@ import androidx.compose.ui.platform.LocalLocale
 fun LibraryMixScreen(
     navController: NavController,
     filterContent: @Composable () -> Unit,
-    onOpenAllSongs: () -> Unit = {},
     viewModel: LibraryMixViewModel = hiltViewModel(),
 ) {
     val menuState = LocalMenuState.current
@@ -179,49 +176,32 @@ fun LibraryMixScreen(
     // the blurred-artwork hero and its scrim kept rendering under the user's own
     // background, so the same picture looked right on Home and wrong here.
     val customBackground = hasCustomHomeBackground()
-    val heroArtworkVisible = !customBackground
-
-    val heroUrl = remember(albums, artists, playlists, libraryBackgroundMode, heroArtworkVisible) {
-        if (libraryBackgroundMode == LibraryBackgroundMode.THUMBNAIL_BLUR && heroArtworkVisible) {
-            (albums + artists + playlists).firstOrNull()?.let {
-                when (it) {
-                    is Album -> it.album.thumbnailUrl
-                    is Artist -> it.artist.thumbnailUrl
-                    is Playlist -> it.thumbnails.firstOrNull()
-                    else -> null
-                }
-            }
-        } else {
-            null
-        }
-    }
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() <= 0.5f
-    val heroSource = rememberHeroSource(staticArt = heroUrl)
-    // Shared resolver, so Library falls back the same way Home and Search do instead of
-    // resolving the same preference by hand. PureBlackHeroBackgroundKey is strictly gated
-    // to dark mode so switching to Light Mode never leaves Library locked to solid black.
-    val tint = when {
-        pureBlackHero && isDarkTheme -> Color.Black
-        customBackground -> rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
-        libraryBackgroundMode == LibraryBackgroundMode.THEME -> {
-            val fallback = if (isDarkTheme) {
+    // Plan 2.21-U1: Keep main Library background clean and solid following the active
+    // theme color (respecting custom wallpaper & Dark Mode pureBlackHero) so subscribing
+    // to a favorite artist never unexpectedly replaces the Library background with artist art.
+    val tint = resolveLibraryMixBackgroundTint(
+        isDarkTheme = isDarkTheme,
+        pureBlackHero = pureBlackHero,
+        customBackground = customBackground,
+        libraryBackgroundMode = libraryBackgroundMode,
+        themeBackground = MaterialTheme.colorScheme.background,
+        appBackgroundColor = rememberAppBackgroundColor(MaterialTheme.colorScheme.background),
+        themeWashColor = rememberAppBackgroundColor(
+            if (isDarkTheme) {
                 val primaryBase = MaterialTheme.colorScheme.primary
                 if (primaryBase.luminance() > 0.35f) lerp(primaryBase, Color.Black, 0.55f) else primaryBase
             } else {
                 lerp(MaterialTheme.colorScheme.background, LocalAccentColor.current, 0.10f)
             }
-            rememberAppBackgroundColor(fallback)
-        }
-        libraryBackgroundMode == LibraryBackgroundMode.PLAIN -> MaterialTheme.colorScheme.background
-        else -> rememberHeroTint(heroUrl, adaptToLightMode = true)
-    }
+        ),
+    )
     val onTint = AppleTokens.onColor(tint)
     val heroBackdrop = rememberLayerBackdrop()
 
     // These six are constant for the life of the screen, but were rebuilt on every
     // recomposition and passed straight into keyed lazy items — a new instance each
     // time defeats skipping, so all six rows recomposed on any state change here.
-    val allSongsName = stringResource(R.string.queue_all_songs)
     val likedName = stringResource(R.string.liked)
     val offlineName = stringResource(R.string.offline)
     val myTopName = stringResource(R.string.my_top)
@@ -236,9 +216,6 @@ fun LibraryMixScreen(
             songThumbnails = emptyList(),
         )
 
-    val allSongsPlaylist = remember(allSongsName) {
-        fixedPlaylist("library_all_songs", allSongsName)
-    }
     val likedPlaylist = remember(likedName) {
         fixedPlaylist(PlaylistEntity.LIKED_PLAYLIST_ID, likedName)
     }
@@ -520,27 +497,11 @@ fun LibraryMixScreen(
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val pullRefreshState = rememberPullToRefreshState()
 
-    HeroBackground(
-        // HeroBackground fills its whole box with this tint, opaquely. LibraryScreen draws
-        // HomeImageBackground BEHIND this composable, so an opaque tint here hid the user's
-        // wallpaper completely — suppressing only the hero artwork (heroArtworkVisible) was
-        // never enough, the flat colour underneath still covered it.
-        tint = if (customBackground) Color.Transparent else tint,
-        heroSource = heroSource,
-        showDefaultIcon = libraryBackgroundMode != LibraryBackgroundMode.PLAIN && heroArtworkVisible,
-        blurArtwork = libraryBackgroundMode == LibraryBackgroundMode.THUMBNAIL_BLUR && heroArtworkVisible,
-        fullBlur = true,
-        modifier = Modifier.fillMaxSize(),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (customBackground) Color.Transparent else tint),
     ) {
-      if (libraryBackgroundMode == LibraryBackgroundMode.THUMBNAIL_BLUR && heroArtworkVisible && isDarkTheme) {
-          // Dark mode needs an extra scrim over blurred artwork; Light mode is already
-          // handled by HeroBackground's 72% light frost wash.
-          Box(
-              modifier = Modifier
-                  .matchParentSize()
-                  .background(Color.Black.copy(alpha = 0.35f))
-          )
-      }
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
         PullToRefreshBox(
             state = pullRefreshState,
@@ -568,6 +529,7 @@ fun LibraryMixScreen(
                     LibraryViewType.LIST ->
                         LazyColumn(
                         state = lazyListState,
+                        flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                         modifier = Modifier,
                         contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
                     ) {
@@ -583,29 +545,6 @@ fun LibraryMixScreen(
                             contentType = CONTENT_TYPE_HEADER,
                         ) {
                             headerContent()
-                        }
-
-                        item(
-                            key = "allSongsQuickAccess",
-                            contentType = CONTENT_TYPE_PLAYLIST,
-                        ) {
-                            PlaylistListItem(
-                                playlist = allSongsPlaylist,
-                                autoPlaylist = true,
-                                flat = true,
-                                showIconOnly = true,
-                                trailingContent = {
-                                    Icon(
-                                        painter = painterResource(R.drawable.arrow_forward),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .bounceClick(onClick = onOpenAllSongs),
-                            )
                         }
 
                         if (showLiked) {
@@ -1097,6 +1036,7 @@ fun LibraryMixScreen(
             LibraryViewType.GRID ->
                 LazyVerticalGrid(
                     state = lazyGridState,
+                    flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                     modifier = Modifier,
                     columns = rememberGridColumns(),
                     contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
@@ -1115,22 +1055,6 @@ fun LibraryMixScreen(
                         contentType = CONTENT_TYPE_HEADER,
                     ) {
                         headerContent()
-                    }
-
-                    item(
-                        key = "allSongsQuickAccess",
-                        contentType = CONTENT_TYPE_PLAYLIST,
-                    ) {
-                        PlaylistGridItem(
-                            playlist = allSongsPlaylist,
-                            fillMaxWidth = true,
-                            autoPlaylist = true,
-                            showIconOnly = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .bounceClick(onClick = onOpenAllSongs)
-                                .animateItem(),
-                        )
                     }
                     if (showLiked) {
                         item(
@@ -1462,4 +1386,19 @@ fun LibraryMixScreen(
       }
     }
   }
+}
+
+internal fun resolveLibraryMixBackgroundTint(
+    isDarkTheme: Boolean,
+    pureBlackHero: Boolean,
+    customBackground: Boolean,
+    libraryBackgroundMode: LibraryBackgroundMode,
+    themeBackground: Color,
+    appBackgroundColor: Color,
+    themeWashColor: Color,
+): Color = when {
+    customBackground -> appBackgroundColor
+    pureBlackHero && isDarkTheme -> Color.Black
+    libraryBackgroundMode == LibraryBackgroundMode.THEME -> themeWashColor
+    else -> themeBackground
 }

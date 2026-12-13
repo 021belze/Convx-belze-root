@@ -1272,6 +1272,7 @@ fun HomeScreen(
             CompositionLocalProvider(LocalOverscrollFactory provides homeOverscrollFactory) {
             LazyColumn(
                 state = lazylistState,
+                flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                 modifier = Modifier,
                 // Sections had nothing but NavigationTitle's own 12dp padding
                 // between them — ran into each other, felt cramped.

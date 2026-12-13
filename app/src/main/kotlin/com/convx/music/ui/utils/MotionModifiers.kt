@@ -33,8 +33,11 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import com.convx.music.constants.IosOverscrollKey
 import com.convx.music.utils.rememberPreference
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.sign
 
 /**
@@ -114,6 +117,24 @@ fun HeroZoom.listOverscroll(): OverscrollEffect? =
  * meant a plain overscroll could kick off a network reload nobody asked for. The
  * stretch is a stretch now; reloading is the screen's own affair.
  */
+/**
+ * Pure physics guard for [Modifier.heroPullZoom]: returns `true` only when [onPreFling]
+ * should consume the fling to spring-return an active edge stretch.
+ *
+ * When the user has a residual pull (`rawPull > 0`) and immediately flicks BACK toward
+ * list content (`availableVelocityY < 0`, opposite sign), returning `false` lets the list
+ * receive 100% of the fling velocity while the pull settles smoothly in parallel — fixing
+ * the sticky / hesitant ("ngendet") feel on Album & Artist pages.
+ */
+internal fun shouldHeroPreFlingConsume(
+    rawPull: Float,
+    availableVelocityY: Float,
+): Boolean {
+    if (rawPull == 0f) return false
+    if (availableVelocityY != 0f && sign(availableVelocityY) != sign(rawPull)) return false
+    return true
+}
+
 fun Modifier.heroPullZoom(
     zoom: HeroZoom,
 ): Modifier = composed {
@@ -121,13 +142,23 @@ fun Modifier.heroPullZoom(
 
     val rawPull = zoom.rawPull
     val viewport = zoom.viewport
-    val connection = remember(zoom) {
+    val coroutineScope = rememberCoroutineScope()
+    val connection = remember(zoom, coroutineScope) {
+        var settleJob: Job? = null
         object : NestedScrollConnection {
             // Scrolling back toward rest pays down the existing stretch before the
             // list itself gets to scroll, otherwise the content jumps. In raw
             // (finger) space, so the return trip is damped by the same curve as
             // the outbound pull and the content tracks the finger symmetrically.
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    settleJob?.cancel()
+                    settleJob = null
+                } else if (settleJob?.isActive == true) {
+                    // Parallel return-settle is active while a fling glides into content:
+                    // do not fight settleJob or steal SideEffect fling deltas.
+                    return Offset.Zero
+                }
                 val curr = rawPull.floatValue
                 if (curr != 0f && available.y != 0f && sign(available.y) != sign(curr)) {
                     val target = curr + available.y
@@ -143,71 +174,55 @@ fun Modifier.heroPullZoom(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                // Both edges: pulling down past the top drives the hero stretch,
-                // pushing up past the bottom is a plain bounce. The bottom used to
-                // do nothing at all here — heroPullZoom was top-only AND
-                // listOverscroll() hands these lists a null effect, so the bottom
-                // edge had no bounce of any kind.
-                //
-                // Drag only. Absorbing (and reporting as consumed) the leftover
-                // of a fling keeps the scrollable's decay animation alive for its
-                // full duration with the zoom held at max — it reads as the pull
-                // sticking, then snapping back late. Let the fling end at the
-                // edge instead; onPreFling below does the spring.
                 if (available.y == 0f || source != NestedScrollSource.UserInput) return Offset.Zero
-                // Accumulate the RAW finger distance; the resistance lives entirely
-                // in rubberBand, which starts 1:1 and stiffens as it goes rather
-                // than starting at half speed and clamping.
+                settleJob?.cancel()
+                settleJob = null
                 rawPull.floatValue += available.y
                 return available
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (rawPull.floatValue != 0f) {
-                    // Critically damped: iOS returns and stops dead, it does not
-                    // wobble at the end, and a wobbling hero zoom is the tell.
-                    //
-                    // Tuning is shared with the plain-list bounce rather than set
-                    // here. This used to be Spring.StiffnessMedium (1500), roughly
-                    // 2.5x faster than the list bounce's 247 -- so the ~25 hero
-                    // screens (album, artist, charts, explore, history, library,
-                    // every playlist) snapped back on visibly different timing from
-                    // every other scroller in the app. It also seeded the spring
-                    // with NO velocity at all while consuming the whole fling, so a
-                    // hard flick into the top edge produced no overshoot whatsoever.
-                    val seedVelocity = bounceSeedVelocity(available.y)
-                    animate(
-                        initialValue = rawPull.floatValue,
-                        targetValue = 0f,
-                        initialVelocity = seedVelocity,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = bounceStiffnessFor(seedVelocity),
-                        ),
-                    ) { value, _ -> rawPull.floatValue = value }
-                    return available
+                val curr = rawPull.floatValue
+                if (curr == 0f) return Velocity.Zero
+
+                // Flick directed back into list content: settle residual pull in parallel
+                // without eating the user's fling velocity so the LazyColumn glides immediately.
+                if (!shouldHeroPreFlingConsume(curr, available.y)) {
+                    settleJob?.cancel()
+                    settleJob = coroutineScope.launch {
+                        animate(
+                            initialValue = rawPull.floatValue,
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                        ) { value, _ -> rawPull.floatValue = value }
+                        rawPull.floatValue = 0f
+                    }
+                    return Velocity.Zero
                 }
-                return Velocity.Zero
+
+                settleJob?.cancel()
+                settleJob = null
+                val seedVelocity = bounceSeedVelocity(available.y)
+                animate(
+                    initialValue = curr,
+                    targetValue = 0f,
+                    initialVelocity = seedVelocity,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = bounceStiffnessFor(seedVelocity),
+                    ),
+                ) { value, _ -> rawPull.floatValue = value }
+                rawPull.floatValue = 0f
+                return available
             }
 
-            /**
-             * The bounce for a flick that reaches an edge under its own momentum.
-             *
-             * This connection had no `onPostFling` at all, which is why hero screens
-             * (artist, album, every playlist, charts, explore, history, library) never
-             * overshot: [onPreFling] only springs when a stretch already exists, and a
-             * pure fling never builds one — [onPostScroll] ignores everything that is
-             * not `UserInput`, precisely so the scrollable's decay ends at the edge
-             * instead of being held at full stretch for its whole duration. So the
-             * leftover velocity arrived here and was dropped on the floor. Plain lists
-             * bounced anyway because the ambient effect owns their fling; these lists
-             * hand it a null effect (see [listOverscroll]) and own it themselves.
-             *
-             * Same spring and same seeding as [onPreFling] and the plain-list bounce,
-             * so a flick into an edge settles on identical timing everywhere.
-             */
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                 if (available.y == 0f) return Velocity.Zero
+                settleJob?.cancel()
+                settleJob = null
                 val seedVelocity = bounceSeedVelocity(available.y)
                 animate(
                     initialValue = rawPull.floatValue,
@@ -218,6 +233,7 @@ fun Modifier.heroPullZoom(
                         stiffness = bounceStiffnessFor(seedVelocity),
                     ),
                 ) { value, _ -> rawPull.floatValue = value }
+                rawPull.floatValue = 0f
                 return available
             }
         }

@@ -32,6 +32,7 @@ import android.os.Build
 import android.os.SystemClock
 
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
@@ -1176,16 +1177,33 @@ class MusicService :
             reportException(e)
         }
 
+        val baseNotificationProvider = DefaultMediaNotificationProvider(
+            this,
+            { NOTIFICATION_ID },
+            CHANNEL_ID,
+            R.string.music_player
+        ).apply {
+            setSmallIcon(R.drawable.convx_notification)
+        }
         setMediaNotificationProvider(
-            DefaultMediaNotificationProvider(
-                this,
-                { NOTIFICATION_ID },
-                CHANNEL_ID,
-                R.string.music_player
-            )
-                .apply {
-                    setSmallIcon(R.drawable.convx_notification)
+            SafeMediaNotificationProvider(
+                delegate = baseNotificationProvider,
+                isDestroyed = { isServiceDestroyed },
+                onNotificationBuilt = { built -> lastMediaNotification = built },
+                postFallbackNotification = { updated ->
+                    val canPost = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            this@MusicService,
+                            android.Manifest.permission.POST_NOTIFICATIONS,
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (canPost) {
+                        runCatching {
+                            NotificationManagerCompat.from(this@MusicService)
+                                .notify(updated.notificationId, updated.notification)
+                        }
+                    }
                 },
+            ),
         )
         player = createExoPlayer(publishAsActive = true, publishToFlow = true)
         player.addListener(this@MusicService)
@@ -6225,37 +6243,40 @@ class MusicService :
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = mediaSession
 
-    /**
-     * media3 promotes the service to foreground from its notification path, including from
-     * an async bitmap-load callback (MediaNotificationManager.onNotificationUpdated). If the
-     * app is backgrounded and no FGS start is allowed at that moment, the platform throws
-     * ForegroundServiceStartNotAllowedException and the process dies.
-     *
-     * The throw happens inside ContextImpl, on THIS service used as the Context, so it is
-     * catchable here â€” an override around onUpdateNotification is not, because the call is
-     * posted and no longer on that frame. Nothing to recover: the OS refused the promotion,
-     * so the notification simply stays unpromoted until playback next starts in foreground.
-     */
-    override fun startForegroundService(service: Intent): ComponentName? =
+    override fun onUpdateNotification(
+        session: MediaSession,
+        startInForegroundRequired: Boolean,
+    ) {
+        if (isServiceDestroyed) return
         try {
-            super.startForegroundService(service)
-        } catch (e: Exception) {
-            Timber.tag(TAG).w(e, "Foreground service start refused by platform")
-            null
+            super.onUpdateNotification(session, startInForegroundRequired)
+        } catch (e: IllegalStateException) {
+            if (isForegroundServiceStartNotAllowed(e)) {
+                Timber.tag(TAG).w(e, "onUpdateNotification FGS promotion refused — retrying without FGS")
+                if (startInForegroundRequired) {
+                    runCatching { super.onUpdateNotification(session, false) }
+                }
+            } else {
+                throw e
+            }
         }
+    }
 
-    // Service.startForeground(id, notification[, type]) is `final` on the
-    // platform Service class — cannot be overridden here the way
-    // startForegroundService (a Context method) above can. media3's
-    // MediaNotificationManager calls it directly and asynchronously (posted
-    // to a Handler, not on a frame this class controls), so the
-    // ForegroundServiceStartNotAllowedException it can throw is instead
-    // caught as a last resort in CrashHandler.kt's uncaught-exception
-    // handler — the only remaining interception point for this specific
-    // platform call path. See CrashHandler.kt for the actual recovery.
+    @Volatile
+    private var lastMediaNotification: androidx.media3.session.MediaNotification? = null
 
     private fun ensureForegroundForCommand() {
         runCatching {
+            val cached = lastMediaNotification
+            if (cached != null) {
+                ServiceCompat.startForeground(
+                    this,
+                    cached.notificationId,
+                    cached.notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+                return
+            }
             val nm = getSystemService(NotificationManager::class.java)
             nm?.createNotificationChannel(
                 NotificationChannel(
@@ -6289,7 +6310,9 @@ class MusicService :
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.getBooleanExtra(MusicWidgetReceiver.EXTRA_STARTED_AS_FOREGROUND, false) == true) {
+        if (isServiceDestroyed) return START_NOT_STICKY
+        val startedAsFgs = intent?.getBooleanExtra(MusicWidgetReceiver.EXTRA_STARTED_AS_FOREGROUND, false) == true
+        if (startedAsFgs) {
             ensureForegroundForCommand()
         }
         when (intent?.action) {

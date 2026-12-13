@@ -110,7 +110,7 @@ fun MoodAndGenresScreen(
         tint = tint,
         heroSource = HeroSource.Default,
         bottomGradient = true,
-        heroScale = heroZoom.scale,
+        heroScaleProvider = { heroZoom.scale },
         modifier = Modifier.fillMaxSize(),
     ) {
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {

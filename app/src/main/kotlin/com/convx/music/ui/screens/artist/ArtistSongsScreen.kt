@@ -97,6 +97,7 @@ fun ArtistSongsScreen(
     ) {
         LazyColumn(
             state = lazyListState,
+            flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
             contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
         ) {
             item(
@@ -134,6 +135,7 @@ fun ArtistSongsScreen(
             itemsIndexed(
                 items = songs,
                 key = { _, item -> item.id },
+                contentType = { _, _ -> com.convx.music.constants.CONTENT_TYPE_SONG },
             ) { index, song ->
                 SongListItem(
                     song = song,

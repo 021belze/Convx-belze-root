@@ -643,6 +643,7 @@ fun LocalPlaylistScreen(
             state = lazyListState,
             // No bounce here: the top pull drives the hero zoom instead.
             overscrollEffect = heroZoom.listOverscroll(),
+            flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
             modifier = Modifier.heroPullZoom(heroZoom),
             contentPadding = LocalPlayerAwareWindowInsets.current
                 .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
@@ -662,7 +663,7 @@ fun LocalPlaylistScreen(
                                 onModifyWithAi = { showAiModifyDialog = true },
                                 onStartSearch = { isSearching = true },
                                 snackbarHostState = snackbarHostState,
-                                heroScale = heroZoom.scale,
+                                heroScaleProvider = { heroZoom.scale },
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -691,7 +692,7 @@ fun LocalPlaylistScreen(
                                 onModifyWithAi = { showAiModifyDialog = true },
                                 onStartSearch = { isSearching = true },
                                 snackbarHostState = snackbarHostState,
-                                heroScale = heroZoom.scale,
+                                heroScaleProvider = { heroZoom.scale },
                                 modifier = Modifier.animateItem()
                             )
                         }
@@ -1098,6 +1099,7 @@ fun LocalPlaylistHeader(
     snackbarHostState: SnackbarHostState,
     modifier: Modifier,
     heroScale: Float = 1f,
+    heroScaleProvider: (() -> Float)? = null,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
@@ -1262,7 +1264,11 @@ fun LocalPlaylistHeader(
                     Modifier
                 },
             ) {
-                AlbumStyleHeroImage(artworkUrl = heroUrl, heroScale = heroScale)
+                AlbumStyleHeroImage(
+                    artworkUrl = heroUrl,
+                    heroScale = heroScale,
+                    heroScaleProvider = heroScaleProvider,
+                )
                 if (editable) {
                     Box(
                         modifier = Modifier

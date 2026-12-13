@@ -2259,9 +2259,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .nestedScroll(topAppBarScrollBehavior.nestedScrollConnection)
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         Box(Modifier.fillMaxSize()) {
                             val (currentLibraryFilter, onLibraryFilterChange) = rememberEnumPreference(
@@ -2395,10 +2393,16 @@ class MainActivity : ComponentActivity() {
                                             if (DIAG_DISABLE_BACKDROP || !backdropHasConsumer) {
                                                 Modifier
                                             } else {
-                                                Modifier.layerBackdrop(
-                                                    appBackdrop,
-                                                    frozen = backdropFrozenProvider,
-                                                )
+                                                // Pair outer + inner graphicsLayer around layerBackdrop so
+                                                // NavHost becomes ONE cached RenderNode (recording ~0.1ms
+                                                // instead of walking every composable op per scroll frame).
+                                                Modifier
+                                                    .graphicsLayer()
+                                                    .layerBackdrop(
+                                                        appBackdrop,
+                                                        frozen = backdropFrozenProvider,
+                                                    )
+                                                    .graphicsLayer()
                                             }
                                         )
                                         .nestedScroll(backdropFreezeConnection)

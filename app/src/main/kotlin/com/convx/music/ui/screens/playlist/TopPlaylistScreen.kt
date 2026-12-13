@@ -306,7 +306,7 @@ fun TopPlaylistScreen(
         bottomGradient = true,
         // Scroll-linked sharp-top/blurred-bottom split, replaced by fullBlur above.
         // topBlurProgress = rememberHeroTopBlur(state),
-        heroScale = heroZoom.scale,
+        heroScaleProvider = { heroZoom.scale },
         modifier = Modifier.fillMaxSize(),
     ) {
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
@@ -342,6 +342,7 @@ fun TopPlaylistScreen(
                 state = state,
                 // No bounce here: the top pull drives the hero zoom instead.
                 overscrollEffect = heroZoom.listOverscroll(),
+                flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                 modifier = Modifier.heroPullZoom(heroZoom),
                 contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
             ) {

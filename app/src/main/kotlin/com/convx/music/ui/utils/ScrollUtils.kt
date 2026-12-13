@@ -10,10 +10,28 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import kotlin.math.abs
+
+internal const val ScrollDirectionHysteresisPx = 28
+
+/**
+ * Determines whether a lazy list/grid is scrolling up while filtering out micro-jitter
+ * smaller than [hysteresisPx] within the same item index, preventing `HideOnScrollFAB`
+ * and similar chrome from flickering mid-scroll.
+ */
+internal fun computeIsScrollingUpWithHysteresis(
+    previousIndex: Int,
+    previousOffset: Int,
+    currentIndex: Int,
+    currentOffset: Int,
+    lastScrollingUp: Boolean,
+    hysteresisPx: Int = ScrollDirectionHysteresisPx,
+): Boolean = when {
+    currentIndex != previousIndex -> previousIndex > currentIndex
+    abs(currentOffset - previousOffset) >= hysteresisPx -> previousOffset > currentOffset
+    else -> lastScrollingUp
+}
 
 @Composable
 fun LazyListState.isScrollingUp(): Boolean {
@@ -22,13 +40,20 @@ fun LazyListState.isScrollingUp(): Boolean {
         var previousScrollOffset = firstVisibleItemScrollOffset
         var lastScrollingUp = true
         derivedStateOf {
-            if (previousIndex != firstVisibleItemIndex) {
-                lastScrollingUp = previousIndex > firstVisibleItemIndex
-            } else if (previousScrollOffset != firstVisibleItemScrollOffset) {
-                lastScrollingUp = previousScrollOffset > firstVisibleItemScrollOffset
+            val idx = firstVisibleItemIndex
+            val off = firstVisibleItemScrollOffset
+            val updated = computeIsScrollingUpWithHysteresis(
+                previousIndex = previousIndex,
+                previousOffset = previousScrollOffset,
+                currentIndex = idx,
+                currentOffset = off,
+                lastScrollingUp = lastScrollingUp,
+            )
+            if (idx != previousIndex || abs(off - previousScrollOffset) >= ScrollDirectionHysteresisPx) {
+                previousIndex = idx
+                previousScrollOffset = off
+                lastScrollingUp = updated
             }
-            previousIndex = firstVisibleItemIndex
-            previousScrollOffset = firstVisibleItemScrollOffset
             lastScrollingUp
         }
     }.value
@@ -41,13 +66,20 @@ fun LazyGridState.isScrollingUp(): Boolean {
         var previousScrollOffset = firstVisibleItemScrollOffset
         var lastScrollingUp = true
         derivedStateOf {
-            if (previousIndex != firstVisibleItemIndex) {
-                lastScrollingUp = previousIndex > firstVisibleItemIndex
-            } else if (previousScrollOffset != firstVisibleItemScrollOffset) {
-                lastScrollingUp = previousScrollOffset > firstVisibleItemScrollOffset
+            val idx = firstVisibleItemIndex
+            val off = firstVisibleItemScrollOffset
+            val updated = computeIsScrollingUpWithHysteresis(
+                previousIndex = previousIndex,
+                previousOffset = previousScrollOffset,
+                currentIndex = idx,
+                currentOffset = off,
+                lastScrollingUp = lastScrollingUp,
+            )
+            if (idx != previousIndex || abs(off - previousScrollOffset) >= ScrollDirectionHysteresisPx) {
+                previousIndex = idx
+                previousScrollOffset = off
+                lastScrollingUp = updated
             }
-            previousIndex = firstVisibleItemIndex
-            previousScrollOffset = firstVisibleItemScrollOffset
             lastScrollingUp
         }
     }.value
@@ -59,10 +91,11 @@ fun ScrollState.isScrollingUp(): Boolean {
         var previousScrollOffset = value
         var lastScrollingUp = true
         derivedStateOf {
-            if (previousScrollOffset != value) {
-                lastScrollingUp = previousScrollOffset > value
+            val off = value
+            if (abs(off - previousScrollOffset) >= ScrollDirectionHysteresisPx) {
+                lastScrollingUp = previousScrollOffset > off
+                previousScrollOffset = off
             }
-            previousScrollOffset = value
             lastScrollingUp
         }
     }.value

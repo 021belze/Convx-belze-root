@@ -79,7 +79,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -279,12 +279,6 @@ fun AlbumScreen(
 
     val lazyListState = rememberLazyListState()
 
-    val transparentAppBar by remember {
-        derivedStateOf {
-            lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset < 100
-        }
-    }
-
     val tint = rememberHeroTint(albumWithSongs?.album?.thumbnailUrl)
     val onTint = com.convx.music.ui.theme.AppleTokens.onColor(tint)
 
@@ -313,10 +307,10 @@ fun AlbumScreen(
     // read as a doubled/ghosted image, or as no glass at all where the list is
     // sparse. This is the difference that made the nav bar look right and these
     // screens look wrong.
+    val tintState = androidx.compose.runtime.rememberUpdatedState(tint)
     val listBackdrop = rememberLayerBackdrop(
-        onDraw = remember(tint) {
-            val bg = tint
-            { drawRect(bg); drawContent() }
+        onDraw = remember {
+            { drawRect(tintState.value); drawContent() }
         }
     )
     val backdropFreeze = rememberBackdropFreeze()
@@ -374,6 +368,7 @@ fun AlbumScreen(
         state = lazyListState,
         // No bounce here: the top pull drives the hero zoom instead.
         overscrollEffect = heroZoom.listOverscroll(),
+        flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
         modifier = Modifier.heroPullZoom(heroZoom),
         contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
     ) {
@@ -422,16 +417,19 @@ fun AlbumScreen(
                                 IntOffset(x = 0, y = headerOffset)
                             }
                             .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(Color.Black, Color.Transparent),
-                                        startY = size.height * 0.4f,
-                                        endY = size.height
-                                    ),
-                                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                            .drawWithCache {
+                                val fadeBrush = Brush.verticalGradient(
+                                    colors = listOf(Color.Black, Color.Transparent),
+                                    startY = size.height * 0.4f,
+                                    endY = size.height,
                                 )
+                                onDrawWithContent {
+                                    drawContent()
+                                    drawRect(
+                                        brush = fadeBrush,
+                                        blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                                    )
+                                }
                             }
                     ) {
                         Box(

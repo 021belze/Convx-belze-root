@@ -163,7 +163,7 @@ fun ExploreScreen(
     HeroBackground(
         tint = tint,
         heroSource = heroSource,
-        heroScale = heroZoom.scale,
+        heroScaleProvider = { heroZoom.scale },
         modifier = Modifier.fillMaxSize(),
     ) {
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {

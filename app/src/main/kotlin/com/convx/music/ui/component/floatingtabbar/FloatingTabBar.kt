@@ -398,6 +398,7 @@ class FloatingTabBarScrollConnection(
         private set
 
     private var accumulatedScroll = 0f
+    private var topOnlyCollapseAccumPx = 0f
 
     // Plain arrays are read during drawing; snapshot state would invalidate every frame.
     private val scrollClockNs = longArrayOf(0L)
@@ -420,12 +421,14 @@ class FloatingTabBarScrollConnection(
     fun expand() {
         isInline = false
         accumulatedScroll = 0f
+        topOnlyCollapseAccumPx = 0f
         manualExpandUntilNs[0] = clockNs() + ManualExpandGraceNs
     }
 
     fun inline() {
         isInline = true
         accumulatedScroll = 0f
+        topOnlyCollapseAccumPx = 0f
         manualExpandUntilNs[0] = 0L
     }
 
@@ -490,16 +493,21 @@ class FloatingTabBarScrollConnection(
         if (available.y > AtTopSlopPx) {
             if (isInline) {
                 isInline = false
-                accumulatedScroll = 0f
             }
+            accumulatedScroll = 0f
+            topOnlyCollapseAccumPx = 0f
         } else if (abs(consumed.y) > AtTopSlopPx && !isInline) {
-            if (source == NestedScrollSource.UserInput) {
-                manualExpandUntilNs[0] = 0L
-                isInline = true
-                accumulatedScroll = 0f
-            } else if (clockNs() >= manualExpandUntilNs[0]) {
-                isInline = true
-                accumulatedScroll = 0f
+            val allowedToCollapse = source == NestedScrollSource.UserInput || clockNs() >= manualExpandUntilNs[0]
+            if (allowedToCollapse) {
+                if (source == NestedScrollSource.UserInput) {
+                    manualExpandUntilNs[0] = 0L
+                }
+                topOnlyCollapseAccumPx += abs(consumed.y)
+                if (topOnlyCollapseAccumPx > CollapseSlopPx) {
+                    isInline = true
+                    accumulatedScroll = 0f
+                    topOnlyCollapseAccumPx = 0f
+                }
             }
         }
         return Offset.Zero
@@ -510,6 +518,7 @@ internal const val ScrollFreezeTailNs = 120_000_000L
 internal const val ManualExpandGraceNs = 400_000_000L
 internal const val MomentumVelocityEmaAlpha = 0.35f
 internal const val AtTopSlopPx = 0.5f
+internal const val CollapseSlopPx = 12f
 
 /**
  * Creates and remembers a [FloatingTabBarScrollConnection] instance.

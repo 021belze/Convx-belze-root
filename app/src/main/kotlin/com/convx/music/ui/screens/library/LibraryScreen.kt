@@ -120,7 +120,6 @@ fun LibraryScreen(navController: NavController) {
                 LibraryFilter.LIBRARY -> LibraryMixScreen(
                     navController = navController,
                     filterContent = filterContent,
-                    onOpenAllSongs = { filterType = LibraryFilter.SONGS },
                 )
                 LibraryFilter.PLAYLISTS -> LibraryPlaylistsScreen(navController, filterContent)
                 LibraryFilter.SONGS -> LibrarySongsScreen(navController, filterContent)

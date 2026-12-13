@@ -6,7 +6,7 @@
 package com.convx.music.ui.utils
 
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -19,67 +19,53 @@ fun Modifier.fadingEdge(
     right: Dp? = null,
     bottom: Dp? = null,
 ) = graphicsLayer(alpha = 0.99f)
-    .drawWithContent {
-        drawContent()
-        if (top != null) {
-            drawRect(
-                brush =
+    .drawWithCache {
+        val topBrush = top?.let {
+            val endY = it.toPx()
+            if (endY > 0f) {
                 Brush.verticalGradient(
-                    colors =
-                    listOf(
-                        Color.Transparent,
-                        Color.Black,
-                    ),
+                    colors = listOf(Color.Transparent, Color.Black),
                     startY = 0f,
-                    endY = top.toPx(),
-                ),
-                blendMode = BlendMode.DstIn,
-            )
+                    endY = endY,
+                )
+            } else null
         }
-        if (bottom != null) {
-            drawRect(
-                brush =
+        val bottomBrush = bottom?.let {
+            val startY = size.height - it.toPx()
+            if (size.height > startY) {
                 Brush.verticalGradient(
-                    colors =
-                    listOf(
-                        Color.Black,
-                        Color.Transparent,
-                    ),
-                    startY = size.height - bottom.toPx(),
+                    colors = listOf(Color.Black, Color.Transparent),
+                    startY = startY,
                     endY = size.height,
-                ),
-                blendMode = BlendMode.DstIn,
-            )
+                )
+            } else null
         }
-        if (left != null) {
-            drawRect(
-                brush =
+        val leftBrush = left?.let {
+            val endX = it.toPx()
+            if (endX > 0f) {
                 Brush.horizontalGradient(
-                    colors =
-                    listOf(
-                        Color.Black,
-                        Color.Transparent,
-                    ),
+                    colors = listOf(Color.Black, Color.Transparent),
                     startX = 0f,
-                    endX = left.toPx(),
-                ),
-                blendMode = BlendMode.DstIn,
-            )
+                    endX = endX,
+                )
+            } else null
         }
-        if (right != null) {
-            drawRect(
-                brush =
+        val rightBrush = right?.let {
+            val startX = size.width - it.toPx()
+            if (size.width > startX) {
                 Brush.horizontalGradient(
-                    colors =
-                    listOf(
-                        Color.Transparent,
-                        Color.Black,
-                    ),
-                    startX = size.width - right.toPx(),
+                    colors = listOf(Color.Transparent, Color.Black),
+                    startX = startX,
                     endX = size.width,
-                ),
-                blendMode = BlendMode.DstIn,
-            )
+                )
+            } else null
+        }
+        onDrawWithContent {
+            drawContent()
+            topBrush?.let { drawRect(brush = it, blendMode = BlendMode.DstIn) }
+            bottomBrush?.let { drawRect(brush = it, blendMode = BlendMode.DstIn) }
+            leftBrush?.let { drawRect(brush = it, blendMode = BlendMode.DstIn) }
+            rightBrush?.let { drawRect(brush = it, blendMode = BlendMode.DstIn) }
         }
     }
 

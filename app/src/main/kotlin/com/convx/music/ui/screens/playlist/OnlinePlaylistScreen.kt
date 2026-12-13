@@ -293,12 +293,6 @@ fun OnlinePlaylistScreen(
         }
     }
 
-    val transparentAppBar by remember {
-        derivedStateOf {
-            lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset < 150
-        }
-    }
-
     if (isSearching) {
         BackHandler {
             isSearching = false
@@ -393,6 +387,7 @@ fun OnlinePlaylistScreen(
             state = lazyListState,
             // No bounce here: the top pull drives the hero zoom instead.
             overscrollEffect = heroZoom.listOverscroll(),
+            flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
             modifier = Modifier.heroPullZoom(heroZoom),
             contentPadding = LocalPlayerAwareWindowInsets.current
                 .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
@@ -450,7 +445,7 @@ fun OnlinePlaylistScreen(
                                 coroutineScope = coroutineScope,
                                 continuation = viewModel.continuation,
                                 heroBackdrop = heroBackdrop,
-                                heroScale = heroZoom.scale,
+                                heroScaleProvider = { heroZoom.scale },
                             )
                         }
                     }
@@ -728,8 +723,13 @@ fun OnlinePlaylistScreen(
                         )
                     }
 
+                    val showTopBarTitle by remember {
+                        derivedStateOf {
+                            !(lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset < 150)
+                        }
+                    }
                     AnimatedContent(
-                        targetState = !transparentAppBar,
+                        targetState = showTopBarTitle,
                         transitionSpec = {
                             fadeIn().togetherWith(fadeOut())
                         },
@@ -774,6 +774,7 @@ private fun OnlinePlaylistHeader(
     heroBackdrop: LayerBackdrop,
     modifier: Modifier = Modifier,
     heroScale: Float = 1f,
+    heroScaleProvider: (() -> Float)? = null,
 ) {
     val context = LocalContext.current
     val playerConnection = LocalPlayerConnection.current ?: return
@@ -846,7 +847,11 @@ private fun OnlinePlaylistHeader(
                     },
                 )
             } else {
-                AlbumStyleHeroImage(artworkUrl = heroUrl, heroScale = heroScale)
+                AlbumStyleHeroImage(
+                    artworkUrl = heroUrl,
+                    heroScale = heroScale,
+                    heroScaleProvider = heroScaleProvider,
+                )
 
                 Spacer(Modifier.height(16.dp))
 

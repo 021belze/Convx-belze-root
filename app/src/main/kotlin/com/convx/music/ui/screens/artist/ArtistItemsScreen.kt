@@ -158,7 +158,7 @@ fun ArtistItemsScreen(
         tint = tint,
         heroSource = HeroSource.Default,
         bottomGradient = true,
-        heroScale = heroZoom.scale,
+        heroScaleProvider = { heroZoom.scale },
         modifier = Modifier.fillMaxSize(),
     ) {
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
@@ -205,12 +205,14 @@ fun ArtistItemsScreen(
                         state = lazyListState,
                         // No bounce here: the top pull drives the hero zoom instead.
                         overscrollEffect = heroZoom.listOverscroll(),
+                        flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                         modifier = Modifier.heroPullZoom(heroZoom),
                         contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
                     ) {
                         itemsIndexed(
                             items = distinctItems,
                             key = { _, it -> it.id },
+                            contentType = { _, item -> item::class.simpleName ?: "item" },
                         ) { index, item ->
                             YouTubeListItem(
                                 item = item,
@@ -304,12 +306,14 @@ fun ArtistItemsScreen(
                         columns = rememberGridColumns(),
                         // No bounce here: the top pull drives the hero zoom instead.
                         overscrollEffect = heroZoom.listOverscroll(),
+                        flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                         modifier = Modifier.heroPullZoom(heroZoom),
                         contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()
                     ) {
                         items(
                             items = distinctItems,
-                            key = { it.id }
+                            key = { it.id },
+                            contentType = { item -> item::class.simpleName ?: "item" },
                         ) { item ->
                             YouTubeGridItem(
                                 item = item,
