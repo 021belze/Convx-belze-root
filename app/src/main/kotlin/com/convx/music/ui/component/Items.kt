@@ -925,6 +925,7 @@ private fun getAutoPlaylistIcon(name: String): Int = when {
     name == stringResource(R.string.cached_playlist) -> R.drawable.cached
     name == stringResource(R.string.uploaded_playlist) -> R.drawable.backup
     name == stringResource(R.string.filter_local) -> R.drawable.music_note
+    name == stringResource(R.string.queue_all_songs) -> R.drawable.library_music
     name.startsWith(stringResource(R.string.my_top)) -> R.drawable.trending_up
     else -> R.drawable.queue_music
 }

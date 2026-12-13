@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.convx.music.R
 
 import kotlinx.coroutines.delay
@@ -317,22 +318,28 @@ fun ListDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         ProvideDarkGlassDialogTheme(darkGlass) {
-            Surface(
-                modifier = Modifier.widthIn(max = 480.dp).padding(24.dp),
-                shape = if (darkGlass) DarkGlassDialogShape else AlertDialogDefaults.shape,
-                color = if (darkGlass) DarkGlassDialogContainer else AlertDialogDefaults.containerColor,
-                contentColor = if (darkGlass) Color.White else MaterialTheme.colorScheme.onSurface,
-                border = if (darkGlass) BorderStroke(0.75.dp, DarkGlassDialogRim) else null,
-                tonalElevation = if (darkGlass) 0.dp else AlertDialogDefaults.TonalElevation,
+            val dialogBackdrop = rememberLayerBackdrop()
+            CompositionLocalProvider(
+                LocalAppPopoverHost provides null,
+                LocalAppBackdrop provides dialogBackdrop,
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = modifier
-                        .padding(vertical = 24.dp)
-                        .imePadding(),
+                Surface(
+                    modifier = Modifier.widthIn(max = 480.dp).padding(24.dp),
+                    shape = if (darkGlass) DarkGlassDialogShape else AlertDialogDefaults.shape,
+                    color = if (darkGlass) DarkGlassDialogContainer else AlertDialogDefaults.containerColor,
+                    contentColor = if (darkGlass) Color.White else MaterialTheme.colorScheme.onSurface,
+                    border = if (darkGlass) BorderStroke(0.75.dp, DarkGlassDialogRim) else null,
+                    tonalElevation = if (darkGlass) 0.dp else AlertDialogDefaults.TonalElevation,
                 ) {
-                    header?.invoke(this)
-                    LazyColumn(content = content)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = modifier
+                            .padding(vertical = 24.dp)
+                            .imePadding(),
+                    ) {
+                        header?.invoke(this)
+                        LazyColumn(content = content)
+                    }
                 }
             }
         }

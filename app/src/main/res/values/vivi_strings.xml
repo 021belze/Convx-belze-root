@@ -1387,4 +1387,12 @@
     <string name="ai_modify_start">Start</string>
     <string name="ai_modify_processing">Processing…</string>
     <string name="search_albums_empty">No new release albums available</string>
+    <string name="view_mode_list">List view</string>
+    <string name="view_mode_grid">Grid view</string>
+    <string name="switch_to_grid_view">Switch to grid view</string>
+    <string name="switch_to_list_view">Switch to list view</string>
+    <string name="toggle_sort_order">Toggle sort order</string>
+    <string name="sort_ascending">Ascending</string>
+    <string name="section_expanded">Expanded</string>
+    <string name="section_collapsed">Collapsed</string>
 </resources>

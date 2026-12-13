@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +46,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,6 +76,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -96,6 +101,7 @@ import com.convx.music.ui.theme.LocalAccentTextColor
 import com.convx.music.ui.theme.LocalDynamicPlayerThemeColor
 import com.convx.music.ui.theme.rememberBrandFontFamily
 import com.convx.music.ui.utils.fadingEdge
+import com.convx.music.ui.utils.pressWobble
 
 /** Panel corner. A tall panel, so a rounded rect rather than the phone bar's capsule. */
 private val SideBarShape = ContinuousRoundedRectangle(28.dp)
@@ -352,18 +358,31 @@ fun AppFloatingSideBar(
                 )
             }
             if (canExpand || !collapsed) {
-                Icon(
-                    painter = painterResource(if (collapsed) R.drawable.chevron_right_px else R.drawable.chevron_leftpx),
-                    contentDescription = stringResource(
-                        if (collapsed) R.string.expand_side_panel else R.string.collapse_side_panel
-                    ),
-                    tint = panelContentColor.copy(alpha = 0.7f),
+                val collapseInteraction = remember { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .padding(end = if (collapsed) 0.dp else 16.dp)
-                        .size(22.dp)
+                        .padding(end = if (collapsed) 0.dp else 12.dp)
+                        .size(36.dp)
+                        .pressWobble(collapseInteraction)
                         .clip(CircleShape)
-                        .clickable(onClick = onToggleCollapsed),
-                )
+                        .background(panelContentColor.copy(alpha = 0.08f), CircleShape)
+                        .clickable(
+                            interactionSource = collapseInteraction,
+                            indication = ripple(bounded = true),
+                            role = Role.Button,
+                            onClick = onToggleCollapsed,
+                        ),
+                ) {
+                    Icon(
+                        painter = painterResource(if (collapsed) R.drawable.chevron_right_px else R.drawable.chevron_leftpx),
+                        contentDescription = stringResource(
+                            if (collapsed) R.string.expand_side_panel else R.string.collapse_side_panel
+                        ),
+                        tint = panelContentColor.copy(alpha = 0.78f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
 
@@ -760,17 +779,25 @@ fun SideBarAccountRow(
         accentColor = LocalAccentTextColor.current,
     )
     val effectiveColor = if (isSelected) rowMaterial.selectedContentColor else baseContentColor
-    val rowBg = if (isSelected) effectiveColor.copy(alpha = 0.12f) else Color.Transparent
+    val rowBg = if (isSelected) effectiveColor.copy(alpha = 0.14f) else Color.Transparent
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = if (collapsed) Arrangement.Center else Arrangement.Start,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
             .height(SideTabHeight)
+            .pressWobble(rowInteraction, pressedScale = if (collapsed) 0.90f else 0.97f)
             .clip(SideRowShape)
             .background(rowBg, SideRowShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = ripple(bounded = true),
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = if (collapsed) 0.dp else 16.dp),
     ) {
         Box(
             modifier = Modifier.size(SideRowLeadingSlot),
@@ -882,29 +909,51 @@ private fun SideBarSectionView(
             label = "sectionChevronRotation",
         )
 
+        val headerInteraction = remember { MutableInteractionSource() }
+        val expandedLabel = stringResource(R.string.section_expanded)
+        val collapsedLabel = stringResource(R.string.section_collapsed)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = 36.dp)
+                .pressWobble(headerInteraction, pressedScale = 0.97f)
                 .clip(SideRowShape)
-                .clickable { isExpanded = !isExpanded }
-                .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+                .clickable(
+                    interactionSource = headerInteraction,
+                    indication = ripple(bounded = true),
+                    role = Role.Button,
+                    onClick = { isExpanded = !isExpanded },
+                )
+                .semantics {
+                    stateDescription = if (isExpanded) expandedLabel else collapsedLabel
+                }
+                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
         ) {
             Text(
                 text = section.title,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = contentColor.copy(alpha = 0.6f),
+                letterSpacing = 0.4.sp,
+                color = contentColor.copy(alpha = 0.62f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            Icon(
-                painter = painterResource(R.drawable.chevron_right_px),
-                contentDescription = null,
-                tint = contentColor.copy(alpha = 0.45f),
-                modifier = Modifier
-                    .size(16.dp)
-                    .graphicsLayer { rotationZ = chevronRotation },
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.chevron_right_px),
+                    contentDescription = null,
+                    tint = contentColor.copy(alpha = 0.52f),
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = chevronRotation },
+                )
+            }
         }
 
         AnimatedVisibility(
@@ -922,9 +971,10 @@ private fun SideBarSectionView(
         section.title?.let { title ->
             Text(
                 text = title,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = contentColor.copy(alpha = 0.6f),
+                letterSpacing = 0.4.sp,
+                color = contentColor.copy(alpha = 0.62f),
                 modifier = Modifier.padding(start = 16.dp, top = 18.dp, bottom = 4.dp),
             )
         }
@@ -942,16 +992,23 @@ private fun SideBarLinkRow(
 ) {
     val isSelected = link.isSelected
     val effectiveColor = if (isSelected) selectedColor else contentColor
-    val rowBg = if (isSelected) effectiveColor.copy(alpha = 0.12f) else Color.Transparent
+    val rowBg = if (isSelected) effectiveColor.copy(alpha = 0.14f) else Color.Transparent
+    val rowInteraction = remember { MutableInteractionSource() }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .height(SideTabHeight)
+            .pressWobble(rowInteraction, pressedScale = 0.97f)
             .clip(SideRowShape)
             .background(rowBg, SideRowShape)
-            .clickable(onClick = link.onClick)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = ripple(bounded = true),
+                role = Role.Button,
+                onClick = link.onClick,
+            )
             .padding(horizontal = 16.dp),
     ) {
         Box(

@@ -1261,4 +1261,12 @@
     <string name="ai_modify_start">Mulai</string>
     <string name="ai_modify_processing">Memproses…</string>
     <string name="search_albums_empty">Belum ada album rilis baru</string>
+    <string name="view_mode_list">Tampilan daftar</string>
+    <string name="view_mode_grid">Tampilan kisi</string>
+    <string name="switch_to_grid_view">Ubah ke tampilan kisi</string>
+    <string name="switch_to_list_view">Ubah ke tampilan daftar</string>
+    <string name="toggle_sort_order">Balik urutan</string>
+    <string name="sort_ascending">Urut naik</string>
+    <string name="section_expanded">Terbuka</string>
+    <string name="section_collapsed">Tertutup</string>
 </resources>

@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -29,14 +31,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -58,9 +60,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,7 +70,7 @@ import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.LocalPlayerConnection
 import com.convx.music.R
 import com.convx.music.ui.utils.rememberGridColumns
-import com.convx.music.constants.AlbumViewTypeKey
+import com.convx.music.constants.MixViewTypeKey
 import com.convx.music.constants.CONTENT_TYPE_HEADER
 import com.convx.music.constants.CONTENT_TYPE_PLAYLIST
 import com.convx.music.constants.GridItemSize
@@ -103,7 +102,13 @@ import com.convx.music.ui.component.HeroBackground
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.PlaylistGridItem
 import com.convx.music.ui.component.CreatePlaylistDialog
-import com.convx.music.ui.component.HideOnScrollFAB
+import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.GlassViewToggleButton
+import com.convx.music.ui.component.LocalAppPopoverHost
+import com.convx.music.ui.component.PopoverAnchorRect
+import com.convx.music.ui.component.PopoverDivider
+import com.convx.music.ui.component.PopoverMenuItem
+import com.convx.music.ui.component.captureAnchorBounds
 import com.convx.music.ui.component.hasCustomHomeBackground
 import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.component.PlaylistListItem
@@ -130,11 +135,12 @@ import java.util.Locale
 import java.util.UUID
 import androidx.compose.ui.platform.LocalLocale
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryMixScreen(
     navController: NavController,
     filterContent: @Composable () -> Unit,
+    onOpenAllSongs: () -> Unit = {},
     viewModel: LibraryMixViewModel = hiltViewModel(),
 ) {
     val menuState = LocalMenuState.current
@@ -143,7 +149,7 @@ fun LibraryMixScreen(
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
 
-    var viewType by rememberEnumPreference(AlbumViewTypeKey, LibraryViewType.GRID)
+    var viewType by rememberEnumPreference(MixViewTypeKey, LibraryViewType.LIST)
     val (sortType, onSortTypeChange) = rememberEnumPreference(
         MixSortTypeKey,
         MixSortType.CREATE_DATE
@@ -215,6 +221,7 @@ fun LibraryMixScreen(
     // These six are constant for the life of the screen, but were rebuilt on every
     // recomposition and passed straight into keyed lazy items — a new instance each
     // time defeats skipping, so all six rows recomposed on any state change here.
+    val allSongsName = stringResource(R.string.queue_all_songs)
     val likedName = stringResource(R.string.liked)
     val offlineName = stringResource(R.string.offline)
     val myTopName = stringResource(R.string.my_top)
@@ -229,6 +236,9 @@ fun LibraryMixScreen(
             songThumbnails = emptyList(),
         )
 
+    val allSongsPlaylist = remember(allSongsName) {
+        fixedPlaylist("library_all_songs", allSongsName)
+    }
     val likedPlaylist = remember(likedName) {
         fixedPlaylist(PlaylistEntity.LIKED_PLAYLIST_ID, likedName)
     }
@@ -353,7 +363,15 @@ fun LibraryMixScreen(
         }
     }
 
+    val popoverHost = LocalAppPopoverHost.current
+    val moreMenuAnchorHolder = remember { object { var rect = PopoverAnchorRect(0f, 0f, 0f, 0f) } }
+    var showFallbackMoreMenu by remember { mutableStateOf(false) }
+
     val headerContent = @Composable {
+        val createPlaylistLabel = stringResource(R.string.create_playlist)
+        val historyLabel = stringResource(R.string.history)
+        val statsLabel = stringResource(R.string.stats)
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(horizontal = AppleTokens.Gutter),
@@ -370,33 +388,128 @@ fun LibraryMixScreen(
                         MixSortType.NAME -> R.string.sort_by_name
                     }
                 },
+                modifier = Modifier.weight(1f),
             )
 
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LibraryViewType.entries.forEachIndexed { index, type ->
-                    ToggleButton(
-                        checked = viewType == type,
-                        onCheckedChange = { viewType = type },
-                        shapes = when (index) {
-                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                            LibraryViewType.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                        },
-                        modifier = Modifier.semantics { role = Role.RadioButton },
+            GlassViewToggleButton(
+                viewType = viewType,
+                onViewTypeChange = { viewType = it },
+            )
+
+            Spacer(Modifier.width(8.dp))
+
+            Box {
+                GlassCircleButton(
+                    onClick = {
+                        if (popoverHost != null) {
+                            popoverHost.show(moreMenuAnchorHolder.rect) { dismiss ->
+                                PopoverMenuItem(
+                                    title = createPlaylistLabel,
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.playlist_add),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        dismiss()
+                                        showCreatePlaylistDialog = true
+                                    },
+                                )
+                                PopoverDivider()
+                                PopoverMenuItem(
+                                    title = historyLabel,
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.history),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        dismiss()
+                                        navController.navigate("history")
+                                    },
+                                )
+                                PopoverDivider()
+                                PopoverMenuItem(
+                                    title = statsLabel,
+                                    leadingIcon = {
+                                        Icon(
+                                            painter = painterResource(R.drawable.stats),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        dismiss()
+                                        navController.navigate("stats")
+                                    },
+                                )
+                            }
+                        } else {
+                            showFallbackMoreMenu = true
+                        }
+                    },
+                    size = 40.dp,
+                    modifier = Modifier.captureAnchorBounds { moreMenuAnchorHolder.rect = it },
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.more_vert),
+                        contentDescription = stringResource(R.string.more_options),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                if (popoverHost == null) {
+                    DropdownMenu(
+                        expanded = showFallbackMoreMenu,
+                        onDismissRequest = { showFallbackMoreMenu = false },
                     ) {
-                        Icon(
-                            painter = painterResource(
-                                when (type) {
-                                    LibraryViewType.LIST -> R.drawable.list
-                                    LibraryViewType.GRID -> R.drawable.grid_view
-                                }
-                            ),
-                            contentDescription = null,
+                        DropdownMenuItem(
+                            text = { Text(createPlaylistLabel) },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.playlist_add),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            onClick = {
+                                showFallbackMoreMenu = false
+                                showCreatePlaylistDialog = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(historyLabel) },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.history),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            onClick = {
+                                showFallbackMoreMenu = false
+                                navController.navigate("history")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(statsLabel) },
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.stats),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
+                            onClick = {
+                                showFallbackMoreMenu = false
+                                navController.navigate("stats")
+                            },
                         )
                     }
                 }
@@ -470,6 +583,29 @@ fun LibraryMixScreen(
                             contentType = CONTENT_TYPE_HEADER,
                         ) {
                             headerContent()
+                        }
+
+                        item(
+                            key = "allSongsQuickAccess",
+                            contentType = CONTENT_TYPE_PLAYLIST,
+                        ) {
+                            PlaylistListItem(
+                                playlist = allSongsPlaylist,
+                                autoPlaylist = true,
+                                flat = true,
+                                showIconOnly = true,
+                                trailingContent = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.arrow_forward),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bounceClick(onClick = onOpenAllSongs),
+                            )
                         }
 
                         if (showLiked) {
@@ -790,6 +926,22 @@ fun LibraryMixScreen(
                         }
                     }
 
+                    if (allItems.isNotEmpty()) {
+                        item(
+                            key = "pinned_collections_divider",
+                            contentType = CONTENT_TYPE_HEADER,
+                        ) {
+                            HorizontalDivider(
+                                color = AppleTokens.divider,
+                                thickness = 0.6.dp,
+                                modifier = Modifier.padding(
+                                    horizontal = AppleTokens.Gutter,
+                                    vertical = 6.dp,
+                                ),
+                            )
+                        }
+                    }
+
                     items(
                         items = allItems,
                         key = { item ->
@@ -963,6 +1115,22 @@ fun LibraryMixScreen(
                         contentType = CONTENT_TYPE_HEADER,
                     ) {
                         headerContent()
+                    }
+
+                    item(
+                        key = "allSongsQuickAccess",
+                        contentType = CONTENT_TYPE_PLAYLIST,
+                    ) {
+                        PlaylistGridItem(
+                            playlist = allSongsPlaylist,
+                            fillMaxWidth = true,
+                            autoPlaylist = true,
+                            showIconOnly = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bounceClick(onClick = onOpenAllSongs)
+                                .animateItem(),
+                        )
                     }
                     if (showLiked) {
                         item(
@@ -1174,6 +1342,23 @@ fun LibraryMixScreen(
                         }
                     }
 
+                    if (allItems.isNotEmpty()) {
+                        item(
+                            key = "pinned_collections_divider",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = CONTENT_TYPE_HEADER,
+                        ) {
+                            HorizontalDivider(
+                                color = AppleTokens.divider,
+                                thickness = 0.6.dp,
+                                modifier = Modifier.padding(
+                                    horizontal = AppleTokens.Gutter,
+                                    vertical = 6.dp,
+                                ),
+                            )
+                        }
+                    }
+
                     items(
                         items = allItems,
                         key = { item ->
@@ -1274,20 +1459,7 @@ fun LibraryMixScreen(
                 }
             }
         }
-
-            when (viewType) {
-                LibraryViewType.LIST -> HideOnScrollFAB(
-                    lazyListState = lazyListState,
-                    icon = R.drawable.add,
-                    onClick = { showCreatePlaylistDialog = true },
-                )
-                LibraryViewType.GRID -> HideOnScrollFAB(
-                    lazyListState = lazyGridState,
-                    icon = R.drawable.add,
-                    onClick = { showCreatePlaylistDialog = true },
-                )
-            }
-        }
       }
     }
+  }
 }
