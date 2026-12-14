@@ -87,6 +87,7 @@ fun SpeedDialGridItem(
             lineHeight = AppleTokens.CaptionLineHeight,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
+            minLines = 2,
             maxLines = 2,
             textAlign = TextAlign.Center,
             overflow = TextOverflow.Ellipsis,

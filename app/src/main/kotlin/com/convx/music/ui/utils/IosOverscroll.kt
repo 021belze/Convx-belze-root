@@ -412,9 +412,10 @@ private class EdgeAwareFlingBehavior(
     private val delegate: FlingBehavior,
 ) : FlingBehavior {
     override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
-        // Negative velocity scrolls forward (content moves toward the start), so the
-        // relevant edge is whichever direction this fling is actually heading.
-        val atEdge = if (initialVelocity < 0f) {
+        // Inside FlingBehavior.performFling, ScrollingLogic has already applied
+        // reverseIfNeeded: positive velocity scrolls forward (higher indices),
+        // negative velocity scrolls backward (toward index 0).
+        val atEdge = if (initialVelocity > 0f) {
             !state.canScrollForward
         } else {
             !state.canScrollBackward

@@ -44,10 +44,10 @@ fun HeroTintedContent(
     val globalThemeIsDark = base.background.luminance() <= 0.5f
     val globalGlassConfig = LocalGlassEffectConfig.current
     val adaptedGlassConfig = remember(globalGlassConfig, onDark, globalThemeIsDark) {
-        if (onDark && !globalThemeIsDark) {
-            globalGlassConfig.forPlayerSurface(darkBackdrop = true)
-        } else {
-            globalGlassConfig
+        when {
+            onDark && !globalThemeIsDark -> globalGlassConfig.forPlayerSurface(darkBackdrop = true)
+            !onDark && globalThemeIsDark -> globalGlassConfig.forPlayerSurface(darkBackdrop = false)
+            else -> globalGlassConfig
         }
     }
 
@@ -73,36 +73,45 @@ fun HeroTintedContent(
         }
     }
 
-    val scheme = remember(base, tint, onDark, globalThemeIsDark, resolvedCustomText) {
-        val surfaceAdaptedBase = if (onDark && !globalThemeIsDark) {
-            // Subpage has a rich dark artwork tint while the global app is in Light Mode:
-            // adapt surface/container tokens to the dark tint so pills, chips, and
-            // ExpandableText ("Show more") never render light-mode white/pink containers
-            // behind light text.
-            val containerLow = androidx.compose.ui.graphics.lerp(tint, Color.Black, 0.18f)
-            val container = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.08f)
-            val containerHigh = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.14f)
-            val containerHighest = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.20f)
-            base.copy(
-                surface = tint,
-                background = tint,
-                surfaceContainerLowest = containerLow,
-                surfaceContainerLow = containerLow,
-                surfaceContainer = container,
-                surfaceContainerHigh = containerHigh,
-                surfaceContainerHighest = containerHighest,
-                surfaceVariant = containerHighest,
-                primaryContainer = containerHigh,
-                secondaryContainer = containerHigh,
-                tertiaryContainer = container,
-                outline = Color.White.copy(alpha = 0.28f),
-                outlineVariant = Color.White.copy(alpha = 0.16f),
-            )
-        } else {
-            base
+    val globalAccentColor = LocalAccentColor.current
+    val scheme = remember(base, tint, onDark, globalThemeIsDark, resolvedCustomText, globalAccentColor) {
+        val surfaceAdaptedBase = when {
+            onDark && !globalThemeIsDark -> {
+                val containerLow = androidx.compose.ui.graphics.lerp(tint, Color.Black, 0.18f)
+                val container = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.08f)
+                val containerHigh = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.14f)
+                val containerHighest = androidx.compose.ui.graphics.lerp(tint, Color.White, 0.20f)
+                base.copy(
+                    surface = tint,
+                    background = tint,
+                    surfaceContainerLowest = containerLow,
+                    surfaceContainerLow = containerLow,
+                    surfaceContainer = container,
+                    surfaceContainerHigh = containerHigh,
+                    surfaceContainerHighest = containerHighest,
+                    surfaceVariant = containerHighest,
+                    primaryContainer = containerHigh,
+                    secondaryContainer = containerHigh,
+                    tertiaryContainer = container,
+                    surfaceTint = Color.Transparent,
+                    outline = Color.White.copy(alpha = 0.28f),
+                    outlineVariant = Color.White.copy(alpha = 0.16f),
+                )
+            }
+            !onDark && globalThemeIsDark -> {
+                // Reuses applyCuratedBackground (with near-pure-white container separation &
+                // neutral dark text) + Light-Mode tuned accent so Dark Mode pastel primary
+                // never leaks onto a bright artwork surface.
+                base.applyCuratedBackground(tint).applyAccentIcons(globalAccentColor, dark = false)
+            }
+            else -> base
         }
         val tinted = if (tint.isHueless()) {
-            if (onDark) surfaceAdaptedBase.flatText(Color.White) else surfaceAdaptedBase
+            if (onDark) {
+                surfaceAdaptedBase.flatText(Color.White).copy(surfaceTint = Color.Transparent)
+            } else {
+                surfaceAdaptedBase
+            }
         } else {
             surfaceAdaptedBase.accentText(tint, onDark)
         }

@@ -94,6 +94,10 @@
     <string name="theme_mode_light">Light</string>
     <string name="theme_mode_dark">Dark</string>
     <string name="theme_mode_oled">OLED</string>
+    <string name="theme_surface_presets">Theme Presets</string>
+    <string name="theme_surface_presets_desc">Curated Loopin surfaces for the active Light or Dark mode</string>
+    <string name="theme_icon_accent_color">Icon &amp; Accent Color</string>
+    <string name="theme_icon_accent_color_desc">Tints active icons, navigation bar, and interactive controls</string>
 
     <string name="added_to_play_next">Added to play next</string>
     <string name="added_to_queue">Added to the queue</string>

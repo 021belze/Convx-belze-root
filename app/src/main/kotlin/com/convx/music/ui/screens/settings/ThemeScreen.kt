@@ -2,7 +2,6 @@ package com.convx.music.ui.screens.settings
 
 import com.convx.music.ui.utils.appTopBarWindowInsets
 import android.content.res.Configuration
-import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -14,22 +13,20 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import com.convx.music.ui.utils.bounceClick
-import com.convx.music.ui.utils.combinedBounceClick
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,9 +35,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,34 +49,29 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.convx.music.ui.component.ColorPickerDialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
-import com.materialkolor.PaletteStyle
-import com.materialkolor.rememberDynamicColorScheme
 import com.convx.music.R
 import com.convx.music.constants.DarkModeKey
 import com.convx.music.constants.DynamicThemeKey
@@ -89,15 +80,13 @@ import com.convx.music.constants.PureBlackMiniPlayerKey
 import com.convx.music.constants.SelectedThemeColorKey
 import com.convx.music.constants.AppBackgroundColorKey
 import com.convx.music.constants.AppTextColorKey
-import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.theme.DefaultThemeColor
-import com.convx.music.ui.theme.resolveAdaptiveCustomTextColor
+import com.convx.music.ui.theme.LoopinThemeCatalog
+import com.convx.music.ui.theme.resolveCuratedBackgroundColor
 import com.convx.music.ui.theme.vivimusicTheme
-import com.convx.music.ui.theme.ConvxThemePresets
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.ui.text.font.FontWeight
 import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.utils.rememberPreference
@@ -127,33 +116,46 @@ fun ThemeScreen(
     val (_, onDynamicThemeChange) = rememberPreference(DynamicThemeKey, defaultValue = true)
 
     val (backgroundColorInt, onBackgroundColorChange) = rememberPreference(AppBackgroundColorKey, defaultValue = 0)
-    val (textColorInt, onTextColorChange) = rememberPreference(AppTextColorKey, defaultValue = 0)
+    val (_, onTextColorChange) = rememberPreference(AppTextColorKey, defaultValue = 0)
 
     val selectedThemeColor = Color(selectedThemeColorInt)
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isSystemDark = isSystemInDarkTheme()
+    val isDarkEffective = darkMode == DarkMode.ON || (darkMode == DarkMode.AUTO && isSystemDark)
+    var showAccentPicker by rememberSaveable { mutableStateOf(false) }
 
-    // Helper function to handle color selection with dynamic theme toggle
+    // Helper function to handle accent color selection (for active icons & controls only).
+    // Keeps DynamicThemeKey enabled so upgrading users aren't stranded without player artwork glow.
     val handleColorSelection: (Color) -> Unit = { color ->
         onSelectedThemeColorChange(color.toArgb())
-        val isDynamicColor = color == DefaultThemeColor
-        onDynamicThemeChange(isDynamicColor)
+        onDynamicThemeChange(true)
     }
 
-    val onThemeModeSelect: (DarkMode, Boolean) -> Unit = { newMode, newPureBlack ->
+    val onThemeModeSelect: (DarkMode) -> Unit = { newMode ->
+        val switchingPolarity = (newMode == DarkMode.ON) != isDarkEffective
         onDarkModeChange(newMode)
-        onPureBlackChange(newPureBlack)
-        onBackgroundColorChange(0)
+        if (switchingPolarity) {
+            onPureBlackChange(false)
+            onBackgroundColorChange(0)
+            onTextColorChange(0)
+        }
+    }
+
+    val onSelectCuratedPreset: (Color) -> Unit = { bg ->
+        onBackgroundColorChange(bg.toArgb())
         onTextColorChange(0)
+        onPureBlackChange(bg == Color.Black)
     }
 
     val onResetToConvxDefault: () -> Unit = {
         onBackgroundColorChange(0)
         onTextColorChange(0)
+        onPureBlackChange(false)
     }
 
     val onReset: () -> Unit = {
-        onDarkModeChange(DarkMode.AUTO)
+        onDarkModeChange(DarkMode.ON)
         onPureBlackChange(false)
         onSelectedThemeColorChange(DefaultThemeColor.toArgb())
         onDynamicThemeChange(true)
@@ -168,10 +170,9 @@ fun ThemeScreen(
             onThemeModeSelect = onThemeModeSelect,
             selectedThemeColor = selectedThemeColor,
             onSelectedThemeColorChange = handleColorSelection,
+            onOpenAccentPicker = { showAccentPicker = true },
             backgroundColorInt = backgroundColorInt,
-            onBackgroundColorChange = onBackgroundColorChange,
-            textColorInt = textColorInt,
-            onTextColorChange = onTextColorChange,
+            onSelectCuratedPreset = onSelectCuratedPreset,
             onResetToConvxDefault = onResetToConvxDefault,
             onReset = onReset,
         )
@@ -182,12 +183,28 @@ fun ThemeScreen(
             onThemeModeSelect = onThemeModeSelect,
             selectedThemeColor = selectedThemeColor,
             onSelectedThemeColorChange = handleColorSelection,
+            onOpenAccentPicker = { showAccentPicker = true },
             backgroundColorInt = backgroundColorInt,
-            onBackgroundColorChange = onBackgroundColorChange,
-            textColorInt = textColorInt,
-            onTextColorChange = onTextColorChange,
+            onSelectCuratedPreset = onSelectCuratedPreset,
             onResetToConvxDefault = onResetToConvxDefault,
             onReset = onReset,
+        )
+    }
+
+    if (showAccentPicker) {
+        ColorPickerDialog(
+            initialColor = selectedThemeColor,
+            title = stringResource(R.string.theme_icon_accent_color),
+            defaultColor = DefaultThemeColor,
+            onDismiss = { showAccentPicker = false },
+            onConfirm = { picked ->
+                handleColorSelection(picked)
+                showAccentPicker = false
+            },
+            onReset = {
+                handleColorSelection(DefaultThemeColor)
+                showAccentPicker = false
+            },
         )
     }
 
@@ -209,13 +226,12 @@ fun ThemeScreen(
 fun PortraitThemeLayout(
     darkMode: DarkMode,
     pureBlack: Boolean,
-    onThemeModeSelect: (DarkMode, Boolean) -> Unit,
+    onThemeModeSelect: (DarkMode) -> Unit,
     selectedThemeColor: Color,
     onSelectedThemeColorChange: (Color) -> Unit,
+    onOpenAccentPicker: () -> Unit,
     backgroundColorInt: Int,
-    onBackgroundColorChange: (Int) -> Unit,
-    textColorInt: Int,
-    onTextColorChange: (Int) -> Unit,
+    onSelectCuratedPreset: (Color) -> Unit,
     onResetToConvxDefault: () -> Unit,
     onReset: () -> Unit,
 ) {
@@ -247,10 +263,11 @@ fun PortraitThemeLayout(
             darkMode = darkMode,
             pureBlack = pureBlack,
             onThemeModeSelect = onThemeModeSelect,
+            selectedThemeColor = selectedThemeColor,
+            onSelectedThemeColorChange = onSelectedThemeColorChange,
+            onOpenAccentPicker = onOpenAccentPicker,
             backgroundColorInt = backgroundColorInt,
-            onBackgroundColorChange = onBackgroundColorChange,
-            textColorInt = textColorInt,
-            onTextColorChange = onTextColorChange,
+            onSelectCuratedPreset = onSelectCuratedPreset,
             onResetToConvxDefault = onResetToConvxDefault,
             onReset = onReset,
         )
@@ -267,13 +284,12 @@ fun PortraitThemeLayout(
 fun LandscapeThemeLayout(
     darkMode: DarkMode,
     pureBlack: Boolean,
-    onThemeModeSelect: (DarkMode, Boolean) -> Unit,
+    onThemeModeSelect: (DarkMode) -> Unit,
     selectedThemeColor: Color,
     onSelectedThemeColorChange: (Color) -> Unit,
+    onOpenAccentPicker: () -> Unit,
     backgroundColorInt: Int,
-    onBackgroundColorChange: (Int) -> Unit,
-    textColorInt: Int,
-    onTextColorChange: (Int) -> Unit,
+    onSelectCuratedPreset: (Color) -> Unit,
     onResetToConvxDefault: () -> Unit,
     onReset: () -> Unit,
 ) {
@@ -315,10 +331,11 @@ fun LandscapeThemeLayout(
                 darkMode = darkMode,
                 pureBlack = pureBlack,
                 onThemeModeSelect = onThemeModeSelect,
+                selectedThemeColor = selectedThemeColor,
+                onSelectedThemeColorChange = onSelectedThemeColorChange,
+                onOpenAccentPicker = onOpenAccentPicker,
                 backgroundColorInt = backgroundColorInt,
-                onBackgroundColorChange = onBackgroundColorChange,
-                textColorInt = textColorInt,
-                onTextColorChange = onTextColorChange,
+                onSelectCuratedPreset = onSelectCuratedPreset,
                 onResetToConvxDefault = onResetToConvxDefault,
                 onReset = onReset,
             )
@@ -336,14 +353,18 @@ fun LandscapeThemeLayout(
 fun ThemeControls(
     darkMode: DarkMode,
     pureBlack: Boolean,
-    onThemeModeSelect: (DarkMode, Boolean) -> Unit,
+    onThemeModeSelect: (DarkMode) -> Unit,
+    selectedThemeColor: Color,
+    onSelectedThemeColorChange: (Color) -> Unit,
+    onOpenAccentPicker: () -> Unit,
     backgroundColorInt: Int,
-    onBackgroundColorChange: (Int) -> Unit,
-    textColorInt: Int,
-    onTextColorChange: (Int) -> Unit,
+    onSelectCuratedPreset: (Color) -> Unit,
     onResetToConvxDefault: () -> Unit,
     onReset: () -> Unit,
 ) {
+    val isSystemDark = isSystemInDarkTheme()
+    val isDarkEffective = darkMode == DarkMode.ON || (darkMode == DarkMode.AUTO && isSystemDark)
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -364,81 +385,40 @@ fun ThemeControls(
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.Top
                 ) {
-                    // System mode (AUTO)
                     ModeCircle(
-                        darkMode = darkMode,
-                        pureBlack = pureBlack,
-                        targetMode = DarkMode.AUTO,
-                        targetPureBlack = false,
-                        label = stringResource(R.string.theme_mode_system),
-                        onClick = {
-                            onThemeModeSelect(DarkMode.AUTO, false)
-                        },
-                        showIcon = true
-                    )
-                    
-                    // Vertical divider to separate System from manual modes
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 8.dp)
-                            .width(1.dp)
-                            .height(32.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant)
-                    )
-                    
-                    // Manual modes (Light, Dark, Pure Black)
-                    ModeCircle(
-                        darkMode = darkMode,
-                        pureBlack = pureBlack,
-                        targetMode = DarkMode.OFF,
-                        targetPureBlack = false,
+                        isSelected = !isDarkEffective,
+                        isDarkOption = false,
                         label = stringResource(R.string.theme_mode_light),
-                        onClick = {
-                            onThemeModeSelect(DarkMode.OFF, false)
-                        },
-                        showIcon = false
+                        onClick = { onThemeModeSelect(DarkMode.OFF) },
                     )
-                    
+
                     ModeCircle(
-                        darkMode = darkMode,
-                        pureBlack = pureBlack,
-                        targetMode = DarkMode.ON,
-                        targetPureBlack = false,
+                        isSelected = isDarkEffective,
+                        isDarkOption = true,
                         label = stringResource(R.string.theme_mode_dark),
-                        onClick = {
-                            onThemeModeSelect(DarkMode.ON, false)
-                        },
-                        showIcon = false
-                    )
-                    
-                    ModeCircle(
-                        darkMode = darkMode,
-                        pureBlack = pureBlack,
-                        targetMode = DarkMode.ON,
-                        targetPureBlack = true,
-                        label = stringResource(R.string.theme_mode_oled),
-                        onClick = {
-                            onThemeModeSelect(DarkMode.ON, true)
-                        },
-                        showIcon = false
+                        onClick = { onThemeModeSelect(DarkMode.ON) },
                     )
                 }
             }
 
-            AppBackgroundTextColorSection(
-                darkMode = darkMode,
+            CuratedSurfacePresetsSection(
+                isDarkEffective = isDarkEffective,
                 pureBlack = pureBlack,
                 backgroundColorInt = backgroundColorInt,
-                onBackgroundColorChange = onBackgroundColorChange,
-                textColorInt = textColorInt,
-                onTextColorChange = onTextColorChange,
+                onSelectCuratedPreset = onSelectCuratedPreset,
                 onResetToConvxDefault = onResetToConvxDefault,
+            )
+
+            IconAccentColorSection(
+                selectedThemeColor = selectedThemeColor,
+                onSelectedThemeColorChange = onSelectedThemeColorChange,
+                onOpenAccentPicker = onOpenAccentPicker,
             )
 
             TextButton(
@@ -452,42 +432,26 @@ fun ThemeControls(
 }
 
 /**
- * App-wide background and text color controls.
- * Automatically configured with Convx's signature aesthetic palettes when switching modes,
- * while allowing full user customization and curated presets.
+ * Curated Loopin surface presets for Light and Dark modes.
+ * Keeps existing curated presets while retiring free background/text pickers
+ * that could break readability across cards and lists.
  */
 @Composable
-private fun AppBackgroundTextColorSection(
-    darkMode: DarkMode,
+private fun CuratedSurfacePresetsSection(
+    isDarkEffective: Boolean,
     pureBlack: Boolean,
     backgroundColorInt: Int,
-    onBackgroundColorChange: (Int) -> Unit,
-    textColorInt: Int,
-    onTextColorChange: (Int) -> Unit,
+    onSelectCuratedPreset: (Color) -> Unit,
     onResetToConvxDefault: () -> Unit,
 ) {
-    val isSystemDark = androidx.compose.foundation.isSystemInDarkTheme()
-    val isDarkEffective = darkMode == DarkMode.ON || (darkMode == DarkMode.AUTO && isSystemDark)
-    val convxPreset = when {
-        !isDarkEffective -> ConvxThemePresets.LightBackground to ConvxThemePresets.LightText
-        pureBlack -> ConvxThemePresets.PureBlackBackground to ConvxThemePresets.PureBlackText
-        else -> ConvxThemePresets.DarkBackground to ConvxThemePresets.DarkText
+    val activeCuratedBg = remember(backgroundColorInt, isDarkEffective, pureBlack) {
+        resolveCuratedBackgroundColor(backgroundColorInt, isDarkEffective)
+            ?: if (isDarkEffective && pureBlack) Color.Black else null
     }
+    val isCurrentConvxDefault = activeCuratedBg == null
+    val presets = if (isDarkEffective) LoopinThemeCatalog.DarkPresets else LoopinThemeCatalog.LightPresets
 
-    val backgroundColor = if (backgroundColorInt == 0) convxPreset.first else Color(backgroundColorInt)
-    val defaultTextForCurrentBg = if (backgroundColorInt != 0) {
-        if (backgroundColor.luminance() > 0.30f) Color(0xFF1C1C1E) else Color.White
-    } else {
-        convxPreset.second
-    }
-    val textColor = if (textColorInt == 0) defaultTextForCurrentBg else Color(textColorInt)
-
-    val isCurrentConvxDefault = backgroundColorInt == 0 && textColorInt == 0
-
-    var showBackgroundPicker by remember { mutableStateOf(false) }
-    var showTextPicker by remember { mutableStateOf(false) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -495,12 +459,12 @@ private fun AppBackgroundTextColorSection(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.app_background_text_color),
+                    text = stringResource(R.string.theme_surface_presets),
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = stringResource(R.string.app_background_text_color_desc),
+                    text = stringResource(R.string.theme_surface_presets_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -525,62 +489,17 @@ private fun AppBackgroundTextColorSection(
             }
         }
 
-        val displayedTextColor = if (textColorInt != 0) {
-            resolveAdaptiveCustomTextColor(textColorInt, backgroundColor.toArgb())
-        } else {
-            textColor
-        }
-        val textContrastAdjusted = textColorInt != 0 &&
-            displayedTextColor.toArgb() != (textColorInt or 0xFF000000.toInt())
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            AppColorSwatchCard(
-                label = stringResource(R.string.background_color),
-                roleDescription = stringResource(R.string.background_color_role_desc),
-                color = backgroundColor,
-                statusText = stringResource(if (backgroundColorInt != 0) R.string.theme_color_custom else R.string.theme_color_preset),
-                onClick = { showBackgroundPicker = true },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            )
-            AppColorSwatchCard(
-                label = stringResource(R.string.text_color),
-                roleDescription = stringResource(R.string.text_color_role_desc),
-                color = displayedTextColor,
-                statusText = when {
-                    textContrastAdjusted -> stringResource(R.string.theme_color_auto_contrast)
-                    textColorInt != 0 -> stringResource(R.string.theme_color_custom)
-                    else -> stringResource(R.string.theme_color_preset)
-                },
-                onClick = { showTextPicker = true },
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-            )
-        }
-
-        // Quick Presets Row
-        Text(
-            text = stringResource(R.string.presets),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SuggestionChip(
+            FilterChip(
+                selected = isCurrentConvxDefault,
                 onClick = onResetToConvxDefault,
                 label = { Text(stringResource(R.string.convx_default)) },
-                icon = {
-                    if (isCurrentConvxDefault) {
+                leadingIcon = if (isCurrentConvxDefault) {
+                    {
                         Icon(
                             painter = painterResource(R.drawable.check),
                             contentDescription = null,
@@ -588,174 +507,195 @@ private fun AppBackgroundTextColorSection(
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
-                }
+                } else null
             )
 
-            if (!isDarkEffective) {
+            presets.forEach { preset ->
                 ThemePresetChip(
-                    name = "Clean Frost",
-                    bg = Color(0xFFF6F7F9),
-                    text = Color(0xFF1C1C1E),
-                    currentBg = backgroundColor,
-                    currentText = textColor,
-                    onSelect = { bg, tx ->
-                        onBackgroundColorChange(bg.toArgb())
-                        onTextColorChange(tx.toArgb())
-                    }
-                )
-                ThemePresetChip(
-                    name = "Warm Ivory",
-                    bg = Color(0xFFFBF9F5),
-                    text = Color(0xFF2B2625),
-                    currentBg = backgroundColor,
-                    currentText = textColor,
-                    onSelect = { bg, tx ->
-                        onBackgroundColorChange(bg.toArgb())
-                        onTextColorChange(tx.toArgb())
-                    }
-                )
-                ThemePresetChip(
-                    name = "Pure White",
-                    bg = Color(0xFFFFFFFF),
-                    text = Color(0xFF111111),
-                    currentBg = backgroundColor,
-                    currentText = textColor,
-                    onSelect = { bg, tx ->
-                        onBackgroundColorChange(bg.toArgb())
-                        onTextColorChange(tx.toArgb())
-                    }
-                )
-            } else {
-                ThemePresetChip(
-                    name = "Midnight Slate",
-                    bg = Color(0xFF121214),
-                    text = Color(0xFFFFFFFF),
-                    currentBg = backgroundColor,
-                    currentText = textColor,
-                    onSelect = { bg, tx ->
-                        onBackgroundColorChange(bg.toArgb())
-                        onTextColorChange(tx.toArgb())
-                    }
-                )
-                ThemePresetChip(
-                    name = "OLED Pitch",
-                    bg = Color(0xFF000000),
-                    text = Color(0xFFFFFFFF),
-                    currentBg = backgroundColor,
-                    currentText = textColor,
-                    onSelect = { bg, tx ->
-                        onBackgroundColorChange(bg.toArgb())
-                        onTextColorChange(tx.toArgb())
-                    }
-                )
-                ThemePresetChip(
-                    name = "Deep Navy",
-                    bg = Color(0xFF0D1117),
-                    text = Color(0xFFE6EDF3),
-                    currentBg = backgroundColor,
-                    currentText = textColor,
-                    onSelect = { bg, tx ->
-                        onBackgroundColorChange(bg.toArgb())
-                        onTextColorChange(tx.toArgb())
-                    }
+                    name = preset.name,
+                    bg = preset.background,
+                    isSelected = activeCuratedBg == preset.background,
+                    onSelect = { onSelectCuratedPreset(preset.background) }
                 )
             }
         }
     }
+}
 
-    if (showBackgroundPicker) {
-        ColorPickerDialog(
-            initialColor = backgroundColor,
-            title = stringResource(R.string.background_color),
-            defaultColor = convxPreset.first,
-            onDismiss = { showBackgroundPicker = false },
-            onConfirm = {
-                onBackgroundColorChange(it.toArgb())
-                showBackgroundPicker = false
-            },
-            onReset = {
-                onBackgroundColorChange(0)
-                showBackgroundPicker = false
-            }
-        )
+/**
+ * Icon & control accent color picker (Convx 2.0.4 style): lets users customize
+ * active navigation icons, sliders, and highlights without tinting body text or cards.
+ */
+@Composable
+private fun IconAccentColorSection(
+    selectedThemeColor: Color,
+    onSelectedThemeColorChange: (Color) -> Unit,
+    onOpenAccentPicker: () -> Unit,
+) {
+    val isCustomColor = LoopinThemeCatalog.AccentPresets.none {
+        it.color.toArgb() == selectedThemeColor.toArgb()
     }
+    val customLabel = stringResource(R.string.theme_custom_color)
 
-    if (showTextPicker) {
-        ColorPickerDialog(
-            initialColor = textColor,
-            title = stringResource(R.string.text_color),
-            defaultColor = defaultTextForCurrentBg,
-            onDismiss = { showTextPicker = false },
-            onConfirm = {
-                onTextColorChange(it.toArgb())
-                showTextPicker = false
-            },
-            onReset = {
-                onTextColorChange(0)
-                showTextPicker = false
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.theme_icon_accent_color),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.theme_icon_accent_color_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-        )
+            if (selectedThemeColor.toArgb() != DefaultThemeColor.toArgb()) {
+                TextButton(
+                    onClick = { onSelectedThemeColorChange(DefaultThemeColor) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.reset),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LoopinThemeCatalog.AccentPresets.forEach { preset ->
+                val isSelected = selectedThemeColor.toArgb() == preset.color.toArgb()
+                AccentSwatchCircle(
+                    color = preset.color,
+                    label = preset.name,
+                    isSelected = isSelected,
+                    onClick = { onSelectedThemeColorChange(preset.color) },
+                )
+            }
+
+            // Custom accent picker circle (48dp minimum touch target)
+            Column(
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = customLabel,
+                        onClick = onOpenAccentPicker,
+                    )
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val customTint = if (isCustomColor) selectedThemeColor else MaterialTheme.colorScheme.surfaceContainerHighest
+                val customIconTint = if (isCustomColor) {
+                    if (selectedThemeColor.luminance() > 0.5f) Color(0xFF1C1C1E) else Color.White
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(customTint)
+                        .border(
+                            width = if (isCustomColor) 2.5.dp else 1.dp,
+                            color = if (isCustomColor) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.palette),
+                        contentDescription = null,
+                        tint = customIconTint,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    text = customLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isCustomColor) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isCustomColor) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun AppColorSwatchCard(
-    label: String,
-    roleDescription: String,
+private fun AccentSwatchCircle(
     color: Color,
-    statusText: String,
+    label: String,
+    isSelected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    Card(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+    val scale by animateFloatAsState(
+        targetValue = if (isSelected) 1.08f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        label = "accentSwatchScale",
+    )
+    val checkTint = if (color.luminance() > 0.5f) Color(0xFF1C1C1E) else Color.White
+
+    Column(
+        modifier = Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .selectable(
+                selected = isSelected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(CircleShape)
+                .background(color)
+                .border(
+                    width = if (isSelected) 2.5.dp else 1.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(color)
-                        .border(1.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), CircleShape)
-                )
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 2,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+            if (isSelected) {
+                Icon(
+                    painter = painterResource(R.drawable.check),
+                    contentDescription = null,
+                    tint = checkTint,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
-            Text(
-                text = roleDescription,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
         }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -763,15 +703,13 @@ private fun AppColorSwatchCard(
 private fun ThemePresetChip(
     name: String,
     bg: Color,
-    text: Color,
-    currentBg: Color,
-    currentText: Color,
-    onSelect: (Color, Color) -> Unit,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
 ) {
-    val isSelected = currentBg == bg && currentText == text
+    val swatchBorder = if (bg.luminance() > 0.5f) Color.Black.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.35f)
     FilterChip(
         selected = isSelected,
-        onClick = { onSelect(bg, text) },
+        onClick = onSelect,
         label = { Text(name) },
         leadingIcon = {
             Box(
@@ -779,7 +717,7 @@ private fun ThemePresetChip(
                     .size(16.dp)
                     .clip(CircleShape)
                     .background(bg)
-                    .border(1.dp, text.copy(alpha = 0.5f), CircleShape)
+                    .border(1.dp, swatchBorder, CircleShape)
             )
         }
     )
@@ -787,42 +725,13 @@ private fun ThemePresetChip(
 
 @Composable
 fun ModeCircle(
-    darkMode: DarkMode,
-    pureBlack: Boolean,
-    targetMode: DarkMode,
-    targetPureBlack: Boolean,
+    isSelected: Boolean,
+    isDarkOption: Boolean,
     label: String,
-    showIcon: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val isSystemDark = isSystemInDarkTheme()
-    val isSelected = darkMode == targetMode && (targetMode == DarkMode.AUTO || pureBlack == targetPureBlack)
-    
-    val effectiveDark = when (targetMode) {
-        DarkMode.AUTO -> isSystemDark
-        DarkMode.ON -> true
-        DarkMode.OFF -> false
-    }
-    
-    // Use actual system colors for AUTO mode on Android 12+
-    val modeColorScheme = if (targetMode == DarkMode.AUTO && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        if (effectiveDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    } else {
-        rememberDynamicColorScheme(
-            seedColor = DefaultThemeColor,
-            isDark = effectiveDark,
-            style = PaletteStyle.TonalSpot
-        )
-    }
-    
-    val fillColor = when {
-        targetPureBlack -> Color.Black
-        effectiveDark -> modeColorScheme.surface
-        else -> modeColorScheme.surface
-    }
-    
-    // Animated border width
+    val fillColor = if (isDarkOption) Color(0xFF121214) else Color(0xFFF2F2F7)
+
     val borderWidth by animateDpAsState(
         targetValue = if (isSelected) 3.dp else 0.dp,
         animationSpec = spring(
@@ -831,8 +740,7 @@ fun ModeCircle(
         ),
         label = "borderWidth"
     )
-    
-    // Animated scale for the entire circle
+
     val scale by animateFloatAsState(
         targetValue = if (isSelected) 1.05f else 1f,
         animationSpec = spring(
@@ -841,95 +749,77 @@ fun ModeCircle(
         ),
         label = "scale"
     )
-    
+
     val interactionSource = remember { MutableInteractionSource() }
-    
-    val contentDesc = when {
-        targetPureBlack -> stringResource(R.string.cd_pure_black_mode)
-        targetMode == DarkMode.OFF -> stringResource(R.string.cd_light_mode)
-        targetMode == DarkMode.ON -> stringResource(R.string.cd_dark_mode)
-        else -> stringResource(R.string.cd_system_mode)
-    }
-    
+    val contentDesc = stringResource(if (isDarkOption) R.string.cd_dark_mode else R.string.cd_light_mode)
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-    Box(
-        modifier = Modifier
-            .size(48.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(CircleShape)
-            .background(fillColor)
-            .then(
-                if (borderWidth > 0.dp) {
-                    Modifier.border(
-                        width = borderWidth,
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = CircleShape
-                    )
-                } else {
-                    Modifier.border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        shape = CircleShape
-                    )
+        Box(
+            modifier = Modifier
+                .size(52.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
                 }
-            )
-            .bounceClick(
-                interactionSource = interactionSource,
-                indication = ripple(),
-                onClick = onClick
-            )
-            .semantics {
-                contentDescription = contentDesc
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        when {
-            showIcon -> {
+                .clip(CircleShape)
+                .background(fillColor)
+                .then(
+                    if (borderWidth > 0.dp) {
+                        Modifier.border(
+                            width = borderWidth,
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = CircleShape
+                        )
+                    } else {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            shape = CircleShape
+                        )
+                    }
+                )
+                .bounceClick(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = onClick
+                )
+                .semantics {
+                    contentDescription = contentDesc
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isSelected,
+                enter = fadeIn(animationSpec = tween(300)) + scaleIn(
+                    initialScale = 0.3f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ),
+                exit = fadeOut(animationSpec = tween(150)) + scaleOut(
+                    targetScale = 0.3f,
+                    animationSpec = tween(150)
+                )
+            ) {
                 Icon(
-                    painter = painterResource(R.drawable.sync),
+                    painter = painterResource(R.drawable.check),
                     contentDescription = null,
-                    tint = modeColorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
+                    tint = if (fillColor.luminance() > 0.5f) Color(0xFF1C1C1E) else Color.White,
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            isSelected -> {
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = isSelected,
-                    enter = fadeIn(animationSpec = tween(300)) + scaleIn(
-                        initialScale = 0.3f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    ),
-                    exit = fadeOut(animationSpec = tween(150)) + scaleOut(
-                        targetScale = 0.3f,
-                        animationSpec = tween(150)
-                    )
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.check),
-                        contentDescription = null,
-                        tint = if (fillColor.luminance() > 0.5f) Color(0xFF1C1C1E) else Color.White,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
         }
-    }
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-    )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1041,7 +931,7 @@ fun ThemeMockup(
                     Box(
                         modifier = Modifier
                             .size(30.dp)
-                            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape)
                     )
                 }
             }
@@ -1160,7 +1050,7 @@ fun ThemeMockupPortrait(
                     Box(
                         modifier = Modifier
                             .size(18.dp)
-                            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                            .background(MaterialTheme.colorScheme.primary, CircleShape)
                     )
                 }
             }

@@ -25,11 +25,26 @@ import kotlin.math.abs
  * default `SplineBasedDecay` while handing leftover edge velocity cleanly to
  * `IosOverscrollEffect` / `heroPullZoom`.
  */
-internal const val SmoothIosFlingFrictionMultiplier = 0.72f
-internal const val SmoothIosFlingVelocityThresholdPxPerSec = 30f
+internal const val SmoothIosFlingFrictionMultiplier = 0.84f
+internal const val SmoothIosFlingVelocityThresholdPxPerSec = 25f
 
 internal fun resolveSmoothFlingFriction(iosOverscrollEnabled: Boolean): Float =
     if (iosOverscrollEnabled) SmoothIosFlingFrictionMultiplier else 1.0f
+
+/**
+ * Only cancels an active fling decay when the scrollable has genuinely hit an edge
+ * (consumed ~0px for a meaningful scroll delta), avoiding false mid-scroll "catching"
+ * caused by sub-pixel rounding or nested scroll consumers eating a fraction of a pixel.
+ */
+internal fun shouldCancelSmoothFling(delta: Float, consumed: Float): Boolean {
+    val absDelta = abs(delta)
+    if (absDelta <= 0.5f) return false
+    if (abs(consumed) < 0.05f) return true
+    // Catch genuine partial-consumption edge impact (e.g. 5px consumed of 20px)
+    // while ignoring sub-pixel rounding jitter (< 1.5px).
+    val unconsumed = abs(delta - consumed)
+    return unconsumed > maxOf(1.5f, absDelta * 0.25f)
+}
 
 /**
  * Matches Compose's `DefaultScrollMotionDurationScale` so system Developer Options /
@@ -55,9 +70,10 @@ private class SmoothDecayFlingBehavior(
                 val consumed = scrollBy(delta)
                 lastValue = value
                 velocityLeft = this.velocity
-                // Stop immediately upon reaching an edge so the remaining velocity
-                // flows seamlessly into the overscroll / hero bounce spring.
-                if (abs(delta - consumed) > 0.5f) {
+                // Stop only when genuinely pinned at an edge so leftover velocity
+                // flows seamlessly into the overscroll / hero bounce spring without
+                // falsely braking mid-scroll on sub-pixel or nested-scroll deltas.
+                if (shouldCancelSmoothFling(delta, consumed)) {
                     cancelAnimation()
                 }
             }

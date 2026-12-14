@@ -211,25 +211,17 @@ fun AppLandscapeRail(
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
-
-    val backgroundColor = when {
-        useGlass -> Color.Transparent
-        pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt)
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    val backgroundColor = if (useGlass) {
+        Color.Transparent
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
 
-    val selectedContentColor = com.convx.music.ui.theme.LocalAccentColor.current
+    val selectedContentColor = com.convx.music.ui.theme.LocalAccentTextColor.current
     // Non-glass fell back to hardcoded white, which is invisible on a light
     // theme. glassConfig.textColor is already the adaptive colour (computed from
     // what the surface composites to); onSurface is its non-glass equivalent.
-    val unselectedContentColor = when {
-        appTextColorInt != 0 -> Color(appTextColorInt)
-        useGlass -> glassConfig.textColor
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    val unselectedContentColor = if (useGlass) glassConfig.textColor else MaterialTheme.colorScheme.onSurface
 
     val railModifier = if (useGlass) {
         modifier.liquidGlass(

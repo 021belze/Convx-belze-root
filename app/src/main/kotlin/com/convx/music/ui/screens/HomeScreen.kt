@@ -9,7 +9,9 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollFactory
@@ -96,10 +98,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -112,6 +116,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.NavController
@@ -159,6 +164,8 @@ import com.convx.music.db.MusicDatabase
 import com.convx.music.ui.component.SpotlightCard
 import com.convx.music.ui.component.SpotlightCardHeight
 import com.convx.music.ui.component.SpotlightCardSpacing
+import com.convx.music.ui.component.homeCardRim
+import com.convx.music.ui.component.rememberHomeCardShape
 import com.convx.music.db.entities.Album
 import com.convx.music.db.entities.Artist
 import com.convx.music.db.entities.LocalItem
@@ -274,7 +281,8 @@ fun CommunityPlaylistCard(
     item: CommunityPlaylistItem,
     onClick: () -> Unit,
     onSongClick: (SongItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cardShape: androidx.compose.ui.graphics.Shape = rememberHomeCardShape(),
 ) {
     val database = LocalDatabase.current
     val playerConnection = LocalPlayerConnection.current
@@ -287,19 +295,29 @@ fun CommunityPlaylistCard(
     val dbPlaylist by dbPlaylistFlow.collectAsStateWithLifecycle(initialValue =null)
     val isBookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
 
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val cardWidth = (screenWidthDp - 40).coerceIn(280, 344).dp
+    val isDarkCard = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+    val actionBtnBg = if (isDarkCard) AppleTokens.CardSecondary else MaterialTheme.colorScheme.surfaceContainerHighest
+    val actionBtnTint = if (isDarkCard) Color.White else MaterialTheme.colorScheme.onSurface
+
     Card(
         modifier = modifier
-            .width(360.dp)
-            .height(470.dp),
+            .width(cardWidth)
+            .height(470.dp)
+            .homeCardRim(cardShape),
         colors = CardDefaults.cardColors(
             containerColor = containerColor
         ),
-        shape = RoundedCornerShape(AppleTokens.CardCornerLarge),
+        shape = cardShape,
         onClick = onClick
     ) {
         Column(
             modifier = Modifier.fillMaxSize()
-                .background(onSurface.copy(alpha = 0.05f))
+                .background(
+                    if (isDarkCard) onSurface.copy(alpha = 0.05f)
+                    else MaterialTheme.colorScheme.surfaceContainer
+                )
         ) {
             Row(
                 modifier = Modifier
@@ -435,12 +453,12 @@ fun CommunityPlaylistCard(
                     },
                     modifier = Modifier
                         .size(48.dp)
-                        .background(AppleTokens.CardSecondary, CircleShape)
+                        .background(actionBtnBg, CircleShape)
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_widget_play),
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = actionBtnTint,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -453,12 +471,12 @@ fun CommunityPlaylistCard(
                     },
                     modifier = Modifier
                         .size(48.dp)
-                        .background(AppleTokens.CardSecondary, CircleShape)
+                        .background(actionBtnBg, CircleShape)
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.radio),
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = actionBtnTint,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -505,12 +523,12 @@ fun CommunityPlaylistCard(
                     },
                     modifier = Modifier
                         .size(48.dp)
-                        .background(AppleTokens.CardSecondary, CircleShape)
+                        .background(actionBtnBg, CircleShape)
                 ) {
                     Icon(
                         painter = painterResource(if (isBookmarked) R.drawable.library_add_check else R.drawable.library_add),
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = if (isBookmarked) MaterialTheme.colorScheme.primary else actionBtnTint,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -525,7 +543,8 @@ fun DailyDiscoverCard(
     dailyDiscover: com.convx.music.viewmodels.DailyDiscoverItem,
     onClick: () -> Unit,
     navController: NavController,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cardShape: androidx.compose.ui.graphics.Shape = rememberHomeCardShape(),
 ) {
     val database = LocalDatabase.current
     val playCountFlow = remember(dailyDiscover.recommendation.id) { database.getLifetimePlayCount(dailyDiscover.recommendation.id) }
@@ -539,7 +558,6 @@ fun DailyDiscoverCard(
     Card(
         modifier = modifier
             .fillMaxSize()
-            .clip(RoundedCornerShape(AppleTokens.CardCornerLarge))
             .combinedBounceClick(
                 onClick = onClick,
                 onLongClick = {
@@ -558,7 +576,7 @@ fun DailyDiscoverCard(
         colors = CardDefaults.cardColors(
             containerColor = Color.Transparent,
         ),
-        shape = RoundedCornerShape(AppleTokens.CardCornerLarge)
+        shape = cardShape
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
@@ -576,7 +594,15 @@ fun DailyDiscoverCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.5f))
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.62f),
+                                0.26f to Color.Black.copy(alpha = 0.38f),
+                                0.50f to Color.Black.copy(alpha = 0.14f),
+                                0.72f to Color.Black.copy(alpha = 0.50f),
+                                1f to Color.Black.copy(alpha = 0.82f),
+                            )
+                        )
                 )
 
                 Column(
@@ -599,7 +625,7 @@ fun DailyDiscoverCard(
                                 }
                             },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.7f)
+                            color = Color.White.copy(alpha = 0.85f)
                         )
                     }
 
@@ -1207,20 +1233,17 @@ fun HomeScreen(
 
             val horizontalLazyGridItemWidthFactor = if (maxWidth * 0.475f >= 320.dp) 0.475f else 0.85f
             val horizontalLazyGridItemWidth = maxWidth * horizontalLazyGridItemWidthFactor
+            val smoothFlingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior()
             val quickPicksSnapLayoutInfoProvider = remember(quickPicksLazyGridState) {
                 SnapLayoutInfoProvider(
                     lazyGridState = quickPicksLazyGridState,
-                    positionInLayout = { layoutSize, itemSize ->
-                        (layoutSize * horizontalLazyGridItemWidthFactor / 2f - itemSize / 2f)
-                    }
+                    positionInLayout = { _, _ -> 0f }
                 )
             }
             val forgottenFavoritesSnapLayoutInfoProvider = remember(forgottenFavoritesLazyGridState) {
                 SnapLayoutInfoProvider(
                     lazyGridState = forgottenFavoritesLazyGridState,
-                    positionInLayout = { layoutSize, itemSize ->
-                        (layoutSize * horizontalLazyGridItemWidthFactor / 2f - itemSize / 2f)
-                    }
+                    positionInLayout = { _, _ -> 0f }
                 )
             }
 
@@ -1256,6 +1279,7 @@ fun HomeScreen(
                 onLocalItemClick = onLocalItemClick,
                 ytGridItem = ytGridItem,
                 hideHomeFavoriteIcon = hideHomeFavoriteIcon,
+                smoothFlingBehavior = smoothFlingBehavior,
             )
 
             val currentOverscrollFactory = LocalOverscrollFactory.current
@@ -1269,41 +1293,98 @@ fun HomeScreen(
                 currentOverscrollFactory
             }
 
+            val tabletSidebarExpanded = com.convx.music.ui.component.LocalTabletSidebarExpanded.current
             CompositionLocalProvider(LocalOverscrollFactory provides homeOverscrollFactory) {
             LazyColumn(
                 state = lazylistState,
-                flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
+                flingBehavior = smoothFlingBehavior,
                 modifier = Modifier,
                 // Sections had nothing but NavigationTitle's own 12dp padding
                 // between them — ran into each other, felt cramped.
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
             ) {
-                // Screen title, scrolled with the content rather than pinned in the
-                // app bar: the bar is transparent chrome here, and a large title that
-                // scrolls away is what gives the first screenful its weight.
-                item(key = "listen_now_title", contentType = "section_title") {
-                    Text(
-                        text = stringResource(if (localOnly) R.string.filter_local else R.string.listen_now),
-                        fontSize = AppleTokens.TitleLarge,
-                        lineHeight = AppleTokens.TitleLargeLineHeight,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.02).em,
-                        color = LocalContentColor.current,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .windowInsetsPadding(
-                                WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)
+                // Local-only mode shows a compact title; tablet online Home (where MainActivity's
+                // topBar is hidden beside the rail) renders the aligned Loopin brand header so
+                // content keeps clean Apple HIG top spacing.
+                if (localOnly) {
+                    item(key = "local_mode_title", contentType = "section_title") {
+                        Text(
+                            text = stringResource(R.string.filter_local),
+                            fontSize = AppleTokens.TitleLarge,
+                            lineHeight = AppleTokens.TitleLargeLineHeight,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.02).em,
+                            color = LocalContentColor.current,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(
+                                    WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)
+                                )
+                                .padding(
+                                    start = AppleTokens.Gutter,
+                                    end = AppleTokens.Gutter,
+                                    top = AppleTokens.ItemGap,
+                                    bottom = AppleTokens.TextGap,
+                                ),
+                        )
+                    }
+                } else if (tabView && !tabletSidebarExpanded) {
+                    item(key = "tablet_loopin_header", contentType = "section_title") {
+                        val isDarkHeader = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+                        val rimColor = if (isDarkHeader) {
+                            Color.White.copy(alpha = 0.16f)
+                        } else {
+                            Color.Black.copy(alpha = 0.10f)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(
+                                    WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)
+                                )
+                                .padding(
+                                    start = AppleTokens.Gutter,
+                                    end = AppleTokens.Gutter,
+                                    top = AppleTokens.ItemGap,
+                                    bottom = AppleTokens.TextGap,
+                                ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF141416))
+                                    .border(0.75.dp, rimColor, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Image(
+                                    painter = painterResource(R.drawable.ic_loopin_foreground),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = 1.45f
+                                            scaleY = 1.45f
+                                        },
+                                )
+                            }
+                            Text(
+                                text = "Loopin",
+                                fontFamily = com.convx.music.ui.theme.PlusJakartaSansFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 23.sp,
+                                letterSpacing = (-0.03).em,
+                                color = LocalContentColor.current,
+                                maxLines = 1,
                             )
-                            .padding(
-                                start = AppleTokens.Gutter,
-                                end = AppleTokens.Gutter,
-                                top = AppleTokens.ItemGap,
-                                bottom = AppleTokens.TextGap,
-                            ),
-                    )
+                        }
+                    }
                 }
 
                 // YouTube's own mood/genre filters (Energize, Relax, Feel good...).
@@ -1567,6 +1648,7 @@ private data class HomeSectionDeps(
     val onLocalItemClick: (LocalItem) -> Unit,
     val ytGridItem: @Composable (YTItem) -> Unit,
     val hideHomeFavoriteIcon: Boolean,
+    val smoothFlingBehavior: androidx.compose.foundation.gestures.FlingBehavior,
 )
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -1839,6 +1921,7 @@ private fun LazyListScope.localSongShelf(
     }
     item(key = key, contentType = "spotlight_row") {
         LazyRow(
+            flingBehavior = deps.smoothFlingBehavior,
             contentPadding = PaddingValues(horizontal = AppleTokens.Gutter)
                 .plusStart(deps.sideInset),
             horizontalArrangement = Arrangement.spacedBy(SpotlightCardSpacing),
@@ -2025,6 +2108,8 @@ private fun LazyListScope.speedDialSection(
                                         ) {
                                             RandomizeGridItem(
                                                 isLoading = isRandomizing,
+                                                cornerRadiusDp = speedDialCornerOverride,
+                                                modifier = Modifier.fillMaxSize(),
                                                 onClick = {
                                                     if (isRandomizing) {
                                                         randomizeJob.value?.cancel()
@@ -2164,20 +2249,26 @@ private fun LazyListScope.speedDialSection(
                         modifier = Modifier
                             .height(24.dp)
                             .fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         repeat(pagerState.pageCount) { iteration ->
-                            val color = if (pagerState.currentPage == iteration)
+                            val isCurrent = pagerState.currentPage == iteration
+                            val pillWidth by androidx.compose.animation.core.animateDpAsState(
+                                targetValue = if (isCurrent) 18.dp else 6.dp,
+                                label = "speedDialIndicatorWidth",
+                            )
+                            val color = if (isCurrent) {
                                 MaterialTheme.colorScheme.primary
-                            else
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            }
                             Box(
                                 modifier = Modifier
-                                    .padding(4.dp)
+                                    .width(pillWidth)
+                                    .height(6.dp)
                                     .clip(CircleShape)
                                     .background(color)
-                                    .size(8.dp)
                             )
                         }
                     }
@@ -2215,6 +2306,10 @@ private fun LazyListScope.quickPicksSection(
             val distinctQuickPicks =
                 remember(quickPicks) { quickPicks.distinctBy { it.id } }
             val rows = min(QuickPicksGridRows, distinctQuickPicks.size).coerceAtLeast(1)
+            val cleanPressIndication = com.convx.music.ui.utils.rememberCleanRowPressIndication()
+            val cleanRowShape = remember {
+                com.convx.music.ui.component.shapes.ContinuousRoundedRectangle(12.dp)
+            }
             LazyHorizontalGrid(
                 state = deps.quickPicksGridState,
                 rows = GridCells.Fixed(rows),
@@ -2232,7 +2327,7 @@ private fun LazyListScope.quickPicksSection(
                 itemsIndexed(
                     items = distinctQuickPicks,
                     key = { _, it -> it.id }
-                ) { index, originalSong ->
+                ) { _, originalSong ->
                     val song = songMap[originalSong.id] ?: originalSong
 
                     SongListItem(
@@ -2242,8 +2337,7 @@ private fun LazyListScope.quickPicksSection(
                         isActive = song.id == mediaMetadata?.id,
                         isPlaying = isPlaying,
                         isSwipeable = false,
-                        flat = true,
-                        shape = listItemShape(index = index % rows, count = rows),
+                        shape = cleanRowShape,
                         trailingContent = {
                             IconButton(
                                 onClick = {
@@ -2265,6 +2359,7 @@ private fun LazyListScope.quickPicksSection(
                         modifier = Modifier
                             .width(deps.horizontalLazyGridItemWidth)
                             .combinedBounceClick(
+                                indication = cleanPressIndication,
                                 onClick = {
                                     if (song.id == mediaMetadata?.id) {
                                         deps.playerConnection.togglePlayPause()
@@ -2306,7 +2401,9 @@ private fun LazyListScope.communityPlaylistsSection(
         }
 
         item(key = "community_playlists_content", contentType = "carousel") {
+            val communityCardShape = rememberHomeCardShape()
             LazyRow(
+                flingBehavior = deps.smoothFlingBehavior,
                 contentPadding = PaddingValues(horizontal = AppleTokens.Gutter).plusStart(deps.sideInset),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.bleedStart(deps.sideInset)
@@ -2314,6 +2411,7 @@ private fun LazyListScope.communityPlaylistsSection(
                 items(items = playlists, key = { it.playlist.id }) { item ->
                     CommunityPlaylistCard(
                         item = item,
+                        cardShape = communityCardShape,
                         onClick = {
                             deps.navController.navigate("online_playlist/${item.playlist.id.removePrefix("VL")}")
                         },
@@ -2360,11 +2458,19 @@ private fun LazyListScope.dailyDiscoverSection(
             )
         }
         item(key = "daily_discover_content", contentType = "carousel") {
+            val discoverCardShape = rememberHomeCardShape()
+            val isDarkDiscover = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+            val discoverRimBorder = remember(isDarkDiscover) {
+                androidx.compose.foundation.BorderStroke(
+                    width = 0.75.dp,
+                    color = com.convx.music.ui.component.HomeCardStylePolicy.rimColor(isDarkDiscover),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(340.dp)
-                    .padding(horizontal = 16.dp),
+                    .padding(horizontal = AppleTokens.Gutter),
                 contentAlignment = Alignment.Center
             ) {
                 val carouselState = rememberCarouselState { discoverList.size }
@@ -2379,6 +2485,7 @@ private fun LazyListScope.dailyDiscoverSection(
                     val item = discoverList[i]
                     DailyDiscoverCard(
                         dailyDiscover = item,
+                        cardShape = discoverCardShape,
                         onClick = {
                             val song = item.recommendation as? SongItem
                             val mediaMetadata = song?.toMediaMetadata()
@@ -2392,7 +2499,9 @@ private fun LazyListScope.dailyDiscoverSection(
                             }
                         },
                         navController = deps.navController,
-                        modifier = Modifier.maskClip(MaterialTheme.shapes.extraLarge)
+                        modifier = Modifier
+                            .maskClip(discoverCardShape)
+                            .maskBorder(discoverRimBorder, discoverCardShape)
                     )
                 }
             }
@@ -2474,6 +2583,7 @@ private fun LazyListScope.keepListeningSection(
                     // See the local shelf above: a pager spends the whole fling on one page,
                     // so this row felt inert next to the vertical list it sits in.
                     LazyRow(
+                        flingBehavior = deps.smoothFlingBehavior,
                         contentPadding = PaddingValues(horizontal = AppleTokens.Gutter)
                             .plusStart(deps.sideInset),
                         horizontalArrangement = Arrangement.spacedBy(SpotlightCardSpacing),
@@ -2559,6 +2669,7 @@ private fun LazyListScope.accountPlaylistsSection(
             val distinctAccountPlaylists =
                 remember(accountPlaylists) { accountPlaylists.distinctBy { it.id } }
             LazyRow(
+                flingBehavior = deps.smoothFlingBehavior,
                 contentPadding = WindowInsets.systemBars
                     .only(WindowInsetsSides.Horizontal)
                     .asPaddingValues().plusStart(deps.sideInset),
@@ -2604,6 +2715,10 @@ private fun LazyListScope.forgottenFavoritesSection(
             val rows = min(SongGridRows, forgottenFavorites.size)
             val distinctForgottenFavorites =
                 remember(forgottenFavorites) { forgottenFavorites.distinctBy { it.id } }
+            val cleanPressIndication = com.convx.music.ui.utils.rememberCleanRowPressIndication()
+            val cleanRowShape = remember {
+                com.convx.music.ui.component.shapes.ContinuousRoundedRectangle(12.dp)
+            }
             LazyHorizontalGrid(
                 state = deps.forgottenFavoritesGridState,
                 rows = GridCells.Fixed(rows),
@@ -2621,7 +2736,7 @@ private fun LazyListScope.forgottenFavoritesSection(
                 itemsIndexed(
                     items = distinctForgottenFavorites,
                     key = { _, it -> it.id }
-                ) { index, originalSong ->
+                ) { _, originalSong ->
                     val song = songMap[originalSong.id] ?: originalSong
 
                     SongListItem(
@@ -2631,7 +2746,7 @@ private fun LazyListScope.forgottenFavoritesSection(
                         isActive = song.id == mediaMetadata?.id,
                         isPlaying = isPlaying,
                         isSwipeable = false,
-                        shape = listItemShape(index = index % rows, count = rows),
+                        shape = cleanRowShape,
                         trailingContent = {
                             IconButton(
                                 onClick = {
@@ -2654,6 +2769,7 @@ private fun LazyListScope.forgottenFavoritesSection(
                         modifier = Modifier
                             .width(deps.horizontalLazyGridItemWidth)
                             .combinedBounceClick(
+                                indication = cleanPressIndication,
                                 onClick = {
                                     if (song.id == mediaMetadata?.id) {
                                         deps.playerConnection.togglePlayPause()
@@ -2724,6 +2840,7 @@ private fun LazyListScope.similarRecommendationsSection(
 
         item(key = "similar_to_list_${section.index}", contentType = "carousel") {
             LazyRow(
+                flingBehavior = deps.smoothFlingBehavior,
                 contentPadding = WindowInsets.systemBars
                     .only(WindowInsetsSides.Horizontal)
                     .asPaddingValues().plusStart(deps.sideInset),
@@ -2741,6 +2858,7 @@ private fun LazyListScope.similarRecommendationsSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 private fun LazyListScope.homePageSection(
     section: HomeSection.HomePageSection,
     deps: HomeSectionDeps,
@@ -2809,9 +2927,24 @@ private fun LazyListScope.homePageSection(
                 val distinctSectionSongs =
                     remember(sectionSongs) { sectionSongs.distinctBy { it.id } }
                 val rows = min(SongGridRows, distinctSectionSongs.size).coerceAtLeast(1)
+                val cleanPressIndication = com.convx.music.ui.utils.rememberCleanRowPressIndication()
+                val cleanRowShape = remember {
+                    com.convx.music.ui.component.shapes.ContinuousRoundedRectangle(12.dp)
+                }
+                val sectionGridState = rememberLazyGridState()
+                val sectionSnapLayoutInfoProvider = remember(sectionGridState) {
+                    SnapLayoutInfoProvider(
+                        lazyGridState = sectionGridState,
+                        positionInLayout = { _, _ -> 0f }
+                    )
+                }
                 LazyHorizontalGrid(
-                    state = rememberLazyGridState(),
+                    state = sectionGridState,
                     rows = GridCells.Fixed(rows),
+                    flingBehavior = rememberEdgeAwareFlingBehavior(
+                        sectionGridState,
+                        rememberSnapFlingBehavior(sectionSnapLayoutInfoProvider),
+                    ),
                     contentPadding = WindowInsets.systemBars
                         .only(WindowInsetsSides.Horizontal)
                         .asPaddingValues().plusStart(deps.sideInset),
@@ -2823,13 +2956,13 @@ private fun LazyListScope.homePageSection(
                     itemsIndexed(
                         items = distinctSectionSongs,
                         key = { _, it -> it.id }
-                    ) { index, song ->
+                    ) { _, song ->
                         YouTubeListItem(
                             item = song,
                             isActive = song.id == mediaMetadata?.id,
                             isPlaying = isPlaying,
                             isSwipeable = false,
-                            shape = listItemShape(index = index % rows, count = rows),
+                            shape = cleanRowShape,
                             trailingContent = {
                                 IconButton(
                                     onClick = {
@@ -2851,6 +2984,7 @@ private fun LazyListScope.homePageSection(
                             modifier = Modifier
                                 .width(deps.horizontalLazyGridItemWidth)
                                 .combinedBounceClick(
+                                    indication = cleanPressIndication,
                                     onClick = {
                                         if (song.id == mediaMetadata?.id) {
                                             deps.playerConnection.togglePlayPause()
@@ -2879,6 +3013,7 @@ private fun LazyListScope.homePageSection(
             // Render mixed content as horizontal grid items (albums, playlists, artists, etc.)
             item(key = "home_section_list_${section.index}", contentType = "grid_carousel") {
                 LazyRow(
+                    flingBehavior = deps.smoothFlingBehavior,
                     contentPadding = WindowInsets.systemBars
                         .only(WindowInsetsSides.Horizontal)
                         .asPaddingValues().plusStart(deps.sideInset),
@@ -2922,6 +3057,7 @@ private fun LazyListScope.moodAndGenresSection(
             val cardHeight = 96.dp
             LazyHorizontalGrid(
                 rows = GridCells.Fixed(2),
+                flingBehavior = deps.smoothFlingBehavior,
                 contentPadding = PaddingValues(horizontal = AppleTokens.Gutter)
                     .plusStart(deps.sideInset),
                 horizontalArrangement = Arrangement.spacedBy(gap),

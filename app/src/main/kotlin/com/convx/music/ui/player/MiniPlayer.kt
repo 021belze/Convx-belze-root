@@ -325,14 +325,28 @@ private fun NewMiniPlayer(
     }
     val isDynamicBackground = miniPlayerBackground != PlayerBackgroundStyle.DEFAULT
     val staticColor by rememberPreference(PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt())
+    val customGradientStopsRaw by rememberPreference(com.convx.music.constants.PlayerGradientStopsKey, defaultValue = "")
+    val customGradientIsLight = remember(customGradientStopsRaw) {
+        com.convx.music.ui.theme.isGradientLight(
+            com.convx.music.ui.theme.decodeGradientStops(customGradientStopsRaw)
+        )
+    }
 
-    val glassConfig = LocalGlassEffectConfig.current
+    val hasActiveDarkArtworkLayer = when (miniPlayerBackground) {
+        PlayerBackgroundStyle.BLUR,
+        PlayerBackgroundStyle.LIVE_MESH -> true
+        PlayerBackgroundStyle.GRADIENT,
+        PlayerBackgroundStyle.GLOW_ANIMATED -> gradientColors.isNotEmpty()
+        else -> false
+    }
     val dynamicContentColor = when {
         miniPlayerBackground == PlayerBackgroundStyle.STATIC ->
             if (Color(staticColor).luminance() > 0.45f) Color(0xFF1A1A1A) else Color.White
-        glassConfig.isEnabledFor(GlassComponent.MINI_PLAYER) && isGlassAllowed() ->
-            glassConfig.textColor
-        else -> Color.White
+        miniPlayerBackground == PlayerBackgroundStyle.CUSTOM_GRADIENT ->
+            if (customGradientIsLight) Color(0xFF1C1C1E) else Color.White
+        hasActiveDarkArtworkLayer -> Color.White
+        usesGlassSurface -> miniPlayerGlass.textColor
+        else -> MaterialTheme.colorScheme.onSurface
     }
     val useDynamicColors = isDynamicBackground || usesGlassSurface
     val primaryColor = if (useDynamicColors) dynamicContentColor else MaterialTheme.colorScheme.primary

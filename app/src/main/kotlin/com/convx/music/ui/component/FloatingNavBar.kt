@@ -240,90 +240,44 @@ private fun AppFloatingNavBarChrome(
     val useMiniPlayerGlass = glassConfig.isEnabledFor(GlassComponent.MINI_PLAYER) && isGlassAllowed()
     val appleMusicUi = LocalAppleMusicUi.current
 
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
     val glassAllowed = isGlassAllowed()
     val useCustomSolidNavTint = glassConfig.globalEnabled && glassAllowed && !useGlass && glassConfig.surfaceTintColor.isSpecified
     val useCustomSolidMiniTint = glassConfig.globalEnabled && glassAllowed && !useMiniPlayerGlass && glassConfig.surfaceTintColor.isSpecified
-    val solidPillBackgroundColor = when {
-        useCustomSolidNavTint -> glassConfig.surfaceTintColor.copy(alpha = 1f)
-        pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> {
-            val bg = Color(appBackgroundColorInt)
-            if (bg.luminance() > 0.5f) {
-                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
-            } else {
-                lerp(bg, Color.White, 0.08f)
-            }
-        }
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    val solidPillBackgroundColor = if (useCustomSolidNavTint) {
+        glassConfig.surfaceTintColor.copy(alpha = 1f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val solidMiniPlayerBackgroundColor = when {
-        useCustomSolidMiniTint -> glassConfig.surfaceTintColor.copy(alpha = 1f)
-        pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> {
-            val bg = Color(appBackgroundColorInt)
-            if (bg.luminance() > 0.5f) {
-                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
-            } else {
-                lerp(bg, Color.White, 0.08f)
-            }
-        }
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    val solidMiniPlayerBackgroundColor = if (useCustomSolidMiniTint) {
+        glassConfig.surfaceTintColor.copy(alpha = 1f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val backgroundColor = if (useGlass) Color.Transparent else solidPillBackgroundColor
-    val navRefBg = if (useGlass) MaterialTheme.colorScheme.surface else solidPillBackgroundColor
-    val miniRefBg = if (useMiniPlayerGlass) MaterialTheme.colorScheme.surface else solidMiniPlayerBackgroundColor
-    val solidPillTextColor = when {
-        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, navRefBg.toArgb())
-        useCustomSolidNavTint ->
-            if (solidPillBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
-        pureBlack -> Color.White
-        appBackgroundColorInt != 0 -> {
-            if (solidPillBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
-        }
-        else -> MaterialTheme.colorScheme.onSurface
+    val solidPillTextColor = if (useCustomSolidNavTint) {
+        if (solidPillBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
+    } else {
+        MaterialTheme.colorScheme.onSurface
     }
-    val solidMiniPlayerTextColor = when {
-        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, miniRefBg.toArgb())
-        useCustomSolidMiniTint ->
-            if (solidMiniPlayerBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
-        pureBlack -> Color.White
-        appBackgroundColorInt != 0 -> {
-            if (solidMiniPlayerBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
-        }
-        else -> MaterialTheme.colorScheme.onSurface
+    val solidMiniPlayerTextColor = if (useCustomSolidMiniTint) {
+        if (solidMiniPlayerBackgroundColor.luminance() > 0.30f) Color.Black else Color.White
+    } else {
+        MaterialTheme.colorScheme.onSurface
     }
-    val resolvedBarTextColor = if (appTextColorInt == 0 && useGlass) glassConfig.textColor else solidPillTextColor
-    val rawMiniPlayerContentColor = if (appTextColorInt == 0 && useMiniPlayerGlass) glassConfig.textColor else solidMiniPlayerTextColor
+    val resolvedBarTextColor = if (useGlass) glassConfig.textColor else solidPillTextColor
+    val rawMiniPlayerContentColor = if (useMiniPlayerGlass) glassConfig.textColor else solidMiniPlayerTextColor
     val miniPlayerContentColor by animateColorAsState(
         targetValue = rawMiniPlayerContentColor,
         animationSpec = Motion.appear(),
         label = "miniPlayerContentColor",
     )
-    val rawTabTextColor = if (useCustomSolidNavTint && appTextColorInt == 0) {
-        solidPillTextColor
-    } else {
-        resolvedTabTextColor(
-            appTextColorInt = appTextColorInt,
-            useGlass = useGlass,
-            glassTextColor = glassConfig.textColor,
-            pureBlack = pureBlack,
-            appBackgroundColorInt = appBackgroundColorInt,
-            referenceBackgroundColor = navRefBg,
-            fallback = MaterialTheme.colorScheme.onSurface,
-        )
-    }
+    val rawTabTextColor = if (useGlass) glassConfig.textColor else solidPillTextColor
     val tabTextColor by animateColorAsState(
         targetValue = rawTabTextColor,
         animationSpec = Motion.appear(),
         label = "navBarTextColor",
     )
-    val fallbackBgLum = when {
-        pureBlack -> 0f
-        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
-        else -> MaterialTheme.colorScheme.surface.luminance()
-    }
+    val fallbackBgLum = MaterialTheme.colorScheme.background.luminance()
     val navMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
         useGlass = useGlass,
         solidSurfaceColor = solidPillBackgroundColor,
@@ -654,42 +608,19 @@ fun NavBarSearchInputBar(
     val glassAllowed = isGlassAllowed()
     val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && glassAllowed
     val useCustomSolidSearchTint = glassConfig.globalEnabled && glassAllowed && !useGlass && glassConfig.surfaceTintColor.isSpecified
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    val solidSearchBg = when {
-        useCustomSolidSearchTint -> glassConfig.surfaceTintColor.copy(alpha = 1f)
-        pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> {
-            val bg = Color(appBackgroundColorInt)
-            if (bg.luminance() > 0.5f) {
-                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
-            } else {
-                lerp(bg, Color.White, 0.08f)
-            }
-        }
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    val solidSearchBg = if (useCustomSolidSearchTint) {
+        glassConfig.surfaceTintColor.copy(alpha = 1f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
     // On glass, take the adaptive glass content colour rather than a flat white —
     // the search field is the one piece of chrome the user is actively reading.
-    val searchRefBg = if (useGlass) MaterialTheme.colorScheme.surface else solidSearchBg
-    val onTint = if (useCustomSolidSearchTint && appTextColorInt == 0) {
-        if (solidSearchBg.luminance() > 0.5f) Color.Black else Color.White
-    } else {
-        resolvedTabTextColor(
-            appTextColorInt = appTextColorInt,
-            useGlass = useGlass,
-            glassTextColor = glassConfig.textColor,
-            pureBlack = pureBlack,
-            appBackgroundColorInt = appBackgroundColorInt,
-            referenceBackgroundColor = searchRefBg,
-            fallback = MaterialTheme.colorScheme.onSurface,
-        )
+    val onTint = when {
+        useGlass -> glassConfig.textColor
+        useCustomSolidSearchTint -> if (solidSearchBg.luminance() > 0.5f) Color.Black else Color.White
+        else -> MaterialTheme.colorScheme.onSurface
     }
-    val fallbackSearchBgLum = when {
-        pureBlack -> 0f
-        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
-        else -> MaterialTheme.colorScheme.surface.luminance()
-    }
+    val fallbackSearchBgLum = MaterialTheme.colorScheme.background.luminance()
     val searchPillMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
         useGlass = useGlass,
         solidSurfaceColor = solidSearchBg,

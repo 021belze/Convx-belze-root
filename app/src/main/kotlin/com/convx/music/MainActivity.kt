@@ -50,7 +50,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -68,7 +71,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -115,8 +120,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -130,12 +135,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastAny
@@ -251,7 +258,6 @@ import com.convx.music.constants.ShowHistoryButtonKey
 import com.convx.music.constants.ShowStatsButtonKey
 import com.convx.music.constants.AppleMusicUiKey
 import com.convx.music.constants.PauseSearchHistoryKey
-import com.convx.music.constants.AppBackgroundColorKey
 import com.convx.music.constants.PureBlackKey
 import com.convx.music.constants.SYSTEM_DEFAULT
 import com.convx.music.constants.SelectedThemeColorKey
@@ -443,6 +449,11 @@ private class TopBarChromeVisibility {
 
     /** True while the content is against its top edge. */
     private var atTop = true
+
+    fun resetToTop() {
+        visible = true
+        atTop = true
+    }
 
     val connection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -810,10 +821,7 @@ class MainActivity : ComponentActivity() {
         val useDarkTheme = remember(darkTheme, isSystemInDarkTheme) {
             if (darkTheme == DarkMode.AUTO) isSystemInDarkTheme else darkTheme == DarkMode.ON
         }
-        val appBackgroundColorInt by rememberPreference(AppBackgroundColorKey, defaultValue = 0)
-        val effectiveDarkSystemBars = remember(appBackgroundColorInt, useDarkTheme) {
-            if (appBackgroundColorInt != 0) Color(appBackgroundColorInt).luminance() <= 0.5f else useDarkTheme
-        }
+        val effectiveDarkSystemBars = useDarkTheme
 
         LaunchedEffect(effectiveDarkSystemBars) {
             setSystemBarAppearance(effectiveDarkSystemBars)
@@ -932,22 +940,13 @@ class MainActivity : ComponentActivity() {
             // BottomSheetPlayer — completely isolating it from the rest of the app.
             themeColor = selectedThemeColor,
         ) {
-            val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, defaultValue = 0)
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    // The base canvas behind every screen, tab-view's side panel and
-                    // main content pane included — HomeImageBackground and similar
-                    // per-screen overlays paint on top of this, but this is what shows
-                    // through wherever they don't, so it must follow the user's global
-                    // background color too, not just pureBlack vs the raw theme surface.
-                    .background(
-                        when {
-                            appBackgroundColorInt != 0 -> Color(appBackgroundColorInt)
-                            pureBlack -> Color.Black
-                            else -> MaterialTheme.colorScheme.surface
-                        }
-                    )
+                    // The base canvas behind every screen — vivimusicTheme already
+                    // resolves pureBlack and any curated surface preset into
+                    // MaterialTheme.colorScheme.background.
+                    .background(MaterialTheme.colorScheme.background)
             ) {
                 val focusManager = LocalFocusManager.current
                 val density = LocalDensity.current
@@ -1496,6 +1495,7 @@ class MainActivity : ComponentActivity() {
                 // search query pushes a new entry on the SAME destination template
                 // ("search/{query}"), which would not otherwise register as a change.
                 LaunchedEffect(navBackStackEntry, effectiveRoute) {
+                    topBarChrome.resetToTop()
                     // Only the results route (search/{query}) carries a query arg;
                     // the search_input landing does not â€” guard against a null arg
                     // so tapping search never NPEs.
@@ -1611,11 +1611,7 @@ class MainActivity : ComponentActivity() {
                     historyButtonEnabled && !(pauseListenHistory && eventCount == 0)
                 }
 
-                val baseBg = when {
-                    appBackgroundColorInt != 0 -> Color(appBackgroundColorInt)
-                    pureBlack -> Color.Black
-                    else -> MaterialTheme.colorScheme.surfaceContainer
-                }
+                val baseBg = MaterialTheme.colorScheme.background
 
                 // Remember the draw lambda so rememberLayerBackdrop (which keys on it)
                 // isn't recreated on every app recomposition, forcing a full backdrop
@@ -1972,9 +1968,7 @@ class MainActivity : ComponentActivity() {
                                         val isTopBarActionEnabled by remember {
                                             derivedStateOf { chromeAlphaState.value > 0.1f }
                                         }
-                                        val scrimColor = rememberAppBackgroundTint(
-                                            MaterialTheme.colorScheme.background
-                                        )
+                                        val scrimColor = MaterialTheme.colorScheme.background
                                         val topBarScrimBrush = remember(scrimColor) {
                                             Brush.verticalGradient(
                                                 0f to scrimColor.copy(alpha = 0.82f),
@@ -1984,48 +1978,135 @@ class MainActivity : ComponentActivity() {
                                                 1f to Color.Transparent,
                                             )
                                         }
-                                        if (showChromeScrim) {
-                                            Box(
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .align(Alignment.TopCenter)
+                                                .graphicsLayer { alpha = chromeAlphaState.value }
+                                                .background(topBarScrimBrush)
+                                        ) {
+                                            androidx.compose.foundation.layout.Spacer(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(AppBarHeight * 1.9f)
-                                                    .align(Alignment.TopCenter)
-                                                    .graphicsLayer { alpha = chromeAlphaState.value }
-                                                    .background(topBarScrimBrush)
+                                                    .windowInsetsPadding(WindowInsets.statusBars)
+                                                    .height(AppBarHeight + 24.dp)
                                             )
                                         }
+                                        val isHomeRoute = effectiveRoute == Screens.Home.route
+                                        if (isHomeRoute) {
+                                            val isDarkBar = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+                                            val logoRimColor = if (isDarkBar) {
+                                                Color.White.copy(alpha = 0.16f)
+                                            } else {
+                                                Color.Black.copy(alpha = 0.10f)
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .graphicsLayer { alpha = chromeAlphaState.value }
+                                                    .then(
+                                                        if (!isTopBarActionEnabled) {
+                                                            Modifier.clearAndSetSemantics {}
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                                    .windowInsetsPadding(
+                                                        WindowInsets.systemBars
+                                                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                                                            .union(
+                                                                cutoutInsets.only(WindowInsetsSides.Start + WindowInsetsSides.End)
+                                                            )
+                                                    )
+                                                    .padding(start = sideBarContentInset)
+                                                    .height(56.dp)
+                                                    .padding(
+                                                        start = com.convx.music.ui.theme.AppleTokens.Gutter,
+                                                        end = com.convx.music.ui.theme.AppleTokens.Gutter - 7.dp,
+                                                    ),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(0xFF141416))
+                                                            .border(0.75.dp, logoRimColor, CircleShape),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Image(
+                                                            painter = painterResource(R.drawable.ic_loopin_foreground),
+                                                            contentDescription = null,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier
+                                                                .fillMaxSize()
+                                                                .graphicsLayer {
+                                                                    scaleX = 1.45f
+                                                                    scaleY = 1.45f
+                                                                },
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = "Loopin",
+                                                        fontFamily = com.convx.music.ui.theme.PlusJakartaSansFontFamily,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 23.sp,
+                                                        letterSpacing = (-0.03).em,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .clip(CircleShape)
+                                                        .then(
+                                                            if (isTopBarActionEnabled) {
+                                                                Modifier.clickable(
+                                                                    role = androidx.compose.ui.semantics.Role.Button,
+                                                                    onClick = {
+                                                                        if (enableSettingsPopup) {
+                                                                            showSettingDialoge = true
+                                                                        } else {
+                                                                            navController.navigate(Screens.Settings.route) {
+                                                                                popUpTo(navController.graph.startDestinationId) {
+                                                                                    saveState = true
+                                                                                }
+                                                                                launchSingleTop = true
+                                                                                restoreState = true
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                )
+                                                            } else {
+                                                                Modifier
+                                                            }
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    TopBarSettingsButtonContent(accountImageUrl)
+                                                }
+                                            }
+                                        } else {
                                         TopAppBar(
                                         title = {
-                                            // Home shows the wordmark; every other tab keeps
-                                            // its own title.
-                                            val isHome = effectiveRoute == Screens.Home.route
                                             Text(
-                                                text = if (isHome) {
-                                                    BrandName
-                                                } else {
-                                                    currentTitleRes?.let { stringResource(it) } ?: ""
-                                                },
+                                                text = currentTitleRes?.let { stringResource(it) } ?: "",
                                                 style = MaterialTheme.typography.titleLarge.copy(
-                                                    // Display face is for the wordmark only;
-                                                    // other tab titles keep the app typeface.
-                                                    fontFamily = if (isHome) rememberBrandFontFamily() else null,
-                                                    fontWeight = if (isHome) FontWeight.SemiBold else FontWeight.Bold,
+                                                    fontWeight = FontWeight.Bold,
                                                     fontSize = 24.sp,
-                                                    letterSpacing = if (isHome) 1.5.sp else 0.sp,
+                                                    letterSpacing = 0.sp,
                                                 ),
-                                                // The bar is a Scaffold slot outside the screen
-                                                // content, so this is the app-wide accent text
-                                                // colour, not any screen's hero tint.
-                                                color = LocalAccentTextColor.current,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 modifier = Modifier.padding(start = 4.dp),
                                             )
                                         },
                                         actions = {
-                                            // History/Stats/Together moved to Settings (see
-                                            // SettingsScreen.kt's ACTIVITY section + the
-                                            // existing ACCOUNT entry) â€” the top bar now
-                                            // shows only the wordmark and this settings/
-                                            // profile pill, per the simplified-chrome pass.
                                              IconButton(
                                                   onClick = {
                                                       if (enableSettingsPopup) {
@@ -2040,7 +2121,6 @@ class MainActivity : ComponentActivity() {
                                                           }
                                                       }
                                                   },
-                                                  enabled = if (effectiveRoute == Screens.Home.route) isTopBarActionEnabled else true
                                               ) {
                                                 TopBarSettingsButtonContent(accountImageUrl)
                                             }
@@ -2055,9 +2135,6 @@ class MainActivity : ComponentActivity() {
                                             navigationIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                                         ),
                                         modifier = Modifier
-                                            .graphicsLayer {
-                                                alpha = if (effectiveRoute == Screens.Home.route) chromeAlphaState.value else 1f
-                                            }
                                             .windowInsetsPadding(
                                                 cutoutInsets.only(WindowInsetsSides.Start + WindowInsetsSides.End)
                                             )
@@ -2068,6 +2145,7 @@ class MainActivity : ComponentActivity() {
                                             // screen's own content already gets.
                                             .padding(start = sideBarContentInset)
                                     )
+                                        }
                                     }
                                 }
                             }
@@ -2106,6 +2184,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         } else {
                                             navController.currentBackStackEntry?.savedStateHandle?.set("scrollToTop", true)
+                                            topBarChrome.resetToTop()
                                             coroutineScope.launch {
                                                 topAppBarScrollBehavior.state.resetHeightOffset()
                                             }
@@ -3157,31 +3236,32 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun TopBarSettingsButtonContent(accountImageUrl: String?) {
-    androidx.compose.material3.BadgedBox(badge = {}) {
-        if (accountImageUrl != null) {
-            AsyncImage(
-                model = accountImageUrl,
-                contentDescription = stringResource(R.string.account),
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(androidx.compose.foundation.shape.CircleShape)
-            )
-        } else {
-            val composition by rememberLottieComposition(
-                LottieCompositionSpec.RawRes(R.raw.setting)
-            )
-            val progress by animateLottieCompositionAsState(
-                composition = composition,
-                isPlaying = true,
-                iterations = 1,
-                speed = 1.5f
-            )
-
-            LottieAnimation(
-                composition = composition,
-                progress = { progress },
-                modifier = Modifier.size(50.dp),
-                contentScale = ContentScale.Fit
+    val isDark = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+    val rimColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
+    if (accountImageUrl != null) {
+        AsyncImage(
+            model = accountImageUrl,
+            contentDescription = stringResource(R.string.account),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .border(0.75.dp, rimColor, CircleShape)
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .border(0.75.dp, rimColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.account),
+                contentDescription = stringResource(R.string.settings),
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(19.dp),
             )
         }
     }

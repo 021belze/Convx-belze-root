@@ -318,18 +318,12 @@ fun rememberHeroTint(
 }
 
 /**
- * The screen background tint actually used — [contentTint] (per-screen, derived
- * from artwork/thumbnails) when the user is on system/dynamic color, or their
- * own picked color (Theme settings) as a flat override when they're not. Ties
- * "custom theme color" directly to what screens paint behind their content,
- * not just Material's accent colors.
+ * Returns the screen's content-derived background tint directly.
+ * User-selected [SelectedThemeColorKey] now accents active icons & controls only
+ * (Plan 2.24), so it never overrides screen backgrounds with a flat accent wash.
  */
 @Composable
-fun rememberAppBackgroundTint(contentTint: Color): Color {
-    val (isDynamic) = rememberPreference(DynamicThemeKey, defaultValue = true)
-    val (selectedColorInt) = rememberPreference(SelectedThemeColorKey, defaultValue = DefaultThemeColor.toArgb())
-    return if (isDynamic) contentTint else Color(selectedColorInt)
-}
+fun rememberAppBackgroundTint(contentTint: Color): Color = contentTint
 
 /**
  * Album-screen style hero header: a full-width square artwork that fades

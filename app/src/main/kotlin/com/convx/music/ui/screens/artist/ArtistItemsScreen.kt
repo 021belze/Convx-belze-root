@@ -65,6 +65,7 @@ import com.convx.music.ui.component.HeroSource
 import com.convx.music.ui.component.IconButton
 import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalMenuState
+import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.component.YouTubeGridItem
 import com.convx.music.ui.component.YouTubeListItem
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
@@ -119,7 +120,7 @@ fun ArtistItemsScreen(
     // Same hero treatment as MoodAndGenresScreen: this used to be a bare
     // Material TopAppBar over a plain surface, which is why the app's glass
     // stopped at the edge of this screen.
-    val tint = Color.Black
+    val tint = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
     val onTint = AppleTokens.onColor(tint)
 
     // Unattached: the safe ambient backdrop for anything drawn inside the list.

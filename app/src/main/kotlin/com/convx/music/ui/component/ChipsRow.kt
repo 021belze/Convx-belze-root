@@ -6,14 +6,17 @@
 package com.convx.music.ui.component
 
 import android.annotation.SuppressLint
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +24,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,37 +34,197 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.VerticalDivider
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.convx.music.R
 import com.convx.music.ui.screens.OptionStats
+import com.convx.music.ui.theme.AppleTokens
+import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+
+internal data class GlassChipVisualColors(
+    val fillColor: Color,
+    val borderColor: Color,
+    val textColor: Color,
+    val isSolid: Boolean,
+)
+
+/**
+ * Pure policy for Apple iOS 26/27 Glass-to-Solid filter pills (QueueModePill style):
+ * translucent frosted pill with hairline rim at rest, transitioning smoothly to a crisp
+ * solid pill whenever selected or pressed. Safe inside [appBackdrop] (zero self-cycle).
+ */
+internal object GlassChipStylePolicy {
+    fun resolve(
+        isDarkSurface: Boolean,
+        isSelected: Boolean,
+        isPressed: Boolean,
+        isNearPureWhite: Boolean = false,
+        customIdleBg: Color = Color.Unspecified,
+        customSelectedBg: Color = Color.Unspecified,
+        customIdleLabel: Color = Color.Unspecified,
+        customSelectedLabel: Color = Color.Unspecified,
+    ): GlassChipVisualColors {
+        val isSolid = isSelected || isPressed
+        if (isSolid) {
+            val defaultFill = if (isDarkSurface) Color.White else Color(0xFF1C1C1E)
+            val fill = if (customSelectedBg.isSpecified) customSelectedBg else defaultFill
+            val defaultLabel = if (fill.alpha >= 0.5f) {
+                if (fill.luminance() > 0.5f) Color(0xFF121214) else Color.White
+            } else {
+                if (isDarkSurface) Color.White else Color(0xFF1C1C1E)
+            }
+            val label = if (customSelectedLabel.isSpecified) customSelectedLabel else defaultLabel
+            return GlassChipVisualColors(
+                fillColor = fill,
+                borderColor = Color.Transparent,
+                textColor = label,
+                isSolid = true,
+            )
+        }
+
+        val idleFill = when {
+            customIdleBg.isSpecified -> customIdleBg
+            isDarkSurface -> Color.White.copy(alpha = 0.11f)
+            isNearPureWhite -> Color(0xFFEFEFF4).copy(alpha = 0.78f)
+            else -> Color.White.copy(alpha = 0.62f)
+        }
+        val idleBorder = when {
+            isDarkSurface -> Color.White.copy(alpha = 0.20f)
+            isNearPureWhite -> Color.Black.copy(alpha = 0.12f)
+            else -> Color.Black.copy(alpha = 0.10f)
+        }
+        val idleLabel = when {
+            customIdleLabel.isSpecified -> customIdleLabel
+            isDarkSurface -> Color.White.copy(alpha = 0.92f)
+            else -> Color(0xFF1C1C1E)
+        }
+        return GlassChipVisualColors(
+            fillColor = idleFill,
+            borderColor = idleBorder,
+            textColor = idleLabel,
+            isSolid = false,
+        )
+    }
+}
+
+private val GlassChipPillShape = ContinuousRoundedRectangle(percent = 50)
+
+@Composable
+private fun GlassFilterPill(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = Color.Unspecified,
+    selectedContainerColor: Color = Color.Unspecified,
+    labelColor: Color = Color.Unspecified,
+    selectedLabelColor: Color = Color.Unspecified,
+) {
+    val bgLum = MaterialTheme.colorScheme.background.luminance()
+    val isDarkSurface = bgLum <= 0.5f
+    val isNearPureWhite = bgLum > 0.96f
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val targetColors = GlassChipStylePolicy.resolve(
+        isDarkSurface = isDarkSurface,
+        isSelected = isSelected,
+        isPressed = isPressed,
+        isNearPureWhite = isNearPureWhite,
+        customIdleBg = containerColor,
+        customSelectedBg = selectedContainerColor,
+        customIdleLabel = labelColor,
+        customSelectedLabel = selectedLabelColor,
+    )
+
+    val animatedFill by animateColorAsState(
+        targetValue = targetColors.fillColor,
+        animationSpec = tween(durationMillis = 170),
+        label = "glassChipFill",
+    )
+    val animatedBorder by animateColorAsState(
+        targetValue = targetColors.borderColor,
+        animationSpec = tween(durationMillis = 170),
+        label = "glassChipBorder",
+    )
+    val animatedText by animateColorAsState(
+        targetValue = targetColors.textColor,
+        animationSpec = tween(durationMillis = 170),
+        label = "glassChipText",
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "glassChipScale",
+    )
+
+    // 44dp touch wrapper vertically centering the 34dp capsule pill for comfortable taps.
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minHeight = 44.dp)
+            .selectable(
+                selected = isSelected,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab,
+                onClick = onClick,
+            ),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .height(34.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(GlassChipPillShape)
+                .background(animatedFill, GlassChipPillShape)
+                .border(0.75.dp, animatedBorder, GlassChipPillShape)
+                .padding(horizontal = 16.dp),
+        ) {
+            Text(
+                text = label,
+                fontSize = 14.sp,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                color = animatedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 @Composable
 fun <E> ChipsRow(
@@ -67,69 +232,30 @@ fun <E> ChipsRow(
     currentValue: E,
     onValueUpdate: (E) -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
-    // Callers sitting over their own blurred hero backdrop (search results, over
-    // a hero blur) pass transparent/tint-based colors here instead of the
-    // Material defaults, so the chips read as part of the glass, not a card.
-    selectedContainerColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    containerColor: Color = Color.Unspecified,
+    selectedContainerColor: Color = Color.Unspecified,
     labelColor: Color = Color.Unspecified,
     selectedLabelColor: Color = Color.Unspecified,
 ) {
     Row(
-        modifier =
-        modifier
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)),
+            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal))
+            .padding(horizontal = AppleTokens.Gutter),
     ) {
-        Spacer(Modifier.width(12.dp))
-
         chips.forEach { (value, label) ->
-            val isSelected = currentValue == value
-
-            // Animate the corner radius based on selection
-            val cornerRadius by animateDpAsState(
-                targetValue = if (isSelected) 20.dp else 8.dp,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMedium
-                ),
-                label = "corner_radius"
-            )
-
-            FilterChip(
-                label = { Text(label) },
-                selected = isSelected,
-                colors = FilterChipDefaults.filterChipColors(
-                    containerColor = containerColor,
-                    selectedContainerColor = selectedContainerColor,
-                    labelColor = labelColor,
-                    selectedLabelColor = selectedLabelColor,
-                ),
+            GlassFilterPill(
+                label = label,
+                isSelected = currentValue == value,
                 onClick = { onValueUpdate(value) },
-                leadingIcon = if (isSelected) {
-                    {
-                        Icon(
-                            imageVector = Icons.Filled.Done,
-                            contentDescription = null,
-                            tint = selectedLabelColor,
-                            modifier = Modifier.size(FilterChipDefaults.IconSize),
-                        )
-                    }
-                } else {
-                    null
-                },
-                shape = RoundedCornerShape(cornerRadius),
-                border = null,
-                modifier = Modifier.animateContentSize(
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    )
-                )
+                containerColor = containerColor,
+                selectedContainerColor = selectedContainerColor,
+                labelColor = labelColor,
+                selectedLabelColor = selectedLabelColor,
             )
-
-            Spacer(Modifier.width(8.dp))
         }
     }
 }
@@ -144,7 +270,7 @@ fun <Int> ChoiceChipsRow(
     currentValue: Int,
     onValueUpdate: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    containerColor: Color = Color.Unspecified,
 ) {
     val popoverHost = LocalAppPopoverHost.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -162,89 +288,129 @@ fun <Int> ChoiceChipsRow(
         label = "rotation",
     )
 
+    val bgLum = MaterialTheme.colorScheme.background.luminance()
+    val isDarkSurface = bgLum <= 0.5f
+    val isNearPureWhite = bgLum > 0.96f
+    val triggerInteraction = remember { MutableInteractionSource() }
+    val triggerPressed by triggerInteraction.collectIsPressedAsState()
+    val triggerColors = GlassChipStylePolicy.resolve(
+        isDarkSurface = isDarkSurface,
+        isSelected = menuExpanded,
+        isPressed = triggerPressed,
+        isNearPureWhite = isNearPureWhite,
+        customIdleBg = containerColor,
+    )
+    val triggerBg by animateColorAsState(
+        targetValue = triggerColors.fillColor,
+        animationSpec = tween(170),
+        label = "choiceTriggerBg",
+    )
+    val triggerBorder by animateColorAsState(
+        targetValue = triggerColors.borderColor,
+        animationSpec = tween(170),
+        label = "choiceTriggerBorder",
+    )
+    val triggerContent by animateColorAsState(
+        targetValue = triggerColors.textColor,
+        animationSpec = tween(170),
+        label = "choiceTriggerContent",
+    )
+
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)),
+                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Horizontal))
+                .padding(horizontal = AppleTokens.Gutter),
         ) {
-            Spacer(Modifier.width(12.dp))
             Box(contentAlignment = Alignment.Center) {
-                FilterChip(
-                    selected = false,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .captureAnchorBounds { chipAnchor = it },
-                    onClick = {
-                        if (popoverHost != null) {
-                            menuExpanded = true
-                            popoverHost.show(chipAnchor) { dismiss ->
-                                options.forEachIndexed { idx, option ->
-                                    val isCurrent = option.first == selectedOption
-                                    PopoverMenuItem(
-                                        title = option.second,
-                                        accentColor = if (isCurrent) MaterialTheme.colorScheme.primary else Color.Unspecified,
-                                        trailing = if (isCurrent) {
-                                            {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.done),
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
+                        .defaultMinSize(minHeight = 44.dp)
+                        .captureAnchorBounds { chipAnchor = it }
+                        .clickable(
+                            interactionSource = triggerInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = {
+                                if (popoverHost != null) {
+                                    menuExpanded = true
+                                    popoverHost.show(chipAnchor) { dismiss ->
+                                        options.forEachIndexed { idx, option ->
+                                            val isCurrent = option.first == selectedOption
+                                            PopoverMenuItem(
+                                                title = option.second,
+                                                accentColor = if (isCurrent) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                                                trailing = if (isCurrent) {
+                                                    {
+                                                        Icon(
+                                                            painter = painterResource(R.drawable.done),
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onClick = {
+                                                    onSelectionChange(option.first)
+                                                    dismiss()
+                                                },
+                                            )
+                                            if (idx < options.lastIndex) {
+                                                PopoverDivider()
                                             }
-                                        } else {
-                                            null
-                                        },
-                                        onClick = {
-                                            onSelectionChange(option.first)
-                                            dismiss()
-                                        },
-                                    )
-                                    if (idx < options.lastIndex) {
-                                        PopoverDivider()
+                                        }
                                     }
+                                } else {
+                                    menuExpanded = !menuExpanded
                                 }
-                            }
-                        } else {
-                            menuExpanded = !menuExpanded
-                        }
-                    },
-                    label = {
+                            },
+                        ),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(GlassChipPillShape)
+                            .background(triggerBg, GlassChipPillShape)
+                            .border(0.75.dp, triggerBorder, GlassChipPillShape)
+                            .padding(horizontal = 14.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = null,
+                            tint = triggerContent,
+                            modifier = Modifier.size(16.dp),
+                        )
                         Text(
                             text = when (selectedOption) {
                                 OptionStats.WEEKS -> stringResource(id = R.string.weeks)
                                 OptionStats.MONTHS -> stringResource(id = R.string.months)
                                 OptionStats.YEARS -> stringResource(id = R.string.years)
                                 OptionStats.CONTINUOUS -> stringResource(id = R.string.continuous)
-                            }
+                            },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = triggerContent,
+                            maxLines = 1,
                         )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Tune,
-                            contentDescription = null,
-                            modifier = Modifier.size(FilterChipDefaults.IconSize),
-                        )
-                    },
-                    trailingIcon = {
                         Icon(
                             painter = painterResource(R.drawable.expand_more),
                             contentDescription = null,
+                            tint = triggerContent,
                             modifier = Modifier
-                                .graphicsLayer(rotationZ = rotationAnimation)
+                                .size(18.dp)
+                                .graphicsLayer(rotationZ = rotationAnimation),
                         )
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    border = null,
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = containerColor,
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        labelColor = MaterialTheme.colorScheme.onSurface,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                )
+                    }
+                }
 
                 if (popoverHost == null) {
                     DropdownMenu(
@@ -268,55 +434,23 @@ fun <Int> ChoiceChipsRow(
 
             Box(
                 Modifier
-                    .height(FilterChipDefaults.Height)
-                    .padding(horizontal = 4.dp)
+                    .height(22.dp)
+                    .padding(horizontal = 2.dp)
                     .align(Alignment.CenterVertically)
             ) {
                 VerticalDivider()
             }
 
             chips.forEach { (value, label) ->
-                val isSelected = currentValue == value
-
-                val cornerRadius by animateDpAsState(
-                    targetValue = if (isSelected) 20.dp else 8.dp,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "corner_radius"
-                )
-
-                FilterChip(
-                    label = { Text(label) },
-                    selected = isSelected,
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = containerColor,
-                    ),
+                GlassFilterPill(
+                    label = label,
+                    isSelected = currentValue == value,
                     onClick = { onValueUpdate(value) },
-                    leadingIcon = if (isSelected) {
-                        {
-                            Icon(
-                                imageVector = Icons.Filled.Done,
-                                contentDescription = null,
-                                modifier = Modifier.size(FilterChipDefaults.IconSize),
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                    shape = RoundedCornerShape(cornerRadius),
-                    border = null,
-                    modifier = Modifier
-                        .padding(horizontal = 4.dp)
-                        .animateContentSize(
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            )
-                        )
+                    containerColor = containerColor,
                 )
             }
+
+            Spacer(Modifier.width(4.dp))
         }
     }
 }

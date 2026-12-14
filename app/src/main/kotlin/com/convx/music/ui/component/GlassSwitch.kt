@@ -497,6 +497,11 @@ fun GlassSwitch(
                 )
                 .clip(capsuleShape)
                 .background(Color.White, capsuleShape)
+                .border(
+                    width = 0.75.dp,
+                    color = Color.Black.copy(alpha = 0.10f),
+                    shape = capsuleShape,
+                )
         }
 
         Box(

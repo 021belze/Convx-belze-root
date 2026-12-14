@@ -328,40 +328,18 @@ private fun GlassMorphSearchShell(
     val glassAllowed = isGlassAllowed()
     val useGlass = useBackdropGlass && glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && glassAllowed
     val useCustomSolidTint = glassConfig.globalEnabled && glassAllowed && !useGlass && glassConfig.surfaceTintColor.isSpecified
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
-    val (pureBlackPref) = rememberPreference(PureBlackKey, false)
-    val isDark = MaterialTheme.colorScheme.background.luminance() <= 0.5f
-    val pureBlack = pureBlackPref && isDark
-
-    val solidBg = when {
-        useCustomSolidTint -> glassConfig.surfaceTintColor.copy(alpha = 1f)
-        pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> {
-            val bg = Color(appBackgroundColorInt)
-            if (bg.luminance() > 0.5f) {
-                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
-            } else {
-                lerp(bg, Color.White, 0.08f)
-            }
-        }
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    val solidBg = if (useCustomSolidTint) {
+        glassConfig.surfaceTintColor.copy(alpha = 1f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val refBg = if (useGlass) MaterialTheme.colorScheme.surface else solidBg
     val baseContentColor = when {
         contentColorOverride.isSpecified && useGlass -> contentColorOverride
-        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, refBg.toArgb())
         useGlass -> glassConfig.textColor
         useCustomSolidTint -> if (solidBg.luminance() > 0.30f) Color.Black else Color.White
-        pureBlack -> Color.White
-        appBackgroundColorInt != 0 -> if (refBg.luminance() > 0.30f) Color.Black else Color.White
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val fallbackBgLum = when {
-        pureBlack -> 0f
-        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
-        else -> MaterialTheme.colorScheme.surface.luminance()
-    }
+    val fallbackBgLum = MaterialTheme.colorScheme.background.luminance()
     val material = NavBarMaterialTokens.resolveNavBarSurfaceColors(
         useGlass = useGlass,
         solidSurfaceColor = solidBg,

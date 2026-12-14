@@ -20,6 +20,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -83,6 +84,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.convx.music.R
@@ -246,35 +248,10 @@ fun AppFloatingSideBar(
         InteractiveHighlight(animationScope = animationScope, radiusScale = 0.3f)
     }
 
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
-    val backgroundColor = when {
-        useGlass -> Color.Transparent
-        pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> {
-            val bg = Color(appBackgroundColorInt)
-            if (bg.luminance() > 0.5f) {
-                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
-            } else {
-                lerp(bg, Color.White, 0.08f)
-            }
-        }
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
+    val backgroundColor = if (useGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh
     val sidePanelConfig = glassConfig.forSidePanel()
-    val panelRefBg = if (useGlass) MaterialTheme.colorScheme.surface else backgroundColor
-    val panelContentColor = when {
-        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, panelRefBg.toArgb())
-        useGlass -> sidePanelConfig.textColor
-        pureBlack -> Color.White
-        appBackgroundColorInt != 0 -> if (panelRefBg.luminance() > 0.30f) Color.Black else Color.White
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    val fallbackBgLum = when {
-        pureBlack -> 0f
-        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
-        else -> MaterialTheme.colorScheme.surface.luminance()
-    }
+    val panelContentColor = if (useGlass) sidePanelConfig.textColor else MaterialTheme.colorScheme.onSurface
+    val fallbackBgLum = MaterialTheme.colorScheme.background.luminance()
     val navMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
         useGlass = useGlass,
         solidSurfaceColor = backgroundColor,
@@ -345,17 +322,46 @@ fun AppFloatingSideBar(
         ) {
             AnimatedVisibility(
                 visible = !collapsed,
+                modifier = Modifier.weight(1f, fill = false),
                 enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) + slideInHorizontally(tween(180)) { -it / 3 },
-                exit = fadeOut(tween(80)),
+                exit = fadeOut(tween(80)) + androidx.compose.animation.shrinkHorizontally(tween(80)),
             ) {
-                Text(
-                    text = BrandName,
-                    fontFamily = rememberBrandFontFamily(),
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 22.sp,
-                    letterSpacing = 1.5.sp,
-                    color = panelContentColor,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF141416))
+                            .border(0.75.dp, panelContentColor.copy(alpha = 0.16f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_loopin_foreground),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = 1.45f
+                                    scaleY = 1.45f
+                                },
+                        )
+                    }
+                    Text(
+                        text = "Loopin",
+                        fontFamily = com.convx.music.ui.theme.PlusJakartaSansFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        letterSpacing = (-0.03).em,
+                        color = panelContentColor,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
+                        maxLines = 1,
+                    )
+                }
             }
             if (canExpand || !collapsed) {
                 val collapseInteraction = remember { MutableInteractionSource() }
@@ -638,8 +644,6 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.MINI_PLAYER) && isGlassAllowed()
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
     val pillShape = ContinuousRoundedRectangle(percent = 50)
 
     val width = if (maxWidth < 420.dp) {
@@ -650,36 +654,13 @@ fun BoxWithConstraintsScope.AppFloatingNowPlayingPill(
     val height = (width * FloatingMiniPlayerAspect)
         .coerceIn(FloatingMiniPlayerMinHeight, FloatingMiniPlayerMaxHeight)
 
-    val solidPillBackground = when {
-        pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> {
-            val bg = Color(appBackgroundColorInt)
-            if (bg.luminance() > 0.5f) {
-                if (bg.luminance() > 0.96f) Color.White else androidx.compose.ui.graphics.lerp(bg, Color.White, 0.65f)
-            } else {
-                androidx.compose.ui.graphics.lerp(bg, Color.White, 0.08f)
-            }
-        }
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
+    val solidPillBackground = MaterialTheme.colorScheme.surfaceContainerHigh
     val appBackdropFrozen = LocalAppBackdropFrozen.current
     val combinedFrozen = remember(appBackdropFrozen) {
         { appBackdropFrozen() || com.convx.music.ui.player.PlayerMorph.glassFrozen }
     }
-    val fallbackBgLum = when {
-        pureBlack -> 0f
-        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
-        else -> MaterialTheme.colorScheme.surface.luminance()
-    }
-    val pillRefBg = if (useGlass) MaterialTheme.colorScheme.surface else solidPillBackground
-    val pillContentColor = when {
-        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, pillRefBg.toArgb())
-        useGlass -> glassConfig.textColor
-        pureBlack -> Color.White
-        appBackgroundColorInt != 0 ->
-            if (pillRefBg.luminance() > 0.30f) Color.Black else Color.White
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    val fallbackBgLum = MaterialTheme.colorScheme.background.luminance()
+    val pillContentColor = if (useGlass) glassConfig.textColor else MaterialTheme.colorScheme.onSurface
     val pillMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
         useGlass = useGlass,
         solidSurfaceColor = solidPillBackground,
@@ -738,35 +719,10 @@ fun SideBarAccountRow(
 ) {
     val glassConfig = LocalGlassEffectConfig.current
     val useGlass = glassConfig.isEnabledFor(GlassComponent.SIDE_PANEL) && isGlassAllowed()
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, 0)
     val sidePanelConfig = glassConfig.forSidePanel()
-    val solidSurfaceColor = when {
-        useGlass -> Color.Transparent
-        pureBlack -> Color.Black
-        appBackgroundColorInt != 0 -> {
-            val bg = Color(appBackgroundColorInt)
-            if (bg.luminance() > 0.5f) {
-                if (bg.luminance() > 0.96f) Color.White else lerp(bg, Color.White, 0.65f)
-            } else {
-                lerp(bg, Color.White, 0.08f)
-            }
-        }
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val rowRefBg = if (useGlass) MaterialTheme.colorScheme.surface else solidSurfaceColor
-    val baseContentColor = when {
-        appTextColorInt != 0 -> resolveAdaptiveCustomTextColor(appTextColorInt, rowRefBg.toArgb())
-        useGlass -> sidePanelConfig.textColor
-        pureBlack -> Color.White
-        appBackgroundColorInt != 0 -> if (rowRefBg.luminance() > 0.30f) Color.Black else Color.White
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    val fallbackBgLum = when {
-        pureBlack -> 0f
-        appBackgroundColorInt != 0 -> Color(appBackgroundColorInt).luminance()
-        else -> MaterialTheme.colorScheme.surface.luminance()
-    }
+    val solidSurfaceColor = if (useGlass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh
+    val baseContentColor = if (useGlass) sidePanelConfig.textColor else MaterialTheme.colorScheme.onSurface
+    val fallbackBgLum = MaterialTheme.colorScheme.background.luminance()
     val rowMaterial = NavBarMaterialTokens.resolveNavBarSurfaceColors(
         useGlass = useGlass,
         solidSurfaceColor = solidSurfaceColor,

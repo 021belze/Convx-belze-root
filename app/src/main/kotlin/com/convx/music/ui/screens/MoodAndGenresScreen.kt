@@ -69,6 +69,7 @@ import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.R
 import com.convx.music.ui.component.IconButton
 import com.convx.music.ui.component.NavigationTitle
+import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.component.shimmer.ListItemPlaceHolder
 import com.convx.music.ui.component.shimmer.ShimmerHost
 import com.convx.music.ui.utils.backToMain
@@ -86,7 +87,7 @@ fun MoodAndGenresScreen(
 
     val moodAndGenresList by viewModel.moodAndGenres.collectAsState()
 
-    val tint = Color.Black
+    val tint = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
     val onTint = AppleTokens.onColor(tint)
 
     // Unattached: safe ambient backdrop for anything inside the list (glass

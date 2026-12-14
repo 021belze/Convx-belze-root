@@ -50,31 +50,78 @@ object ConvxThemePresets {
 }
 
 /**
- * The user's chosen accent color, provided app-wide. ONLY the nav bar uses this
- * as an accent; the rest of the UI is contrast-based (white/black by luminance).
- * Kept separate from [ColorScheme.primary], which is neutralized to white in the
- * dark Apple theme so generic M3 controls don't render red.
+ * Curated surface presets offered in Loopin's simplified theme screen.
+ * Each preset is strictly bound to its Light or Dark polarity so switching
+ * modes never leaves a dark preset stranded on Light Mode (or vice versa).
+ */
+data class LoopinSurfacePreset(
+    val name: String,
+    val background: Color,
+    val isDark: Boolean,
+)
+
+data class LoopinAccentPreset(
+    val name: String,
+    val color: Color,
+)
+
+object LoopinThemeCatalog {
+    val LightPresets: List<LoopinSurfacePreset> = listOf(
+        LoopinSurfacePreset(name = "Clean Frost", background = Color(0xFFF6F7F9), isDark = false),
+        LoopinSurfacePreset(name = "Warm Ivory", background = Color(0xFFFBF9F5), isDark = false),
+        LoopinSurfacePreset(name = "Pure White", background = Color(0xFFFFFFFF), isDark = false),
+    )
+
+    val DarkPresets: List<LoopinSurfacePreset> = listOf(
+        LoopinSurfacePreset(name = "Midnight Slate", background = Color(0xFF121214), isDark = true),
+        LoopinSurfacePreset(name = "OLED Pitch", background = Color(0xFF000000), isDark = true),
+        LoopinSurfacePreset(name = "Deep Navy", background = Color(0xFF0D1117), isDark = true),
+    )
+
+    val AccentPresets: List<LoopinAccentPreset> = listOf(
+        LoopinAccentPreset(name = "Loopin", color = DefaultThemeColor),
+        LoopinAccentPreset(name = "Blue", color = Color(0xFF007AFF)),
+        LoopinAccentPreset(name = "Emerald", color = Color(0xFF30D158)),
+        LoopinAccentPreset(name = "Indigo", color = Color(0xFF5E5CE6)),
+        LoopinAccentPreset(name = "Amber", color = Color(0xFFFF9F0A)),
+        LoopinAccentPreset(name = "Teal", color = Color(0xFF32ADE6)),
+    )
+}
+
+/**
+ * Validates a persisted [AppBackgroundColorKey] value against the curated preset list
+ * for the active [isDark] polarity. Legacy free-picked colors or presets from the
+ * opposite polarity return `null` so the theme falls back cleanly to Convx Default.
+ */
+fun resolveCuratedBackgroundColor(savedArgb: Int, isDark: Boolean): Color? {
+    if (savedArgb == 0) return null
+    val opaque = savedArgb or 0xFF000000.toInt()
+    val candidates = if (isDark) LoopinThemeCatalog.DarkPresets else LoopinThemeCatalog.LightPresets
+    return candidates.firstOrNull { it.background.toArgb() == opaque }?.background
+}
+
+/**
+ * The user's chosen accent color, provided app-wide for active icons, navbar selection,
+ * sliders, and interactive highlights — never for body text, cards, or screen backgrounds.
  */
 val LocalAccentColor = androidx.compose.runtime.compositionLocalOf { DefaultThemeColor }
 
 /**
- * The accent tuned for readable body text: same hue, lightened on dark
- * backgrounds and darkened on light ones, but never pushed to near-white or
- * near-black — so it reads as "coloured text," legible on either theme.
+ * The accent tuned for readable contrast on active icons and controls: preserves the
+ * user's chosen hue vividly while clamping HSL lightness so extreme picks (e.g. bright
+ * yellow on light or deep navy on dark) stay legible on either theme.
  * Consume via [LocalAccentTextColor].
  */
 fun accentTextColor(accent: Color, dark: Boolean): Color {
     val blended = if (dark) {
-        androidx.compose.ui.graphics.lerp(accent, Color.White, 0.35f)
+        androidx.compose.ui.graphics.lerp(accent, Color.White, 0.22f)
     } else {
-        androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.45f)
+        androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.18f)
     }
-    // A very dark or very pale accent can survive the blend and still be
-    // unreadable against the surface, so clamp lightness rather than trust it.
     val hsl = FloatArray(3)
-    androidx.core.graphics.ColorUtils.colorToHSL(blended.toArgb(), hsl)
-    hsl[2] = if (dark) hsl[2].coerceAtLeast(0.72f) else hsl[2].coerceAtMost(0.32f)
-    return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
+    argbToHsl(blended.toArgb(), hsl)
+    hsl[2] = if (dark) hsl[2].coerceAtLeast(0.65f) else hsl[2].coerceAtMost(0.40f)
+    return Color(hslToArgb(hsl))
 }
 
 /** Accent-contrast text color, provided app-wide from the current accent + theme. */
@@ -100,12 +147,20 @@ fun vivimusicTheme(
     themeColor: Color = DefaultThemeColor,
     content: @Composable () -> Unit,
 ) {
-    val (appTextColorInt) = rememberPreference(AppTextColorKey, defaultValue = 0)
+    val (appTextColorInt, onAppTextColorChange) = rememberPreference(AppTextColorKey, defaultValue = 0)
     val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, defaultValue = 0)
-    val effectiveDark = if (appBackgroundColorInt != 0) {
-        Color(appBackgroundColorInt).luminance() <= 0.5f
-    } else {
-        darkTheme
+    val effectiveDark = darkTheme
+    val curatedBg = remember(appBackgroundColorInt, effectiveDark) {
+        resolveCuratedBackgroundColor(appBackgroundColorInt, effectiveDark)
+    }
+
+    // One-shot migration: custom free-text color was retired in Plan 2.24 in favor of
+    // neutral readable typography + customizable icon accents. Clearing any legacy value
+    // once keeps downstream readers (FloatingNavBar, Lyrics, Player) clean automatically.
+    androidx.compose.runtime.LaunchedEffect(appTextColorInt) {
+        if (appTextColorInt != 0) {
+            onAppTextColorChange(0)
+        }
     }
 
     val baseColorScheme = rememberDynamicColorScheme(
@@ -115,90 +170,19 @@ fun vivimusicTheme(
         style = PaletteStyle.TonalSpot,
     )
 
-    val colorScheme = remember(baseColorScheme, pureBlack, effectiveDark, themeColor, appTextColorInt, appBackgroundColorInt) {
+    val colorScheme = remember(baseColorScheme, pureBlack, effectiveDark, themeColor, curatedBg) {
         val withApple = if (effectiveDark) baseColorScheme.appleSurfaces() else baseColorScheme.appleLightSurfaces()
         val withBlack = if (effectiveDark && pureBlack) withApple.pureBlack(true) else withApple
-        val withBg = if (appBackgroundColorInt != 0) {
-            val bg = Color(appBackgroundColorInt)
-            val isBgLight = bg.luminance() > 0.5f
-            val isNearPureWhite = bg.luminance() > 0.96f
-            val containerLowest = if (isBgLight) {
-                Color.White
-            } else {
-                androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.2f)
-            }
-            val container = if (isBgLight) {
-                if (isNearPureWhite) {
-                    androidx.compose.ui.graphics.lerp(bg, Color(0xFF8E8E93), 0.05f)
-                } else {
-                    androidx.compose.ui.graphics.lerp(bg, Color.White, 0.55f)
-                }
-            } else {
-                androidx.compose.ui.graphics.lerp(bg, Color.White, 0.07f)
-            }
-            val containerHigh = if (isBgLight) {
-                if (isNearPureWhite) {
-                    Color.White
-                } else {
-                    androidx.compose.ui.graphics.lerp(bg, Color.White, 0.78f)
-                }
-            } else {
-                androidx.compose.ui.graphics.lerp(bg, Color.White, 0.12f)
-            }
-            val containerHighest = if (isBgLight) {
-                androidx.compose.ui.graphics.lerp(bg, Color(0xFF8E8E93), 0.11f)
-            } else {
-                androidx.compose.ui.graphics.lerp(bg, Color.White, 0.18f)
-            }
-            val bgOutline = if (isBgLight) Color.Black.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.26f)
-            val bgOutlineVariant = if (isBgLight) Color.Black.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.14f)
-            val bgOnSurface = if (isBgLight) Color(0xFF1C1C1E) else Color.White
-            withBlack.copy(
-                surface = bg,
-                background = bg,
-                surfaceContainerLowest = containerLowest,
-                surfaceContainerLow = bg,
-                surfaceContainer = container,
-                surfaceContainerHigh = containerHigh,
-                surfaceContainerHighest = containerHighest,
-                surfaceVariant = containerHighest,
-                primaryContainer = containerHigh,
-                secondaryContainer = containerHigh,
-                tertiaryContainer = container,
-                outline = bgOutline,
-                outlineVariant = bgOutlineVariant,
-                surfaceTint = bg,
-                inverseSurface = bgOnSurface,
-                inverseOnSurface = bg,
-            )
-        } else withBlack
-        // 1. Explicit custom text color: preserves the user's chosen hue (tuning only HSL
-        //    lightness if needed for 4.5:1 contrast) and adapts all M3 tokens via flatText.
-        // 2. Explicit custom background with default text: uses clean auto-contrast text on
-        //    the custom background (avoiding pink accent text leaking onto colored surfaces).
-        // 3. Default preset: keeps Convx's signature accent text.
-        when {
-            appTextColorInt != 0 -> {
-                val resolvedText = resolveAdaptiveCustomTextColor(
-                    textArgb = appTextColorInt,
-                    backgroundArgb = withBg.background.toArgb(),
-                )
-                withBg.flatText(resolvedText)
-            }
-            appBackgroundColorInt != 0 -> {
-                val defaultOnBg = if (withBg.background.luminance() > 0.30f) Color(0xFF1C1C1E) else Color.White
-                withBg.flatText(defaultOnBg)
-            }
-            else -> withBg.accentText(themeColor, effectiveDark)
+        val withBg = when {
+            curatedBg == Color.Black -> withApple.pureBlack(true)
+            curatedBg != null -> withBlack.applyCuratedBackground(curatedBg)
+            else -> withBlack
         }
+        withBg.applyAccentIcons(themeColor, effectiveDark)
     }
 
-    val resolvedAccentTextColor = remember(colorScheme, appTextColorInt, appBackgroundColorInt, themeColor, effectiveDark) {
-        if (appTextColorInt != 0 || appBackgroundColorInt != 0) {
-            colorScheme.onSurface
-        } else {
-            accentTextColor(themeColor, effectiveDark)
-        }
+    val resolvedAccentTextColor = remember(themeColor, effectiveDark) {
+        accentTextColor(themeColor, effectiveDark)
     }
 
     val (selectedFont) = rememberPreference(SelectedFontKey, defaultValue = AppFont.SYSTEM.value)
@@ -216,10 +200,7 @@ fun vivimusicTheme(
 
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAccentColor provides themeColor,
-        // Same override as flatText just above: the user's explicit text color,
-        // when set, wins over the accent-derived one — this is what the shared
-        // top bar (wordmark + every screen's title, including Settings) actually
-        // reads, since it sits outside any screen's own theme scope.
+        // Contrast-tuned accent color used by active navigation icons and controls.
         LocalAccentTextColor provides resolvedAccentTextColor,
     ) {
         MaterialTheme(
@@ -340,7 +321,8 @@ fun Bitmap.extractGradientColors(): List<Color> {
 
 /**
  * Apple-dark surface overrides applied unconditionally in dark mode.
- * pureBlack is applied AFTER this and wins for surface/background when enabled.
+ * Neutralizes every M3 container & surfaceTint slot so TonalSpot pink never leaks
+ * onto chips, dialogs, pills, or scrollbars.
  */
 fun ColorScheme.appleSurfaces() = copy(
     background = AppleTokens.Bg,
@@ -351,18 +333,30 @@ fun ColorScheme.appleSurfaces() = copy(
     surfaceContainerHigh = AppleTokens.Card,
     surfaceContainerHighest = AppleTokens.CardSecondary,
     surfaceVariant = AppleTokens.CardSecondary,
-    // primary/onPrimary set here are only a base — accentText runs afterwards and
-    // gives them the contrast-clamped accent, so controls and link text carry the
-    // theme colour rather than rendering flat white.
+    onSurface = Color.White,
+    onBackground = Color.White,
+    onSurfaceVariant = Color(0xFF8E8E93),
     primary = Color.White,
     onPrimary = Color.Black,
     primaryContainer = AppleTokens.CardSecondary,
     onPrimaryContainer = Color.White,
+    secondary = Color(0xFF8E8E93),
+    onSecondary = Color.White,
+    secondaryContainer = AppleTokens.CardSecondary,
+    onSecondaryContainer = Color.White,
+    tertiary = Color(0xFF8E8E93),
+    onTertiary = Color.White,
+    tertiaryContainer = AppleTokens.Card,
+    onTertiaryContainer = Color.White,
+    surfaceTint = Color.Transparent,
+    outline = Color.White.copy(alpha = 0.24f),
+    outlineVariant = Color.White.copy(alpha = 0.12f),
 )
 
 /**
  * Comfortable Apple iOS Light Mode surfaces: soft grouped grey canvas (#F2F2F7)
- * so white cards and solid floating pills lift crisply without harsh pure-white glare.
+ * so white cards and solid floating pills lift crisply without harsh pure-white glare
+ * and with zero M3 TonalSpot pink bleed.
  */
 fun ColorScheme.appleLightSurfaces() = copy(
     background = Color(0xFFF2F2F7),
@@ -373,11 +367,108 @@ fun ColorScheme.appleLightSurfaces() = copy(
     surfaceContainerHigh = Color.White,
     surfaceContainerHighest = Color(0xFFE8E8ED),
     surfaceVariant = Color(0xFFE8E8ED),
+    onSurface = Color(0xFF1C1C1E),
+    onBackground = Color(0xFF1C1C1E),
+    onSurfaceVariant = Color(0xFF6C6C70),
+    primary = Color(0xFF1C1C1E),
+    onPrimary = Color.White,
     primaryContainer = Color(0xFFE8E8ED),
     onPrimaryContainer = Color(0xFF1C1C1E),
+    secondary = Color(0xFF6C6C70),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE8E8ED),
+    onSecondaryContainer = Color(0xFF1C1C1E),
+    tertiary = Color(0xFF6C6C70),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFEFEFF4),
+    onTertiaryContainer = Color(0xFF1C1C1E),
+    surfaceTint = Color.Transparent,
     outline = Color(0xFF3C3C43).copy(alpha = 0.24f),
     outlineVariant = Color(0xFF3C3C43).copy(alpha = 0.12f),
 )
+
+/**
+ * Applies a curated Loopin background preset while keeping clean neutral containers,
+ * zero surfaceTint bleed, and crisp card/BottomSheet separation even on "Pure White".
+ */
+fun ColorScheme.applyCuratedBackground(bg: Color): ColorScheme {
+    val isBgLight = bg.luminance() > 0.5f
+    val isNearPureWhite = bg.luminance() > 0.96f
+    val containerLowest = if (isBgLight) {
+        Color.White
+    } else {
+        androidx.compose.ui.graphics.lerp(bg, Color.Black, 0.2f)
+    }
+    val containerLow = if (isBgLight) {
+        if (isNearPureWhite) Color(0xFFFAFAFC) else androidx.compose.ui.graphics.lerp(bg, Color.White, 0.30f)
+    } else {
+        bg
+    }
+    val container = if (isBgLight) {
+        if (isNearPureWhite) Color(0xFFF5F5F7) else androidx.compose.ui.graphics.lerp(bg, Color.White, 0.55f)
+    } else {
+        androidx.compose.ui.graphics.lerp(bg, Color.White, 0.07f)
+    }
+    val containerHigh = if (isBgLight) {
+        if (isNearPureWhite) Color(0xFFEFEFF4) else androidx.compose.ui.graphics.lerp(bg, Color.White, 0.78f)
+    } else {
+        androidx.compose.ui.graphics.lerp(bg, Color.White, 0.12f)
+    }
+    val containerHighest = if (isBgLight) {
+        if (isNearPureWhite) Color(0xFFE5E5EA) else androidx.compose.ui.graphics.lerp(bg, Color(0xFF8E8E93), 0.11f)
+    } else {
+        androidx.compose.ui.graphics.lerp(bg, Color.White, 0.18f)
+    }
+    val bgOutline = if (isBgLight) Color.Black.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.24f)
+    val bgOutlineVariant = if (isBgLight) Color.Black.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.12f)
+    val bgOnSurface = if (isBgLight) Color(0xFF1C1C1E) else Color.White
+    val bgSecondary = if (isBgLight) Color(0xFF6C6C70) else Color(0xFF8E8E93)
+    return copy(
+        surface = bg,
+        background = bg,
+        surfaceContainerLowest = containerLowest,
+        surfaceContainerLow = containerLow,
+        surfaceContainer = container,
+        surfaceContainerHigh = containerHigh,
+        surfaceContainerHighest = containerHighest,
+        surfaceVariant = containerHighest,
+        onSurface = bgOnSurface,
+        onBackground = bgOnSurface,
+        onSurfaceVariant = bgSecondary,
+        secondary = bgSecondary,
+        onSecondary = if (isBgLight) Color.White else Color.Black,
+        primaryContainer = containerHigh,
+        onPrimaryContainer = bgOnSurface,
+        secondaryContainer = containerHigh,
+        onSecondaryContainer = bgOnSurface,
+        tertiary = bgSecondary,
+        onTertiary = if (isBgLight) Color.White else Color.Black,
+        tertiaryContainer = container,
+        onTertiaryContainer = bgOnSurface,
+        outline = bgOutline,
+        outlineVariant = bgOutlineVariant,
+        surfaceTint = Color.Transparent,
+        inverseSurface = bgOnSurface,
+        inverseOnSurface = bg,
+    )
+}
+
+/**
+ * Applies the user's chosen accent color strictly to interactive control/icon slots
+ * ([primary], [onPrimary], [inversePrimary]) while keeping body text, subtitles, cards,
+ * and containers strictly neutral so changing the icon accent never tints prose or cards.
+ */
+fun ColorScheme.applyAccentIcons(accent: Color, dark: Boolean): ColorScheme {
+    val tuned = accentTextColor(accent, dark)
+    val tunedArgb = tuned.toArgb()
+    val blackContrast = colorContrastRatio(Color.Black.toArgb(), tunedArgb)
+    val whiteContrast = colorContrastRatio(Color.White.toArgb(), tunedArgb)
+    return copy(
+        primary = tuned,
+        onPrimary = if (blackContrast >= whiteContrast) Color.Black else Color.White,
+        inversePrimary = tuned,
+    )
+}
 
 /**
  * Swaps Material's neutral text roles for accent-contrast ones, so every screen
@@ -589,6 +680,14 @@ fun ColorScheme.pureBlack(apply: Boolean) =
         surfaceContainer = Color(0xFF0A0A0A),
         surfaceContainerHigh = Color(0xFF121212),
         surfaceContainerHighest = Color(0xFF1A1A1A),
+        surfaceVariant = Color(0xFF1A1A1A),
+        primaryContainer = Color(0xFF161616),
+        onPrimaryContainer = Color.White,
+        secondaryContainer = Color(0xFF161616),
+        onSecondaryContainer = Color.White,
+        tertiaryContainer = Color(0xFF121212),
+        onTertiaryContainer = Color.White,
+        surfaceTint = Color.Transparent,
     ) else this
 
 val ColorSaver = object : Saver<Color, Int> {

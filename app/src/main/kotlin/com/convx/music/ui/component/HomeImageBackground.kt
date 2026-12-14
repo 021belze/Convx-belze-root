@@ -38,6 +38,7 @@ import com.convx.music.constants.HomeBackgroundEnabledKey
 import com.convx.music.constants.HomeBackgroundIsVideoKey
 import com.convx.music.constants.HomeBackgroundPathKey
 import com.convx.music.constants.HomeBackgroundQualityKey
+import com.convx.music.ui.theme.resolveCuratedBackgroundColor
 import com.convx.music.utils.rememberPreference
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -90,26 +91,21 @@ fun hasCustomHomeBackground(): Boolean {
     val (enabled) = rememberPreference(HomeBackgroundEnabledKey, false)
     val (path) = rememberPreference(HomeBackgroundPathKey, "")
     val (colorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    return (enabled && path.isNotEmpty()) || colorInt != 0
+    val isDark = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+    return (enabled && path.isNotEmpty()) || resolveCuratedBackgroundColor(colorInt, isDark) != null
 }
 
 /**
- * The colour a screen should paint under everything, resolving the two preferences that
- * both claim to set "the background" in one place:
- *
- * 1. an explicit background colour ([AppBackgroundColorKey]) if the user picked one,
- * 2. otherwise the theme colour when dynamic theming is off (what
- *    [com.convx.music.ui.component.rememberAppBackgroundTint] has always done),
- * 3. otherwise [fallback] — each screen's own default surface.
- *
- * Home, Library and both search screens previously each resolved this differently and
- * disagreed on the default: `colorScheme.background` on Home, `colorScheme.primary` on
- * Library, `AppleTokens.BgElevated` on Search.
+ * The colour a screen should paint under everything, resolving the curated surface
+ * preset ([AppBackgroundColorKey]) when valid for the active Light/Dark mode,
+ * otherwise falling back to [fallback].
  */
 @Composable
 fun rememberAppBackgroundColor(fallback: Color): Color {
     val (colorInt) = rememberPreference(AppBackgroundColorKey, 0)
-    return if (colorInt != 0) Color(colorInt) else rememberAppBackgroundTint(fallback)
+    val isDark = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+    val curated = resolveCuratedBackgroundColor(colorInt, isDark)
+    return curated ?: fallback
 }
 
 /**
@@ -146,8 +142,10 @@ fun BoxScope.HomeImageBackground(
         // color if they set one (0 = unset, draws nothing, exactly like
         // before this preference existed).
         val (backgroundColorInt) = rememberPreference(AppBackgroundColorKey, 0)
-        if (backgroundColorInt != 0) {
-            Box(modifier = Modifier.matchParentSize().background(Color(backgroundColorInt)))
+        val isDark = MaterialTheme.colorScheme.background.luminance() <= 0.5f
+        val curated = resolveCuratedBackgroundColor(backgroundColorInt, isDark)
+        if (curated != null) {
+            Box(modifier = Modifier.matchParentSize().background(curated))
         }
         return
     }

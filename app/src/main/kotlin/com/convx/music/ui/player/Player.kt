@@ -404,10 +404,7 @@ fun BottomSheetPlayer(
     val useDarkTheme = remember(darkTheme, isSystemInDarkTheme) {
         if (darkTheme == DarkMode.AUTO) isSystemInDarkTheme else darkTheme == DarkMode.ON
     }
-    val (appBackgroundColorInt) = rememberPreference(AppBackgroundColorKey, defaultValue = 0)
-    val effectiveDark = remember(appBackgroundColorInt, useDarkTheme) {
-        if (appBackgroundColorInt != 0) Color(appBackgroundColorInt).luminance() <= 0.5f else useDarkTheme
-    }
+    val effectiveDark = useDarkTheme
 
     val staticColor by rememberPreference(PlayerStaticColorKey, defaultValue = 0xFF1A1A1A.toInt())
     val staticColorLuminance = remember(staticColor) {
@@ -524,9 +521,10 @@ fun BottomSheetPlayer(
         PlayerBackgroundStyle.CUSTOM_GRADIENT -> if (customGradientIsLight) Color(0xFF1C1C1E) else Color.White
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val resolvedBg = MaterialTheme.colorScheme.background
     val useBlackBackground =
-        remember(effectiveDark, pureBlack) {
-            effectiveDark && pureBlack
+        remember(effectiveDark, resolvedBg) {
+            effectiveDark && resolvedBg == Color.Black
         }
 
     val playbackState by playerConnection.playbackState.collectAsStateWithLifecycle()

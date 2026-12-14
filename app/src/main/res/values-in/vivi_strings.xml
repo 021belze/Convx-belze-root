@@ -662,6 +662,10 @@
     <string name="theme_mode_light">Terang</string>
     <string name="theme_mode_dark">Gelap</string>
     <string name="theme_mode_oled">OLED</string>
+    <string name="theme_surface_presets">Preset Tema</string>
+    <string name="theme_surface_presets_desc">Pilihan permukaan kurasi Loopin sesuai mode Terang atau Gelap</string>
+    <string name="theme_icon_accent_color">Warna Aksen &amp; Ikon</string>
+    <string name="theme_icon_accent_color_desc">Mengatur warna ikon aktif, bilah navigasi, dan kontrol</string>
     <string name="save_album">Simpan</string>
     <string name="about_album">Tentang</string>
     <string name="about_playlist">Tentang</string>

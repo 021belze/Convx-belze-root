@@ -347,16 +347,15 @@ fun TopPlaylistScreen(
                 contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
             ) {
                 if (songs != null) {
-                    item(key = "header_title") {
-                        Column {
-                            LargeScreenTitle(
-                                title = name,
-                                color = onTint,
-                            )
-                        }
-                    }
-
                     if (songs!!.isEmpty()) {
+                        item(key = "header_title") {
+                            Column {
+                                LargeScreenTitle(
+                                    title = name,
+                                    color = onTint,
+                                )
+                            }
+                        }
                         item(key = "songs_header") {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -532,7 +531,7 @@ fun TopPlaylistScreen(
                 lazyListState = state,
                 itemCount = filteredSongs.size,
                 sectionIndexMap = null,
-                headerCount = 3,
+                headerCount = 2,
             )
 
             // Top bar logic
@@ -688,7 +687,7 @@ private fun TopPlaylistHeader(
                 .padding(bottom = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(50.dp))
+            Spacer(Modifier.height(64.dp))
 
             Text(
                 text = name,

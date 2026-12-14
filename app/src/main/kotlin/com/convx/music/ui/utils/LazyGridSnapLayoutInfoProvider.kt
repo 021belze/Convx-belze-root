@@ -12,12 +12,38 @@ import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
 import androidx.compose.foundation.lazy.grid.LazyGridLayoutInfo
 import androidx.compose.foundation.lazy.grid.LazyGridState
 
+import kotlin.math.abs
+
+/**
+ * Pure snap target resolver for horizontal song grids:
+ * - Strong negative velocity (|v| >= [velocityThresholdPx]) snaps backward to [lowerBound].
+ * - Strong positive velocity (|v| >= [velocityThresholdPx]) snaps forward to [upperBound].
+ * - Slow/gentle drag release (|v| < [velocityThresholdPx]) snaps cleanly to whichever column
+ *   is nearer instead of misfiring on tiny finger-lift velocity tremor or stopping half-cut.
+ */
+internal fun resolveSnapTargetOffset(
+    velocity: Float,
+    lowerBound: Float,
+    upperBound: Float,
+    velocityThresholdPx: Float = 800f,
+): Float {
+    val hasLower = lowerBound.isFinite()
+    val hasUpper = upperBound.isFinite()
+    if (!hasLower && !hasUpper) return 0f
+    if (!hasLower) return upperBound
+    if (!hasUpper) return lowerBound
+    return when {
+        velocity <= -velocityThresholdPx -> lowerBound
+        velocity >= velocityThresholdPx -> upperBound
+        else -> if (abs(lowerBound) <= abs(upperBound)) lowerBound else upperBound
+    }
+}
+
 @ExperimentalFoundationApi
 fun SnapLayoutInfoProvider(
     lazyGridState: LazyGridState,
-    positionInLayout: (layoutSize: Float, itemSize: Float) -> Float = { layoutSize, itemSize ->
-        (layoutSize / 2f - itemSize / 2f)
-    },
+    velocityThresholdPx: Float = 800f,
+    positionInLayout: (layoutSize: Float, itemSize: Float) -> Float = { _, _ -> 0f },
 ): SnapLayoutInfoProvider = object : SnapLayoutInfoProvider {
     private val layoutInfo: LazyGridLayoutInfo
         get() = lazyGridState.layoutInfo
@@ -26,11 +52,12 @@ fun SnapLayoutInfoProvider(
 
     override fun calculateSnapOffset(velocity: Float): Float {
         val bounds = calculateSnappingOffsetBounds()
-        return when {
-            velocity < 0 -> bounds.start
-            velocity > 0 -> bounds.endInclusive
-            else -> 0f
-        }
+        return resolveSnapTargetOffset(
+            velocity = velocity,
+            lowerBound = bounds.start,
+            upperBound = bounds.endInclusive,
+            velocityThresholdPx = velocityThresholdPx,
+        )
     }
 
     fun calculateSnappingOffsetBounds(): ClosedFloatingPointRange<Float> {
