@@ -408,8 +408,22 @@ fun AlbumScreen(
                 Box(
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    // Album Image with offset (like ArtistScreen)
+                    val heroArtBackdrop = rememberLayerBackdrop(
+                        onDraw = remember {
+                            { drawRect(tintState.value); drawContent() }
+                        },
+                    )
+                    // Full-header sibling backdrop (matchParentSize) wrapping the square cover
+                    // art so Shuffle & Favorite GlassCircleButtons below the artwork edge still
+                    // sit inside heroArtBackdrop's bounds with zero transparent clipping/seam.
                     if (!tabView) Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .graphicsLayer()
+                            .layerBackdrop(heroArtBackdrop, frozen = backdropFreeze.frozen)
+                            .graphicsLayer(),
+                    ) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(1f)
@@ -481,6 +495,7 @@ fun AlbumScreen(
                                 )
                             }
                         }
+                    }
                     }
 
                     // Content column positioned at bottom part of the image
@@ -686,6 +701,7 @@ fun AlbumScreen(
 
                     // Action Buttons Row
                     // Action Buttons Row — Redesigned for unified circular look
+                    CompositionLocalProvider(LocalAppBackdrop provides if (tabView) heroBackdrop else heroArtBackdrop) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -764,6 +780,7 @@ fun AlbumScreen(
                                 }
                             )
                         }
+                    }
                     }
 
 
@@ -1151,7 +1168,7 @@ fun AlbumScreen(
                     onLongClick = { navController.backToMain() },
                 ) {
                     Icon(
-                        painter = painterResource(R.drawable.arrow_back_ios),
+                        painter = painterResource(R.drawable.arrow_back),
                         contentDescription = null
                     )
                 }

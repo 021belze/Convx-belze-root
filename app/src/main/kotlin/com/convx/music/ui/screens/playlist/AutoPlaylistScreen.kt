@@ -380,10 +380,10 @@ fun AutoPlaylistScreen(
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(50),
-                                        color = Color(0xFF1C1C1E).copy(alpha = 0.72f),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
                                         border = androidx.compose.foundation.BorderStroke(
                                             0.75.dp,
-                                            Color.White.copy(alpha = 0.22f),
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
                                         ),
                                     ) {
                                         Row(
@@ -393,7 +393,7 @@ fun AutoPlaylistScreen(
                                         ) {
                                             if (globalDownloadStats.activeCount > 0) {
                                                 CircularProgressIndicator(
-                                                    color = Color.White,
+                                                    color = MaterialTheme.colorScheme.onSurface,
                                                     strokeWidth = 2.dp,
                                                     modifier = Modifier.size(14.dp),
                                                 )
@@ -401,7 +401,7 @@ fun AutoPlaylistScreen(
                                                 Icon(
                                                     painter = painterResource(R.drawable.error),
                                                     contentDescription = null,
-                                                    tint = Color(0xFFFF6961),
+                                                    tint = MaterialTheme.colorScheme.error,
                                                     modifier = Modifier.size(16.dp),
                                                 )
                                             }
@@ -409,7 +409,7 @@ fun AutoPlaylistScreen(
                                                 text = statusText,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.Medium,
-                                                color = Color.White,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                             )
                                         }
                                     }

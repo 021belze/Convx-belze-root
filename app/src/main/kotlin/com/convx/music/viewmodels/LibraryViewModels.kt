@@ -57,6 +57,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
@@ -348,10 +349,12 @@ constructor(
     val isRefreshing = _isRefreshing.asStateFlow()
 
     fun refresh() {
+        if (!_isRefreshing.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            _isRefreshing.value = true
             try {
-                syncUtils.performFullSyncSuspend()
+                withTimeoutOrNull(18_000L) {
+                    syncUtils.performFullSyncSuspend()
+                }
             } finally {
                 _isRefreshing.value = false
             }

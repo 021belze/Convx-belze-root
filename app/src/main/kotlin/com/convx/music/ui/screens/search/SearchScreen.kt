@@ -354,6 +354,7 @@ fun ExploreTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
+        flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
         contentPadding = contentPadding
     ) {
         moodAndGenresList?.forEach { section ->

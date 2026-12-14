@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -34,14 +36,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,17 +68,24 @@ import com.convx.music.constants.GridItemsSizeKey
 import com.convx.music.constants.GridThumbnailHeight
 import com.convx.music.models.toMediaMetadata
 import com.convx.music.playback.queues.YouTubeQueue
+import com.convx.music.ui.component.ChromeScrim
+import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.HeroBackground
 import com.convx.music.ui.utils.rememberHeroZoom
 import com.convx.music.ui.utils.heroPullZoom
 import com.convx.music.ui.utils.listOverscroll
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import com.convx.music.ui.component.GlassComponent
+import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalGlassEffectConfig
 import com.convx.music.ui.component.LargeScreenTitle
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.YouTubeGridItem
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
 import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.component.rememberChromeScrimProgressState
 import com.convx.music.ui.component.isGlassAllowed
 import com.convx.music.ui.component.liquidGlass
 import com.convx.music.ui.component.rememberHeroSource
@@ -101,9 +115,12 @@ fun YouTubeBrowseScreen(
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
 
     val browseResult by viewModel.result.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val isError by viewModel.error.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
-    val gridItemSize by rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
+    val lazyGridState = rememberLazyGridState()
+    val scrimProgressState = rememberChromeScrimProgressState(lazyGridState)
 
     // Flattening multiple sections can surface the same item twice (an
     // auto-generated radio mix showing up in more than one section is the
@@ -128,40 +145,71 @@ fun YouTubeBrowseScreen(
     val tint = rememberHeroTint(heroUrl)
     val onTint = AppleTokens.onColor(tint)
 
-    val glassConfig = LocalGlassEffectConfig.current
-    val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
     val heroBackdrop = rememberLayerBackdrop()
-
+    val listBackdrop = rememberLayerBackdrop()
+    val backdropFreeze = rememberBackdropFreeze()
     val heroZoom = rememberHeroZoom()
 
-    HeroBackground(
-        tint = tint,
-        heroSource = heroSource,
-        // Apple-Music-style heavily-blurred artwork behind the playlist grid
-        // instead of the sharp top-hero. Fully blurred (no sharp-top split).
-        blurArtwork = true,
-        fullBlur = true,
-        heroScaleProvider = { heroZoom.scale },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-      HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
-        val chromeShape = ContinuousRoundedRectangle(percent = 50)
-
+    HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
         Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(backdropFreeze.connection)
+                    .graphicsLayer()
+                    .layerBackdrop(listBackdrop, frozen = backdropFreeze.frozen)
+                    .graphicsLayer(),
+            ) {
+                HeroBackground(
+                    tint = tint,
+                    heroSource = heroSource,
+                    // Apple-Music-style heavily-blurred artwork behind the playlist grid
+                    // instead of the sharp top-hero. Fully blurred (no sharp-top split).
+                    blurArtwork = true,
+                    fullBlur = true,
+                    heroScaleProvider = { heroZoom.scale },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
             LazyVerticalGrid(
+                state = lazyGridState,
+                flingBehavior = rememberSmoothFlingBehavior(),
                 // No bounce here: the top pull drives the hero zoom instead.
                 overscrollEffect = heroZoom.listOverscroll(),
                 modifier = Modifier.heroPullZoom(heroZoom).fillMaxSize(),
                 columns = rememberGridColumns(),
                 contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
             ) {
-                browseResult?.let { result ->
-                    item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                val result = browseResult
+                if (result != null) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
                         Column {
                             LargeScreenTitle(
                                 title = result.title.orEmpty(),
                                 color = onTint,
                             )
+                        }
+                    }
+
+                    if (!isLoading && allItems.isEmpty()) {
+                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 72.dp, horizontal = AppleTokens.Gutter),
+                            ) {
+                                EmptyPlaceholder(
+                                    icon = R.drawable.music_note,
+                                    text = stringResource(if (isError) R.string.error_unknown else R.string.no_results_found),
+                                )
+                                if (isError) {
+                                    Spacer(Modifier.height(16.dp))
+                                    Button(onClick = viewModel::refresh) {
+                                        Text(stringResource(R.string.retry))
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -241,41 +289,74 @@ fun YouTubeBrowseScreen(
                                 ),
                         )
                     }
+                } else if (!isLoading) {
+                    item(key = "header_spacer", span = { GridItemSpan(maxLineSpan) }) {
+                        Spacer(Modifier.height(64.dp))
+                    }
+                    item(key = "empty_null_result", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 72.dp, horizontal = AppleTokens.Gutter),
+                        ) {
+                            EmptyPlaceholder(
+                                icon = R.drawable.music_note,
+                                text = stringResource(if (isError) R.string.error_unknown else R.string.no_results_found),
+                            )
+                            if (isError) {
+                                Spacer(Modifier.height(16.dp))
+                                Button(onClick = viewModel::refresh) {
+                                    Text(stringResource(R.string.retry))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
                 }
             }
 
-            if (browseResult == null) {
+            if (isLoading && allItems.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.Center,
                 ) {
                     CircularWavyProgressIndicator()
                 }
             }
 
-            // Top bar logic
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(appTopBarWindowInsets())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlassCircleButton(
-                    onClick = { navController.navigateUp() },
-                    onLongClick = { navController.backToMain() },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.arrow_back),
-                        contentDescription = null,
-                    )
-                }
+            ChromeScrim(
+                progressState = scrimProgressState,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
 
-                Spacer(Modifier.weight(1f))
+            val chromeRowModifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(appTopBarWindowInsets())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+
+            CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+                Row(
+                    modifier = chromeRowModifier,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassCircleButton(
+                        onClick = { navController.navigateUp() },
+                        onLongClick = { navController.backToMain() },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.arrow_back),
+                            contentDescription = stringResource(R.string.cd_back),
+                        )
+                    }
+
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
-      }
     }
 }

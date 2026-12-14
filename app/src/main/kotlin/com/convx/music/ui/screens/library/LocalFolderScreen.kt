@@ -5,16 +5,24 @@
 
 package com.convx.music.ui.screens.library
 
-import androidx.compose.foundation.lazy.rememberLazyListState
-import com.convx.music.ui.component.ListScrollRail
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -22,10 +30,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -39,15 +51,26 @@ import com.convx.music.R
 import com.convx.music.db.entities.Song
 import com.convx.music.extensions.toMediaItem
 import com.convx.music.playback.queues.ListQueue
+import com.convx.music.ui.component.ChromeScrim
+import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.LargeScreenTitle
+import com.convx.music.ui.component.ListScrollRail
+import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.SongListItem
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.menu.SongMenu
-import com.convx.music.ui.utils.bounceClick
+import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.theme.rememberGlobalAccentColors
+import com.convx.music.ui.utils.appTopBarWindowInsets
+import com.convx.music.ui.utils.backToMain
+import com.convx.music.ui.utils.bounceClick
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import com.convx.music.utils.LocalFolderIndex
 import com.convx.music.utils.listItemShape
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.ui.text.font.FontWeight
 
 /**
  * Every scanned song that lives in one on-device folder.
@@ -85,110 +108,118 @@ fun LocalFolderScreen(
     }
 
     val lazyListState = rememberLazyListState()
+    val bgColor = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
+    val listBackdrop = rememberLayerBackdrop(
+        onDraw = remember(bgColor) {
+            val bg = bgColor
+            { drawRect(bg); drawContent() }
+        },
+    )
+    val backdropFreeze = rememberBackdropFreeze()
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    LazyColumn(
-        state = lazyListState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor),
     ) {
-        item(key = "title") {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(backdropFreeze.connection)
+                .graphicsLayer()
+                .layerBackdrop(listBackdrop, frozen = backdropFreeze.frozen)
+                .graphicsLayer(),
+        ) {
+            LazyColumn(
+                state = lazyListState,
+                flingBehavior = rememberSmoothFlingBehavior(),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
             ) {
-                IconButton(onClick = navController::navigateUp) {
-                    Icon(
-                        painter = painterResource(R.drawable.arrow_back),
-                        contentDescription = null,
+                item(key = "title") {
+                    LargeScreenTitle(
+                        title = path.substringAfterLast('/'),
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
                 }
-                Text(
-                    text = path.substringAfterLast('/'),
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
 
-        if (songs.isNotEmpty()) {
-            item(key = "actions") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            playerConnection.playQueue(
-                                ListQueue(items = songs.map { it.toMediaItem() }, startIndex = 0),
-                            )
+                if (songs.isNotEmpty()) {
+                    item(key = "actions") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    playerConnection.playQueue(
+                                        ListQueue(items = songs.map { it.toMediaItem() }, startIndex = 0),
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accentColor,
+                                    contentColor = onAccentColor,
+                                ),
+                            ) { Text(stringResource(R.string.play)) }
+                            Button(
+                                onClick = {
+                                    playerConnection.playQueue(
+                                        ListQueue(items = songs.shuffled().map { it.toMediaItem() }, startIndex = 0),
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = accentColor,
+                                    contentColor = onAccentColor,
+                                ),
+                            ) { Text(stringResource(R.string.shuffle)) }
+                        }
+                    }
+                }
+
+                itemsIndexed(
+                    items = songs,
+                    key = { _, song -> song.id },
+                ) { index, song ->
+                    SongListItem(
+                        song = song,
+                        isActive = song.id == mediaMetadata?.id,
+                        isPlaying = isPlaying,
+                        showLikedIcon = false,
+                        showDownloadIcon = false,
+                        shape = listItemShape(index, songs.size),
+                        trailingContent = {
+                            IconButton(
+                                onClick = {
+                                    menuState.show {
+                                        SongMenu(
+                                            originalSong = song,
+                                            navController = navController,
+                                            onDismiss = menuState::dismiss,
+                                        )
+                                    }
+                                },
+                            ) {
+                                Icon(painter = painterResource(R.drawable.more_vert), contentDescription = null)
+                            }
                         },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accentColor,
-                            contentColor = onAccentColor,
-                        ),
-                    ) { Text(stringResource(R.string.play)) }
-                    Button(
-                        onClick = {
-                            playerConnection.playQueue(
-                                ListQueue(items = songs.shuffled().map { it.toMediaItem() }, startIndex = 0),
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accentColor,
-                            contentColor = onAccentColor,
-                        ),
-                    ) { Text(stringResource(R.string.shuffle)) }
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bounceClick {
+                                if (song.id == mediaMetadata?.id) {
+                                    playerConnection.togglePlayPause()
+                                } else {
+                                    playerConnection.playQueue(
+                                        ListQueue(items = songs.map { it.toMediaItem() }, startIndex = index),
+                                    )
+                                }
+                            },
+                    )
                 }
             }
         }
-
-        itemsIndexed(
-            items = songs,
-            key = { _, song -> song.id },
-        ) { index, song ->
-            SongListItem(
-                song = song,
-                isActive = song.id == mediaMetadata?.id,
-                isPlaying = isPlaying,
-                showLikedIcon = false,
-                showDownloadIcon = false,
-                shape = listItemShape(index, songs.size),
-                trailingContent = {
-                    IconButton(
-                        onClick = {
-                            menuState.show {
-                                SongMenu(
-                                    originalSong = song,
-                                    navController = navController,
-                                    onDismiss = menuState::dismiss,
-                                )
-                            }
-                        },
-                    ) {
-                        Icon(painter = painterResource(R.drawable.more_vert), contentDescription = null)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .bounceClick {
-                        if (song.id == mediaMetadata?.id) {
-                            playerConnection.togglePlayPause()
-                        } else {
-                            playerConnection.playQueue(
-                                ListQueue(items = songs.map { it.toMediaItem() }, startIndex = index),
-                            )
-                        }
-                    },
-            )
-        }
-    }
 
         // The folder keeps MediaStore's own order, which is not alphabetical, so the rail
         // is a proportional thumb.
@@ -198,5 +229,34 @@ fun LocalFolderScreen(
             sectionIndexMap = null,
             headerCount = if (songs.isNotEmpty()) 2 else 1,
         )
+
+        ChromeScrim(
+            lazyListState = lazyListState,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+
+        val topBarModifier = Modifier
+            .fillMaxWidth()
+            .align(Alignment.TopCenter)
+            .windowInsetsPadding(appTopBarWindowInsets())
+            .padding(horizontal = AppleTokens.Gutter, vertical = 8.dp)
+
+        CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = topBarModifier,
+            ) {
+                GlassCircleButton(
+                    onClick = navController::navigateUp,
+                    onLongClick = navController::backToMain,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.arrow_back),
+                        contentDescription = stringResource(R.string.cd_back),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
     }
 }

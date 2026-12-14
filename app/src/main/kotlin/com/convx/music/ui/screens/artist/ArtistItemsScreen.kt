@@ -58,6 +58,7 @@ import com.convx.music.constants.GridItemsSizeKey
 import com.convx.music.constants.GridThumbnailHeight
 import com.convx.music.models.toMediaMetadata
 import com.convx.music.playback.queues.YouTubeQueue
+import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.ListScrollRail
 import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.HeroBackground
@@ -66,6 +67,7 @@ import com.convx.music.ui.component.IconButton
 import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.rememberAppBackgroundColor
+import com.convx.music.ui.component.rememberChromeScrimProgressState
 import com.convx.music.ui.component.YouTubeGridItem
 import com.convx.music.ui.component.YouTubeListItem
 import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
@@ -111,6 +113,8 @@ fun ArtistItemsScreen(
 
     val lazyListState = rememberLazyListState()
     val lazyGridState = rememberLazyGridState()
+    val listScrimProgressState = rememberChromeScrimProgressState(lazyListState)
+    val gridScrimProgressState = rememberChromeScrimProgressState(lazyGridState)
     val coroutineScope = rememberCoroutineScope()
     val gridItemSize by rememberEnumPreference(GridItemsSizeKey, GridItemSize.BIG)
 
@@ -396,6 +400,16 @@ fun ArtistItemsScreen(
                 itemCount = distinctItems.size,
                 sectionIndexMap = null,
                 headerCount = 0,
+            )
+
+            val activeScrimProgressState = if (itemsPage?.items?.firstOrNull() is SongItem) {
+                listScrimProgressState
+            } else {
+                gridScrimProgressState
+            }
+            ChromeScrim(
+                progressState = activeScrimProgressState,
+                modifier = Modifier.align(Alignment.TopCenter),
             )
 
             // `align` is resolved here, in BoxScope, because the provider

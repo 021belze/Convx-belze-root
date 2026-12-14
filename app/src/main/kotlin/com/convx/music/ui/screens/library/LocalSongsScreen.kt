@@ -116,6 +116,7 @@ fun LocalSongsScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = lazyListState,
+            flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
             contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
         ) {
             item(key = "title", contentType = "header") {

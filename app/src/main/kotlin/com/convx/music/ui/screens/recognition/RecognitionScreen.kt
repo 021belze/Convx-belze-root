@@ -28,14 +28,21 @@ import com.convx.music.ui.utils.combinedBounceClick
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -51,6 +58,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -79,7 +87,14 @@ import coil3.compose.AsyncImage
 import com.convx.music.LocalDatabase
 import com.convx.music.R
 import com.convx.music.db.entities.RecognitionHistory
+import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.IconButton
+import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.component.rememberAppBackgroundColor
+import com.convx.music.ui.theme.AppleTokens
+import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
 import com.music.shazamkit.models.RecognitionResult
 import com.music.shazamkit.models.RecognitionStatus
@@ -180,39 +195,33 @@ fun RecognitionScreen(
         }
     }
     
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.recognize_music)) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = { navController.navigateUp() },
-                        onLongClick = { navController.backToMain() }
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { navController.navigate("recognition_history") }) {
-                        Icon(
-                            painter = painterResource(R.drawable.history),
-                            contentDescription = stringResource(R.string.recognition_history)
-                        )
-                    }
-                }
-            )
-        }
-    ) { paddingValues ->
+    val bgColor = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
+    val contentBackdrop = rememberLayerBackdrop(
+        onDraw = remember(bgColor) {
+            val bg = bgColor
+            { drawRect(bg); drawContent() }
+        },
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer()
+                .layerBackdrop(contentBackdrop)
+                .graphicsLayer(),
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .padding(16.dp),
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .padding(top = 64.dp, start = 16.dp, end = 16.dp, bottom = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.Center,
         ) {
             AnimatedContent(
                 targetState = recognitionStatus,
@@ -264,6 +273,55 @@ fun RecognitionScreen(
                             }
                         )
                     }
+                }
+            }
+        }
+        }
+
+        val topBarModifier = Modifier
+            .fillMaxWidth()
+            .align(Alignment.TopCenter)
+            .windowInsetsPadding(appTopBarWindowInsets())
+            .padding(horizontal = AppleTokens.Gutter, vertical = 8.dp)
+
+        CompositionLocalProvider(LocalAppBackdrop provides contentBackdrop) {
+            Row(
+                modifier = topBarModifier,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlassCircleButton(
+                    onClick = { navController.navigateUp() },
+                    onLongClick = { navController.backToMain() },
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.arrow_back),
+                        contentDescription = stringResource(R.string.cd_back),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                Text(
+                    text = stringResource(R.string.recognize_music),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
+                )
+
+                GlassCircleButton(
+                    onClick = { navController.navigate("recognition_history") },
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.history),
+                        contentDescription = stringResource(R.string.recognition_history),
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
         }

@@ -20,6 +20,8 @@ import com.convx.music.utils.get
 import com.convx.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -35,15 +37,25 @@ constructor(
     private val params = savedStateHandle.get<String>("params")
 
     val result = MutableStateFlow<BrowseResult?>(null)
+    val isLoading = MutableStateFlow(true)
+    val error = MutableStateFlow(false)
+    private var fetchJob: Job? = null
 
     init {
         refresh()
     }
 
-    /** Re-fetches this browse page. Bound to the pull-to-refresh gesture. */
+    /** Re-fetches this browse page. Bound to the pull-to-refresh gesture & retry button. */
     fun refresh() {
-        if (browseId.isBlank()) return
-        viewModelScope.launch {
+        fetchJob?.cancel()
+        if (browseId.isBlank()) {
+            isLoading.value = false
+            error.value = true
+            return
+        }
+        fetchJob = viewModelScope.launch {
+            isLoading.value = true
+            error.value = false
             val hideExplicit = context.dataStore.get(HideExplicitKey, false)
             val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false) || context.dataStore.get(DataSaverEnabledKey, false)
             val hideYoutubeShorts = context.dataStore.get(HideYoutubeShortsKey, false)
@@ -55,8 +67,11 @@ constructor(
                         .filterVideoSongs(hideVideoSongs)
                         .filterYoutubeShorts(hideYoutubeShorts)
                 }.onFailure {
+                    if (it is CancellationException) throw it
                     reportException(it)
+                    error.value = true
                 }
+            isLoading.value = false
         }
     }
 }

@@ -31,9 +31,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -59,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -72,7 +79,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -97,9 +106,19 @@ import com.convx.music.listentogether.MAX_ROOM_CODE_LENGTH
 import com.convx.music.listentogether.MIN_ROOM_CODE_LENGTH
 import com.convx.music.listentogether.SuggestionReceivedPayload
 import com.convx.music.listentogether.UserInfo
+import com.convx.music.ui.component.ChromeScrim
+import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.IconButton
+import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
+import com.convx.music.ui.theme.AppleTokens
+import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import com.convx.music.utils.rememberPreference
 import kotlinx.coroutines.launch
 
@@ -238,6 +257,14 @@ fun ListenTogetherScreen(
     }
 
     val lazyListState = rememberLazyListState()
+    val bgColor = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
+    val listBackdrop = rememberLayerBackdrop(
+        onDraw = remember(bgColor) {
+            val bg = bgColor
+            { drawRect(bg); drawContent() }
+        },
+    )
+    val backdropFreeze = rememberBackdropFreeze()
     val coroutineScope = rememberCoroutineScope()
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     
@@ -251,22 +278,35 @@ fun ListenTogetherScreen(
         }
     }
 
-    LazyColumn(
-        state = lazyListState,
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .imePadding(),
-        contentPadding = PaddingValues(
-            // Include the side-panel inset so content clears the floating side bar
-            // in tab view instead of sitting under it.
-            start = windowInsets.asPaddingValues().calculateStartPadding(LocalLayoutDirection.current) + 16.dp,
-            end = windowInsets.asPaddingValues().calculateEndPadding(LocalLayoutDirection.current) + 16.dp,
-            top = windowInsets.asPaddingValues().calculateTopPadding() + 16.dp,
-            bottom = windowInsets.asPaddingValues().calculateBottomPadding() + 16.dp + AppBarHeight
-        ),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .background(bgColor),
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(backdropFreeze.connection)
+                .graphicsLayer()
+                .layerBackdrop(listBackdrop, frozen = backdropFreeze.frozen)
+                .graphicsLayer(),
+        ) {
+            LazyColumn(
+                state = lazyListState,
+                flingBehavior = rememberSmoothFlingBehavior(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding(),
+                contentPadding = PaddingValues(
+                    // Include the side-panel inset so content clears the floating side bar
+                    // in tab view instead of sitting under it.
+                    start = windowInsets.asPaddingValues().calculateStartPadding(LocalLayoutDirection.current) + 16.dp,
+                    end = windowInsets.asPaddingValues().calculateEndPadding(LocalLayoutDirection.current) + 16.dp,
+                    top = windowInsets.asPaddingValues().calculateTopPadding() + 16.dp,
+                    bottom = windowInsets.asPaddingValues().calculateBottomPadding() + 16.dp + AppBarHeight,
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
         // Header
         item {
             HeaderSection(isInRoom = isInRoom)
@@ -462,23 +502,39 @@ fun ListenTogetherScreen(
                 onClick = { navController.navigate("settings/integrations/listen_together") }
             )
         }
-    }
+            }
+        }
 
-    if (shouldShowTopBar) {
-        TopAppBar(
-            title = { Text(stringResource(R.string.together)) },
-            navigationIcon = {
-                IconButton(
-                    onClick = navController::navigateUp,
-                    onLongClick = navController::backToMain
+        if (shouldShowTopBar) {
+            ChromeScrim(
+                lazyListState = lazyListState,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+
+            val topBarModifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(appTopBarWindowInsets())
+                .padding(horizontal = AppleTokens.Gutter, vertical = 8.dp)
+
+            CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = topBarModifier,
                 ) {
-                    Icon(
-                        painterResource(R.drawable.arrow_back),
-                        contentDescription = null
-                    )
+                    GlassCircleButton(
+                        onClick = navController::navigateUp,
+                        onLongClick = navController::backToMain,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.arrow_back),
+                            contentDescription = stringResource(R.string.cd_back),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
-        )
+        }
     }
 }
 

@@ -161,6 +161,7 @@ fun LocalSearchScreen(
 
         LazyColumn(
             state = lazyListState,
+            flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
             contentPadding = LocalPlayerAwareWindowInsets.current
                 .only(WindowInsetsSides.Bottom)
                 .asPaddingValues(),

@@ -12,7 +12,6 @@ package com.convx.music.ui.component.backdrop.catalog.utils
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.MutatorMutex
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -21,11 +20,37 @@ import androidx.compose.ui.unit.IntSize
 import com.convx.music.ui.utils.FluidMotion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import kotlin.math.sign
 import kotlin.time.TimeSource
+
+/**
+ * GlassSwitch-inspired tap motion constants for [DampedDragAnimation.animateToValue].
+ * Keeps the pointer-drag path untouched while giving tap selection the same organic
+ * liquid lift, directional jello stretch, and underdamped glide as [GlassSwitch].
+ */
+internal object DampedTapPhysics {
+    const val TapTravelDamping = 0.60f
+    const val TapTravelStiffness = 420f
+    const val TapLiftDamping = 0.54f
+    const val TapLiftStiffness = 620f
+    const val TapDeflateDamping = 0.58f
+    const val TapDeflateStiffness = 360f
+    const val TapVelocityDamping = 0.48f
+    const val TapVelocityStiffness = 300f
+    const val TapVelocityImpulse = 2.4f
+    const val TapElevatedHoldMs = 135L
+
+    fun computeTapVelocityImpulse(currentValue: Float, targetValue: Float): Float {
+        val delta = targetValue - currentValue
+        if (!delta.isFinite() || abs(delta) < 0.01f) return 0f
+        val distanceScale = abs(delta).coerceIn(1f, 1.5f)
+        return sign(delta) * TapVelocityImpulse * distanceScale
+    }
+}
 
 /**
  * Keeps the logical tab position, pressed morphology, and normalized drag velocity in sync.
@@ -51,8 +76,30 @@ class DampedDragAnimation(
     private val pressScaleYSpec = spring(0.7f, 250f, 0.001f)
     private val deflateScaleSpec = FluidMotion.settle(0.001f)
 
+    // Tap-only specs mirroring GlassSwitch's liquid-lift + jello-stretch + underdamped glide.
+    private val tapTravelSpec = spring(
+        dampingRatio = DampedTapPhysics.TapTravelDamping,
+        stiffness = DampedTapPhysics.TapTravelStiffness,
+        visibilityThreshold = visibilityThreshold,
+    )
+    private val tapLiftSpec = spring(
+        dampingRatio = DampedTapPhysics.TapLiftDamping,
+        stiffness = DampedTapPhysics.TapLiftStiffness,
+        visibilityThreshold = 0.001f,
+    )
+    private val tapDeflateSpec = spring(
+        dampingRatio = DampedTapPhysics.TapDeflateDamping,
+        stiffness = DampedTapPhysics.TapDeflateStiffness,
+        visibilityThreshold = 0.001f,
+    )
+    private val tapVelocitySpec = spring(
+        dampingRatio = DampedTapPhysics.TapVelocityDamping,
+        stiffness = DampedTapPhysics.TapVelocityStiffness,
+        visibilityThreshold = visibilityThreshold * 10f,
+    )
+
     private val valueAnimation = Animatable(initialValue, visibilityThreshold)
-    private val velocityAnimation = Animatable(0f, 5f)
+    private val velocityAnimation = Animatable(0f, (visibilityThreshold * 10f).coerceAtLeast(0.01f))
     private val pressProgressAnimation = Animatable(0f, 0.001f)
     private val scaleXAnimation = Animatable(initialScale, 0.001f)
     private val scaleYAnimation = Animatable(initialScale, 0.001f)
@@ -100,6 +147,7 @@ class DampedDragAnimation(
     }
 
     fun press() {
+        settleJob?.cancel()
         releaseJob?.cancel()
         pressJob?.cancel()
         velocityTracker.resetTracking()
@@ -129,6 +177,7 @@ class DampedDragAnimation(
      * Drag path: the finger owns the position, so the event snaps state synchronously.
      */
     fun updateValue(value: Float) {
+        settleJob?.cancel()
         val coerced = if (value.isFinite()) value.coerceIn(valueRange) else valueAnimation.value
         animationScope.launch {
             valueAnimation.snapTo(coerced)
@@ -150,44 +199,92 @@ class DampedDragAnimation(
     }
 
     /**
-     * Tap path: single-flight. Velocity decay runs in parallel instead of blocking [release],
-     * and deflate starts as soon as the puck approaches the target slot so tap and drag-release
-     * feel equally crisp.
+     * Tap path: single-flight, adopting [GlassSwitch]'s liquid-lift + directional jello stretch
+     * + underdamped glide recipe so tapping a tab feels as fluid and elastic as dragging it.
      */
     fun animateToValue(value: Float) {
         settleJob?.cancel()
-        settleJob = animationScope.launch {
+        lateinit var currentJob: Job
+        currentJob = animationScope.launch {
             mutatorMutex.mutate {
                 var released = false
                 try {
-                    press()
                     val target = if (value.isFinite()) value.coerceIn(valueRange) else valueAnimation.value
-                    val moveJob = launch {
-                        valueAnimation.animateTo(target, valueAnimationSpec)
+                    val impulse = DampedTapPhysics.computeTapVelocityImpulse(valueAnimation.value, target)
+                    if (impulse == 0f) {
+                        coroutineScope {
+                            if (abs(target - valueAnimation.value) > visibilityThreshold) {
+                                launch { valueAnimation.animateTo(target, tapTravelSpec) }
+                            }
+                            if (velocityAnimation.value != 0f) {
+                                launch { velocityAnimation.animateTo(0f, velocityAnimationSpec) }
+                            }
+                            if (pressProgressAnimation.value != 0f) {
+                                launch { pressProgressAnimation.animateTo(0f, tapDeflateSpec) }
+                            }
+                            if (scaleXAnimation.value != initialScale) {
+                                launch { scaleXAnimation.animateTo(initialScale, tapDeflateSpec) }
+                            }
+                            if (scaleYAnimation.value != initialScale) {
+                                launch { scaleYAnimation.animateTo(initialScale, tapDeflateSpec) }
+                            }
+                        }
+                        released = true
+                        return@mutate
                     }
-                    if (velocityAnimation.value != 0f) {
-                        launch { velocityAnimation.animateTo(0f, velocityAnimationSpec) }
+
+                    releaseJob?.cancel()
+                    pressJob?.cancel()
+
+                    coroutineScope {
+                        val liftJob = launch {
+                            launch { pressProgressAnimation.animateTo(1f, tapLiftSpec) }
+                            launch { scaleXAnimation.animateTo(pressedScale, tapLiftSpec) }
+                            launch { scaleYAnimation.animateTo(pressedScale, tapLiftSpec) }
+                        }
+                        val velocityJob = launch {
+                            velocityAnimation.snapTo(impulse)
+                            velocityAnimation.animateTo(0f, tapVelocitySpec)
+                        }
+                        val moveJob = launch {
+                            valueAnimation.animateTo(target, tapTravelSpec)
+                        }
+
+                        delay(DampedTapPhysics.TapElevatedHoldMs)
+                        liftJob.cancel()
+                        val deflateJob = launch {
+                            launch { pressProgressAnimation.animateTo(0f, tapDeflateSpec) }
+                            launch { scaleXAnimation.animateTo(initialScale, tapDeflateSpec) }
+                            launch { scaleYAnimation.animateTo(initialScale, tapDeflateSpec) }
+                        }
+                        released = true
+                        moveJob.join()
+                        velocityJob.join()
+                        deflateJob.join()
                     }
-                    withTimeoutOrNull(140) {
-                        snapshotFlow { valueAnimation.value }
-                            .first { abs(it - target) < 0.08f }
-                    }
-                    release()
-                    released = true
-                    moveJob.join()
                 } finally {
+                    val supersededByNewTap = settleJob != null && settleJob !== currentJob && settleJob?.isActive == true
+                    val supersededByDrag = pressJob?.isActive == true
                     if (!released &&
+                        !supersededByNewTap &&
+                        !supersededByDrag &&
                         (pressProgressAnimation.value != 0f ||
+                            velocityAnimation.value != 0f ||
                             scaleXAnimation.value != initialScale ||
                             scaleYAnimation.value != initialScale)
                     ) {
-                        launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-                        launch { scaleXAnimation.animateTo(initialScale, deflateScaleSpec) }
-                        launch { scaleYAnimation.animateTo(initialScale, deflateScaleSpec) }
+                        releaseJob?.cancel()
+                        releaseJob = animationScope.launch {
+                            launch { velocityAnimation.animateTo(0f, velocityAnimationSpec) }
+                            launch { pressProgressAnimation.animateTo(0f, tapDeflateSpec) }
+                            launch { scaleXAnimation.animateTo(initialScale, tapDeflateSpec) }
+                            launch { scaleYAnimation.animateTo(initialScale, tapDeflateSpec) }
+                        }
                     }
                 }
             }
         }
+        settleJob = currentJob
     }
 
     /** Convx pager extension; pointer drag behavior remains identical to the reference app. */

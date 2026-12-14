@@ -9,6 +9,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -122,6 +124,8 @@ import com.convx.music.ui.menu.PlaylistMenu
 import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.theme.HeroTintedContent
 import com.convx.music.ui.utils.combinedBounceClick
+import com.convx.music.ui.utils.isIosOverscrollFactory
+import com.convx.music.ui.utils.rememberIosOverscrollFactory
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.convx.music.utils.rememberEnumPreference
 import com.convx.music.constants.LocalOnlyModeKey
@@ -505,21 +509,35 @@ fun LibraryMixScreen(
       HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
         PullToRefreshBox(
             state = pullRefreshState,
-            isRefreshing = isRefreshing,
-            onRefresh = viewModel::refresh,
+            isRefreshing = isRefreshing && !localOnly,
+            onRefresh = { if (!localOnly) viewModel.refresh() },
             indicator = {
                 // Only while visible — see HomeScreen: the M3 LoadingIndicator
                 // animates forever once composed and pins the app at full frame
-                // rate at idle.
-                if (isRefreshing || pullRefreshState.distanceFraction > 0f) {
+                // rate at idle. Pad by player-aware insets so the spinner sits
+                // cleanly below the status bar + top header, matching Home.
+                if (!localOnly && (isRefreshing || pullRefreshState.distanceFraction > 0f)) {
                     PullToRefreshDefaults.LoadingIndicator(
                         state = pullRefreshState,
                         isRefreshing = isRefreshing,
-                        modifier = Modifier.align(Alignment.TopCenter),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(LocalPlayerAwareWindowInsets.current.asPaddingValues()),
                     )
                 }
-            }
+            },
         ) {
+            val currentOverscrollFactory = LocalOverscrollFactory.current
+            val libraryOverscrollFactory = if (isIosOverscrollFactory(currentOverscrollFactory)) {
+                rememberIosOverscrollFactory(
+                    suppressTopPull = {
+                        !localOnly && (pullRefreshState.distanceFraction > 0f || isRefreshing)
+                    },
+                )
+            } else {
+                currentOverscrollFactory
+            }
+            CompositionLocalProvider(LocalOverscrollFactory provides libraryOverscrollFactory) {
             Crossfade(
                 targetState = viewType,
                 animationSpec = tween(220, easing = FastOutSlowInEasing),
@@ -1381,6 +1399,7 @@ fun LibraryMixScreen(
                         }
                     }
                 }
+            }
             }
         }
       }

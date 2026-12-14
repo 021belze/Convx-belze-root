@@ -32,8 +32,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.convx.music.R
 import com.convx.music.eq.data.SavedEQProfile
+import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.Material3SettingsGroup
 import com.convx.music.ui.component.Material3SettingsItem
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
 import kotlin.math.abs
 import racra.compose.smooth_corner_rect_library.AbsoluteSmoothCornerShape
@@ -51,18 +55,34 @@ fun AxionEqScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.vivi_equalizer)) },
+                windowInsets = appTopBarWindowInsets(),
+                title = {
+                    Text(
+                        text = stringResource(R.string.vivi_equalizer),
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                },
                 navigationIcon = {
-                    com.convx.music.ui.component.IconButton(
-                        onClick = onBackClick,
-                        onLongClick = {}
-                    ) {
-                        Icon(
-                            painter = androidx.compose.ui.res.painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
+                    val safeBackdrop = rememberLayerBackdrop()
+                    CompositionLocalProvider(LocalAppBackdrop provides safeBackdrop) {
+                        Box(modifier = Modifier.padding(start = 12.dp)) {
+                            GlassCircleButton(
+                                onClick = onBackClick,
+                                onLongClick = {},
+                            ) {
+                                Icon(
+                                    painter = androidx.compose.ui.res.painterResource(R.drawable.arrow_back),
+                                    contentDescription = stringResource(R.string.cd_back),
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
                     }
-                }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    scrolledContainerColor = androidx.compose.ui.graphics.Color.Transparent,
+                ),
             )
         }
     ) { innerPadding ->

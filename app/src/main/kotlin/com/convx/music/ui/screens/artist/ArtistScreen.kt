@@ -480,9 +480,24 @@ fun ArtistScreen(
                         // fold, so the portrait becomes a bounded card with the
                         // artist name set beside it (see HeroCardHeader).
                         val tabView = LocalTabView.current
+                        val heroArtBackdrop = rememberLayerBackdrop(
+                            onDraw = remember {
+                                { drawRect(tintState.value); drawContent() }
+                            },
+                        )
+                        val hasHeroBackdropArt = !tabView && (thumbnail != null || backgroundVideoUrl != null)
 
-                        // Artist Image with offset
-                        if (!tabView && (thumbnail != null || backgroundVideoUrl != null)) {
+                        // Full-header sibling backdrop (matchParentSize) wrapping the artist
+                        // portrait so Info & Favorite GlassCircleButtons below the portrait edge
+                        // always sample inside heroArtBackdrop's bounds with zero transparent seam.
+                        if (hasHeroBackdropArt) {
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .graphicsLayer()
+                                    .layerBackdrop(heroArtBackdrop, frozen = backdropFreeze.frozen)
+                                    .graphicsLayer(),
+                            ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -533,6 +548,7 @@ fun ArtistScreen(
                                         )
                                     }
                                 }
+                            }
                             }
                         }
 
@@ -633,6 +649,7 @@ fun ArtistScreen(
 
 
                                 // Buttons Row — Redesigned Play (Large) - Favorite
+                                CompositionLocalProvider(LocalAppBackdrop provides if (hasHeroBackdropArt) heroArtBackdrop else heroBackdrop) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -773,6 +790,7 @@ fun ArtistScreen(
                                             tint = if (isSubscribed) MaterialTheme.colorScheme.error else LocalContentColor.current
                                         )
                                     }
+                                }
                                 }
 
                                 // Subscriber counts and the artist blurb sit BELOW the play
@@ -1194,16 +1212,20 @@ fun ArtistScreen(
 
         val showLocalFab = librarySongs.isNotEmpty() && libraryArtist?.artist?.isLocal != true
         
-        // Library/Local Toggle FAB
-        HideOnScrollFAB(
-            visible = showLocalFab,
-            lazyListState = lazyListState,
-            icon = if (showLocal) R.drawable.language else R.drawable.library_music,
-            onClick = {
-                showLocal = showLocal.not()
-                if (!showLocal && artistPage == null) viewModel.fetchArtistsFromYTM()
-            }
-        )
+        // Library/Local Toggle FAB: real refractive Liquid Glass sampling sibling listBackdrop;
+        // uses R.drawable.globe_search (matching the Search Bar global icon) for online artist.
+        CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+            HideOnScrollFAB(
+                visible = showLocalFab,
+                lazyListState = lazyListState,
+                icon = if (showLocal) R.drawable.globe_search else R.drawable.accord_library,
+                useBackdropGlass = true,
+                onClick = {
+                    showLocal = showLocal.not()
+                    if (!showLocal && artistPage == null) viewModel.fetchArtistsFromYTM()
+                },
+            )
+        }
         
         SnackbarHost(
             hostState = snackbarHostState,
@@ -1280,7 +1302,7 @@ fun FeaturedReleaseCard(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = Color.Black.copy(alpha = 0.2f)
+        color = onTint.copy(alpha = 0.12f)
     ) {
         Row(
             modifier = Modifier.padding(16.dp),
@@ -1322,7 +1344,7 @@ fun FeaturedReleaseCard(
 
             IconButton(onClick = onClick) {
                 Icon(
-                    painter = painterResource(R.drawable.add),
+                    painter = painterResource(R.drawable.chevron_right_px),
                     contentDescription = null,
                     tint = onTint,
                     modifier = Modifier.size(20.dp)

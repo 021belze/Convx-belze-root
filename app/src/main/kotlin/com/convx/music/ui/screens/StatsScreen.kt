@@ -10,11 +10,18 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.material3.ExperimentalMaterial3Api
+import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.HeroBackground
+import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.utils.rememberHeroZoom
 import com.convx.music.ui.utils.heroPullZoom
 import com.convx.music.ui.utils.listOverscroll
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import com.convx.music.ui.component.rememberHeroSource
 import com.convx.music.ui.component.rememberHeroTint
 import com.convx.music.ui.theme.AppleTokens
@@ -23,7 +30,6 @@ import com.convx.music.ui.component.LocalGlassEffectConfig
 import com.convx.music.ui.component.isGlassAllowed
 import com.convx.music.ui.component.liquidGlass
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
-import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.WindowInsets
@@ -52,12 +58,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -198,33 +207,42 @@ fun StatsScreen(
         }
     }
 
-    val tint = AppleTokens.BgElevated
+    val tint = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
     val onTint = AppleTokens.onColor(tint)
     val heroSource = rememberHeroSource(staticArt = null)
     val heroBackdrop = rememberLayerBackdrop()
-
+    val listBackdrop = rememberLayerBackdrop()
+    val backdropFreeze = rememberBackdropFreeze()
     val heroZoom = rememberHeroZoom()
 
     val sideInset = LocalPlayerAwareWindowInsets.current
         .asPaddingValues()
         .calculateStartPadding(LocalLayoutDirection.current)
 
-    HeroBackground(
-        tint = tint,
-        heroSource = heroSource,
-        heroScaleProvider = { heroZoom.scale },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-      HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
-        val chromeShape = ContinuousRoundedRectangle(percent = 50)
+    HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
         val mostPlayedSongsById = remember(mostPlayedSongs) {
             mostPlayedSongs.associateBy { it.id }
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(backdropFreeze.connection)
+                    .graphicsLayer()
+                    .layerBackdrop(listBackdrop, frozen = backdropFreeze.frozen)
+                    .graphicsLayer(),
+            ) {
+                HeroBackground(
+                    tint = tint,
+                    heroSource = heroSource,
+                    heroScaleProvider = { heroZoom.scale },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
             LazyColumn(
                 // No bounce here: the top pull drives the hero zoom instead.
                 overscrollEffect = heroZoom.listOverscroll(),
+                flingBehavior = rememberSmoothFlingBehavior(),
                 modifier = Modifier.heroPullZoom(heroZoom),
                 state = lazyListState,
                 contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
@@ -478,23 +496,33 @@ fun StatsScreen(
                     }
                 }
             }
+                }
+            }
 
             // FAB to shuffle most played songs
             if (mostPlayedSongs.isNotEmpty()) {
-                HideOnScrollFAB(
-                    visible = true,
-                    lazyListState = lazyListState,
-                    icon = R.drawable.shuffle,
-                    onClick = {
-                        playerConnection.playQueue(
-                            ListQueue(
-                                title = context.getString(R.string.most_played_songs),
-                                items = mostPlayedSongs.map { it.toMediaMetadata().toMediaItem() }.shuffled()
+                CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+                    HideOnScrollFAB(
+                        visible = true,
+                        lazyListState = lazyListState,
+                        icon = R.drawable.shuffle,
+                        useBackdropGlass = true,
+                        onClick = {
+                            playerConnection.playQueue(
+                                ListQueue(
+                                    title = context.getString(R.string.most_played_songs),
+                                    items = mostPlayedSongs.map { it.toMediaMetadata().toMediaItem() }.shuffled(),
+                                ),
                             )
-                        )
-                    }
-                )
+                        },
+                    )
+                }
             }
+
+            ChromeScrim(
+                lazyListState = lazyListState,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
 
             // Top bar logic
             CollapsedTitleBar(
@@ -504,38 +532,41 @@ fun StatsScreen(
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(appTopBarWindowInsets())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlassCircleButton(
-                    onClick = navController::navigateUp,
-                    onLongClick = navController::backToMain,
-                ) {
-                    Icon(
-                        painterResource(R.drawable.arrow_back),
-                        contentDescription = null,
-                    )
-                }
+            val chromeRowModifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(appTopBarWindowInsets())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
 
-                Spacer(Modifier.weight(1f))
-
-                GlassCircleButton(
-                    onClick = { navController.navigate("wrapped") }
+            CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+                Row(
+                    modifier = chromeRowModifier,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.sparks),
-                        contentDescription = null,
-                    )
+                    GlassCircleButton(
+                        onClick = navController::navigateUp,
+                        onLongClick = navController::backToMain,
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.arrow_back),
+                            contentDescription = stringResource(R.string.cd_back),
+                        )
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    GlassCircleButton(
+                        onClick = { navController.navigate("wrapped") },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.sparks),
+                            contentDescription = null,
+                        )
+                    }
                 }
             }
         }
-      }
     }
 }
 

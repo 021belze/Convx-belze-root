@@ -47,6 +47,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,7 +56,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -91,9 +94,13 @@ import com.convx.music.ui.component.LocalGlassEffectConfig
 import com.convx.music.ui.component.isGlassAllowed
 import com.convx.music.ui.component.liquidGlass
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
-import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
-import androidx.compose.ui.text.font.FontWeight
+import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import androidx.compose.ui.text.style.TextAlign
 import com.convx.music.ui.component.shimmer.GridItemPlaceHolder
 import com.convx.music.ui.component.shimmer.ShimmerHost
@@ -140,22 +147,27 @@ fun ChartsScreen(
     val tint = rememberHeroTint(heroUrl)
     val onTint = AppleTokens.onColor(tint)
 
-    val glassConfig = LocalGlassEffectConfig.current
-    val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
     val heroBackdrop = rememberLayerBackdrop()
-
+    val listBackdrop = rememberLayerBackdrop()
+    val backdropFreeze = rememberBackdropFreeze()
     val heroZoom = rememberHeroZoom()
 
-    HeroBackground(
-        tint = tint,
-        heroSource = heroSource,
-        heroScaleProvider = { heroZoom.scale },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-      HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
-        val chromeShape = ContinuousRoundedRectangle(percent = 50)
-        
+    HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
         Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(backdropFreeze.connection)
+                    .graphicsLayer()
+                    .layerBackdrop(listBackdrop, frozen = backdropFreeze.frozen)
+                    .graphicsLayer(),
+            ) {
+                HeroBackground(
+                    tint = tint,
+                    heroSource = heroSource,
+                    heroScaleProvider = { heroZoom.scale },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
             if (isLoading && chartsPage == null) {
                 ShimmerHost(
                     modifier = Modifier.fillMaxSize(),
@@ -254,6 +266,7 @@ fun ChartsScreen(
                 LazyColumn(
                     // No bounce here: the top pull drives the hero zoom instead.
                     overscrollEffect = heroZoom.listOverscroll(),
+                    flingBehavior = rememberSmoothFlingBehavior(),
                     modifier = Modifier.heroPullZoom(heroZoom),
                     state = lazyListState,
                     contentPadding = LocalPlayerAwareWindowInsets.current
@@ -428,30 +441,39 @@ fun ChartsScreen(
                     }
                 }
             }
-
-            // Top bar logic
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(appTopBarWindowInsets())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlassCircleButton(
-                    onClick = { navController.navigateUp() },
-                    onLongClick = { navController.backToMain() },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.arrow_back),
-                        contentDescription = null,
-                    )
                 }
+            }
 
-                Spacer(Modifier.weight(1f))
+            ChromeScrim(
+                lazyListState = lazyListState,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+
+            val chromeRowModifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(appTopBarWindowInsets())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+
+            CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+                Row(
+                    modifier = chromeRowModifier,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassCircleButton(
+                        onClick = { navController.navigateUp() },
+                        onLongClick = { navController.backToMain() },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.arrow_back),
+                            contentDescription = stringResource(R.string.cd_back),
+                        )
+                    }
+
+                    Spacer(Modifier.weight(1f))
+                }
             }
         }
-      }
     }
 }

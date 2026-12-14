@@ -5,12 +5,15 @@
 
 package com.convx.music.ui.screens.recognition
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,9 +22,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Card
@@ -37,6 +44,8 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +57,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,14 +75,26 @@ import com.convx.music.R
 import com.convx.music.constants.ThumbnailCornerRadius
 import com.convx.music.constants.ThumbnailRoundedShape
 import com.convx.music.db.entities.RecognitionHistory
+import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.DefaultDialog
+import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.GlassMorphSearchPill
+import com.convx.music.ui.component.GlassMorphSearchTopBar
 import com.convx.music.ui.component.IconButton
+import com.convx.music.ui.component.LargeScreenTitle
+import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.NavigationTitle
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.component.rememberAppBackgroundColor
+import com.convx.music.ui.theme.AppleTokens
 import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.backToMain
 import com.convx.music.ui.utils.bounceClick
 import com.convx.music.ui.utils.combinedBounceClick
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -91,8 +114,15 @@ fun RecognitionHistoryScreen(
     var itemToDelete by remember { mutableStateOf<RecognitionHistory?>(null) }
 
     // Search state
+    var isSearching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue())
+    }
+    LaunchedEffect(historyItems.isEmpty()) {
+        if (historyItems.isEmpty() && isSearching) {
+            isSearching = false
+            query = TextFieldValue()
+        }
     }
 
     // Filtered list - client-side, matches title or artist
@@ -188,173 +218,102 @@ fun RecognitionHistoryScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-            windowInsets = appTopBarWindowInsets(),
-                title = { Text(stringResource(R.string.recognition_history)) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = { navController.navigateUp() },
-                        onLongClick = { navController.backToMain() }
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
-                    }
-                },
-                actions = {
-                    if (historyItems.isNotEmpty()) {
-                        IconButton(onClick = { showClearDialog = true }) {
-                            Icon(
-                                painter = painterResource(R.drawable.clear_all),
-                                contentDescription = stringResource(R.string.clear_recognition_history)
-                            )
-                        }
-                    }
-                }
-            )
-        }
-    ) { paddingValues ->
-        Column(
+    val lazyListState = rememberLazyListState()
+    val bgColor = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
+    val listBackdrop = rememberLayerBackdrop(
+        onDraw = remember(bgColor) {
+            val bg = bgColor
+            { drawRect(bg); drawContent() }
+        },
+    )
+    val backdropFreeze = rememberBackdropFreeze()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor),
+    ) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
+                .nestedScroll(backdropFreeze.connection)
+                .graphicsLayer()
+                .layerBackdrop(listBackdrop, frozen = backdropFreeze.frozen)
+                .graphicsLayer(),
         ) {
-            // ── Static search bar ──────────────────────────────────
-            TextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.search),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            LazyColumn(
+                state = lazyListState,
+                flingBehavior = rememberSmoothFlingBehavior(),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
+            ) {
+                item(key = "header") {
+                    LargeScreenTitle(
+                        title = stringResource(R.string.recognition_history),
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
-                },
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.search),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                trailingIcon = {
-                    if (query.text.isNotEmpty()) {
-                        IconButton(onClick = { query = TextFieldValue() }) {
-                            Icon(
-                                painter = painterResource(R.drawable.close),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                shape = RoundedCornerShape(28.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor   = MaterialTheme.colorScheme.surfaceVariant,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    focusedIndicatorColor   = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor  = Color.Transparent,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
+                }
 
-            // ── List / empty state ─────────────────────────────────
-            when {
-                historyItems.isEmpty() -> {
-                    // No history at all
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.history),
-                                contentDescription = null,
-                                modifier = Modifier.size(64.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "No recognition history",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                filteredItems.isEmpty() -> {
-                    // History exists but query matches nothing
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.search),
-                                contentDescription = null,
-                                modifier = Modifier.size(64.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Text(
-                                text = "No results for \"${query.text}\"",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = LocalPlayerAwareWindowInsets.current
-                            .only(WindowInsetsSides.Bottom)
-                            .asPaddingValues()
-                    ) {
-                        if (query.text.isEmpty()) {
-                            // No active search → show grouped with sticky date headers
-                            groupedItems.forEach { (label, groupItems) ->
-                                stickyHeader(key = "header_$label") {
-                                    NavigationTitle(
-                                        title = label,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.surface)
-                                    )
-                                }
-                                items(
-                                    items = groupItems,
-                                    key = { it.id }
-                                ) { item ->
-                                    RecognitionHistoryItem(
-                                        item = item,
-                                        onClick = {
-                                            val searchQuery = "${item.title} ${item.artist}"
-                                            navController.navigate("search/${android.net.Uri.encode(searchQuery)}")
-                                        },
-                                        onDelete = {
-                                            itemToDelete = item
-                                        }
-                                    )
-                                }
+                when {
+                    historyItems.isEmpty() -> {
+                        item(key = "empty_all") {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 80.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.history),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(64.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text(
+                                    text = "No recognition history",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                        } else {
-                            // Active search → flat list, no date headers
+                        }
+                    }
+
+                    filteredItems.isEmpty() -> {
+                        item(key = "empty_query") {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 80.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.search),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(64.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Text(
+                                    text = "No results for \"${query.text}\"",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
+                    query.text.isEmpty() -> {
+                        groupedItems.forEach { (label, groupItems) ->
+                            item(key = "header_$label") {
+                                NavigationTitle(
+                                    title = label,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                             items(
-                                items = filteredItems,
-                                key = { it.id }
+                                items = groupItems,
+                                key = { it.id },
                             ) { item ->
                                 RecognitionHistoryItem(
                                     item = item,
@@ -364,11 +323,90 @@ fun RecognitionHistoryScreen(
                                     },
                                     onDelete = {
                                         itemToDelete = item
-                                    }
+                                    },
                                 )
                             }
                         }
                     }
+
+                    else -> {
+                        items(
+                            items = filteredItems,
+                            key = { it.id },
+                        ) { item ->
+                            RecognitionHistoryItem(
+                                item = item,
+                                onClick = {
+                                    val searchQuery = "${item.title} ${item.artist}"
+                                    navController.navigate("search/${android.net.Uri.encode(searchQuery)}")
+                                },
+                                onDelete = {
+                                    itemToDelete = item
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        ChromeScrim(
+            lazyListState = lazyListState,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+
+        val topBarModifier = Modifier
+            .fillMaxWidth()
+            .align(Alignment.TopCenter)
+            .windowInsetsPadding(appTopBarWindowInsets())
+            .padding(horizontal = AppleTokens.Gutter, vertical = 8.dp)
+
+        CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+            GlassMorphSearchTopBar(
+                isSearching = isSearching && historyItems.isNotEmpty(),
+                reserveTrailingSearchSpace = historyItems.isNotEmpty(),
+                modifier = topBarModifier,
+                searchPill = {
+                    if (historyItems.isNotEmpty()) {
+                        GlassMorphSearchPill(
+                            expanded = isSearching,
+                            query = query,
+                            onQueryChange = { query = it },
+                            onExpandedChange = { expanded ->
+                                isSearching = expanded
+                                if (!expanded) query = TextFieldValue()
+                            },
+                            placeholder = stringResource(R.string.search),
+                            useBackdropGlass = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+            ) {
+                GlassCircleButton(
+                    onClick = { navController.navigateUp() },
+                    onLongClick = { navController.backToMain() },
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.arrow_back),
+                        contentDescription = stringResource(R.string.cd_back),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                if (historyItems.isNotEmpty()) {
+                    GlassCircleButton(
+                        onClick = { showClearDialog = true },
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.clear_all),
+                            contentDescription = stringResource(R.string.clear_recognition_history),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                 }
             }
         }

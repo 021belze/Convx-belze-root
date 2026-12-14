@@ -836,6 +836,38 @@ object YouTube {
         )
     }
 
+    internal fun parseLibrarySectionContents(
+        contentsList: List<SectionListRenderer.Content>?,
+    ): LibraryPage {
+        val gridContent = contentsList?.firstOrNull { it.gridRenderer != null }
+        if (gridContent?.gridRenderer != null) {
+            val gridItems = gridContent.gridRenderer.items
+            val twoRowItems = gridItems.mapNotNull(GridRenderer.Item::musicTwoRowItemRenderer)
+            val parsedItems = twoRowItems.mapNotNull { LibraryPage.fromMusicTwoRowItemRenderer(it) }
+            return LibraryPage(
+                items = parsedItems,
+                continuation = gridContent.gridRenderer.continuations?.getContinuation()
+            )
+        }
+
+        val shelfContent = contentsList?.firstOrNull { it.musicShelfRenderer != null }
+        val shelfContents = shelfContent?.musicShelfRenderer?.contents
+        if (shelfContents != null) {
+            val listItemRenderers = shelfContents.mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
+            val parsedItems = listItemRenderers.mapNotNull { renderer ->
+                LibraryPage.fromMusicResponsiveListItemRenderer(renderer)
+            }
+            return LibraryPage(
+                items = parsedItems,
+                continuation = shelfContent.musicShelfRenderer.continuations?.getContinuation()
+            )
+        }
+
+        // Empty YT Music library tab (e.g. 0 saved albums/uploads) returns an empty or
+        // message-only section list; return an empty LibraryPage instead of throwing.
+        return LibraryPage(items = emptyList(), continuation = null)
+    }
+
     suspend fun library(browseId: String, tabIndex: Int = 0): Result<LibraryPage> {
         return runCatching {
             val response = innerTube.browse(
@@ -845,37 +877,13 @@ object YouTube {
             ).body<BrowseResponse>()
 
             val tabs = response.contents?.singleColumnBrowseResultsRenderer?.tabs
+                ?: throw IllegalStateException("No tabs found for browseId=$browseId")
+            val tab = tabs.getOrNull(tabIndex)
+                ?: throw IllegalStateException("Missing tabIndex=$tabIndex for browseId=$browseId")
+            val sectionList = tab.tabRenderer.content?.sectionListRenderer
+                ?: throw IllegalStateException("No sectionListRenderer for browseId=$browseId")
 
-            val contents = if (tabs != null && tabs.size > tabIndex) {
-                tabs[tabIndex].tabRenderer.content?.sectionListRenderer?.contents?.firstOrNull()
-            } else {
-                null
-            }
-
-            when {
-                contents?.gridRenderer != null -> {
-                    val gridItems = contents.gridRenderer.items
-                    val twoRowItems = gridItems.mapNotNull(GridRenderer.Item::musicTwoRowItemRenderer)
-                    val parsedItems = twoRowItems.mapNotNull { LibraryPage.fromMusicTwoRowItemRenderer(it) }
-                    LibraryPage(
-                        items = parsedItems,
-                        continuation = contents.gridRenderer.continuations?.getContinuation()
-                    )
-                }
-
-                else -> { // contents?.musicShelfRenderer != null
-                    val shelfContents = contents?.musicShelfRenderer?.contents
-                        ?: throw IllegalStateException("No content found for browseId=$browseId")
-                    val listItemRenderers = shelfContents.mapNotNull(MusicShelfRenderer.Content::musicResponsiveListItemRenderer)
-                    val parsedItems = listItemRenderers.mapNotNull { renderer ->
-                        LibraryPage.fromMusicResponsiveListItemRenderer(renderer)
-                    }
-                    LibraryPage(
-                        items = parsedItems,
-                        continuation = contents.musicShelfRenderer.continuations?.getContinuation()
-                    )
-                }
-            }
+            parseLibrarySectionContents(sectionList.contents)
         }
     }
 

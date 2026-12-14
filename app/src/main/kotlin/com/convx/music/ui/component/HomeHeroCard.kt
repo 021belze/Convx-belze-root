@@ -6,6 +6,7 @@
 package com.convx.music.ui.component
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -217,6 +218,7 @@ private fun HeroPill(
         modifier = Modifier
             .clip(CircleShape)
             .background(Color.White.copy(alpha = 0.22f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.28f), CircleShape)
             .bounceClick(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {

@@ -180,66 +180,30 @@ class HomeViewModel @Inject constructor(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val localFolders = MutableStateFlow<List<LocalFolderIndex.Folder>>(emptyList())
 
+    private val speedDialFallbackPool = MutableStateFlow<List<YTItem>>(emptyList())
+
+    val pinnedSpeedDialIds: StateFlow<Set<String>> =
+        database.speedDialDao.getAll()
+            .map { pinned -> pinned.map { it.id }.toSet() }
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptySet())
+
     val speedDialItems: StateFlow<List<YTItem>> =
         combine(
             database.speedDialDao.getAll(),
             keepListening,
-            quickPicks
-        ) { pinned, keepListening, quick ->
-            val pinnedItems = pinned.map { it.toYTItem() }
-            val filled = pinnedItems.toMutableList()
-            val targetSize = 27
-
-            if (filled.size < targetSize) {
-                // Keep Listening (History/Heavy Rotation)
-                keepListening?.let { k ->
-                    val needed = targetSize - filled.size
-                    val available = k.filter { item ->
-                        filled.none { p -> p.id == item.id }
-                    }.mapNotNull { item ->
-                        when (item) {
-                            is Song -> SongItem(
-                                id = item.id,
-                                title = item.title,
-                                artists = item.artists.map { Artist(name = it.name, id = it.id) },
-                                thumbnail = item.thumbnailUrl ?: "",
-                                explicit = false
-                            )
-                            is Album -> AlbumItem(
-                                browseId = item.id,
-                                playlistId = item.album.playlistId ?: "",
-                                title = item.title,
-                                artists = item.artists.map { Artist(name = it.name, id = it.id) },
-                                year = item.album.year,
-                                thumbnail = item.thumbnailUrl ?: ""
-                            )
-                            else -> null
-                        }
-                    }
-                    filled.addAll(available.take(needed))
-                }
-            }
-
-            if (filled.size < targetSize) {
-                // Quick Picks
-                quick?.let { q ->
-                    val needed = targetSize - filled.size
-                    val available = q.filter { song ->
-                        filled.none { p -> p.id == song.id }
-                    }.map { song ->
-                        SongItem(
-                            id = song.id,
-                            title = song.title,
-                            artists = song.artists.map { Artist(name = it.name, id = it.id) },
-                            thumbnail = song.thumbnailUrl ?: "",
-                            explicit = false
-                        )
-                    }
-                    filled.addAll(available.take(needed))
-                }
-            }
-
-            filled.take(targetSize)
+            quickPicks,
+            forgottenFavorites,
+            combine(speedDialFallbackPool, homePage) { pool, page -> pool to page },
+        ) { pinned, keepListening, quick, forgotten, (fallbackPool, page) ->
+            assembleSpeedDialPool(
+                pinned = pinned.map { it.toYTItem() },
+                keepListening = keepListening,
+                quickPicks = quick,
+                forgottenFavorites = forgotten,
+                fallbackPool = fallbackPool,
+                homePageSections = page?.sections,
+                maxItems = SPEED_DIAL_MAX_ITEMS,
+            )
         }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     suspend fun getRandomItem(): YTItem? {
@@ -564,6 +528,18 @@ class HomeViewModel @Inject constructor(
 
         allLocalItems.value = (quickPicks.value.orEmpty() + forgottenFavorites.value.orEmpty() + keepListening.value.orEmpty())
             .filter { it is Song || it is Album }
+
+        // Deep all-time fallback pool so Speed Dial reliably fills past 6 items
+        // (up to 26 items + 1 Shuffle = 27 slots across 3 full 3x3 pages) even when
+        // 14-day keepListening is sparse or overlaps with quickPicks.
+        val allTimeSongs = database.mostPlayedSongs(0L, limit = 30).first()
+            .filterVideoSongs(hideVideoSongs)
+            .filterNot { it.song.isLocal }
+            .map { it.toSpeedDialSongItem() }
+        val allTimeAlbums = database.mostPlayedAlbums(0L, limit = 12).first()
+            .filter { !it.album.isLocal && it.album.thumbnailUrl != null }
+            .map { it.toSpeedDialAlbumItem() }
+        speedDialFallbackPool.value = (allTimeSongs + allTimeAlbums).distinctBy { it.id }
     }
 
     /**
@@ -981,5 +957,95 @@ internal fun resolveNextHomeContinuation(
     if (responseToken == requestedToken) return null
     if (filteredNewSectionCount <= 0 && consecutiveEmptyPages >= 2) return null
     return responseToken
+}
+
+internal const val SPEED_DIAL_MAX_ITEMS = 26
+
+private fun Song.toSpeedDialSongItem(): SongItem = SongItem(
+    id = id,
+    title = title,
+    artists = artists.map { Artist(name = it.name, id = it.id) },
+    thumbnail = thumbnailUrl ?: "",
+    explicit = false,
+)
+
+private fun Album.toSpeedDialAlbumItem(): AlbumItem = AlbumItem(
+    browseId = id,
+    playlistId = album.playlistId ?: "",
+    title = title,
+    artists = artists.map { Artist(name = it.name, id = it.id) },
+    year = album.year,
+    thumbnail = thumbnailUrl ?: "",
+)
+
+/**
+ * Builds the deduplicated Speed Dial item pool up to [maxItems] (26 items + 1 Shuffle tile = 27
+ * slots = 3 full 3x3 pages on phones) using tiered fallbacks so profiles with short 14-day
+ * history still fill past 6 items.
+ */
+internal fun assembleSpeedDialPool(
+    pinned: List<YTItem>,
+    keepListening: List<LocalItem>?,
+    quickPicks: List<Song>?,
+    forgottenFavorites: List<Song>?,
+    fallbackPool: List<YTItem>,
+    homePageSections: List<HomePage.Section>?,
+    maxItems: Int = SPEED_DIAL_MAX_ITEMS,
+): List<YTItem> {
+    if (maxItems <= 0) return emptyList()
+    val filled = ArrayList<YTItem>(maxItems)
+    val seenIds = HashSet<String>(maxItems * 2)
+
+    fun addIfNew(item: YTItem) {
+        if (filled.size >= maxItems) return
+        if (item.id.isNotBlank() && seenIds.add(item.id)) {
+            filled.add(item)
+        }
+    }
+
+    pinned.forEach(::addIfNew)
+
+    if (filled.size < maxItems) {
+        keepListening.orEmpty().forEach { item ->
+            if (filled.size >= maxItems) return@forEach
+            when (item) {
+                is Song -> addIfNew(item.toSpeedDialSongItem())
+                is Album -> addIfNew(item.toSpeedDialAlbumItem())
+                else -> Unit
+            }
+        }
+    }
+
+    if (filled.size < maxItems) {
+        quickPicks.orEmpty().forEach { song ->
+            if (filled.size >= maxItems) return@forEach
+            addIfNew(song.toSpeedDialSongItem())
+        }
+    }
+
+    if (filled.size < maxItems) {
+        forgottenFavorites.orEmpty().forEach { song ->
+            if (filled.size >= maxItems) return@forEach
+            addIfNew(song.toSpeedDialSongItem())
+        }
+    }
+
+    if (filled.size < maxItems) {
+        fallbackPool.forEach(::addIfNew)
+    }
+
+    if (filled.size < maxItems) {
+        homePageSections.orEmpty().forEach { section ->
+            if (filled.size >= maxItems) return@forEach
+            section.items.forEach { item ->
+                if (filled.size >= maxItems) return@forEach
+                if (!item.thumbnail.isNullOrBlank()) {
+                    addIfNew(item)
+                }
+            }
+        }
+    }
+
+    return filled
 }
 

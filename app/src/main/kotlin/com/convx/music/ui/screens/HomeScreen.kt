@@ -9,6 +9,9 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -98,9 +101,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -147,6 +152,7 @@ import com.convx.music.constants.ListThumbnailSize
 import com.convx.music.constants.LocalSongSortDescendingKey
 import com.convx.music.constants.HideHomeFavoriteIconKey
 import com.convx.music.constants.LocalSongSortTypeKey
+import com.convx.music.constants.PureBlackHeroBackgroundKey
 import com.convx.music.constants.RandomizeHomeOrderKey
 import com.convx.music.constants.SongSortType
 import com.convx.music.constants.ShowHomeFabKey
@@ -200,11 +206,16 @@ import com.convx.music.ui.component.ArtistGridItem
 import com.convx.music.ui.component.HideOnScrollFAB
 import com.convx.music.ui.component.HomeHeroCard
 import com.convx.music.ui.component.HomeImageBackground
+import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalBottomSheetPageState
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.MenuState
 import com.convx.music.ui.component.NavigationTitle
 import com.convx.music.ui.component.RandomizeGridItem
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.component.hasCustomHomeBackground
 import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.component.shimmer.GridItemPlaceHolder
 import com.convx.music.ui.component.shimmer.ShimmerHost
@@ -704,6 +715,7 @@ fun HomeScreen(
     // Wide layout: Home's recently-played row grows a hero tile (see keepListeningSection).
     val tabView = LocalTabView.current
     val speedDialItems by viewModel.speedDialItems.collectAsStateWithLifecycle()
+    val pinnedSpeedDialIds by viewModel.pinnedSpeedDialIds.collectAsStateWithLifecycle()
     val selectedChip by viewModel.selectedChip.collectAsStateWithLifecycle()
 
     val isLoading: Boolean by viewModel.isLoading.collectAsStateWithLifecycle()
@@ -1224,15 +1236,99 @@ fun HomeScreen(
             // Flat fill behind everything — a no-op (matches the default
             // Scaffold background) unless the user picked a specific custom
             // theme color, in which case that becomes Home's actual background.
+            val homeBgColor = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
+            val isDarkHome = homeBgColor.luminance() <= 0.5f
+            val customHomeBg = hasCustomHomeBackground()
+            val (pureBlackHero) = rememberPreference(PureBlackHeroBackgroundKey, false)
+            val (showHomeFab) = rememberPreference(ShowHomeFabKey, true)
+
+            val firstChipFeedThumb = remember(homePage) {
+                homePage?.sections
+                    ?.asSequence()
+                    ?.flatMap { it.items.asSequence() }
+                    ?.mapNotNull { it.thumbnail?.takeIf(String::isNotBlank) }
+                    ?.firstOrNull()
+            }
+            val localFirstThumb = remember(localRecentlyAdded, localMostPlayed, localSongs) {
+                (localRecentlyAdded.asSequence() +
+                    localMostPlayed.asSequence() +
+                    localSongs.asSequence())
+                    .mapNotNull { it.song.thumbnailUrl?.takeIf(String::isNotBlank) }
+                    .firstOrNull()
+            }
+            val ambientBackdropUrl = remember(
+                localOnly,
+                selectedChip,
+                heroCandidates,
+                firstChipFeedThumb,
+                localFirstThumb,
+            ) {
+                HomeAmbientBackdropPolicy.resolveHomeAmbientBackdropUrl(
+                    localOnly = localOnly,
+                    selectedChipActive = selectedChip != null,
+                    heroThumbnailUrl = heroCandidates.firstOrNull()?.thumbnailUrl,
+                    firstChipFeedThumbnailUrl = firstChipFeedThumb,
+                    localFirstThumbnailUrl = localFirstThumb,
+                )
+            }
+            val showAmbientBackdrop = HomeAmbientBackdropPolicy.shouldShowHomeAmbientBackdrop(
+                hasCustomHomeBackground = customHomeBg,
+                isDarkTheme = isDarkHome,
+                pureBlackHeroBackground = pureBlackHero,
+                backdropUrl = ambientBackdropUrl,
+            )
+
+            val homeBackdrop = rememberLayerBackdrop(
+                onDraw = remember(homeBgColor) {
+                    val bg = homeBgColor
+                    { drawRect(bg); drawContent() }
+                },
+            )
+            val homeBackdropFreeze = rememberBackdropFreeze()
+
+            val screenMaxWidth = maxWidth
+            val screenMaxHeight = maxHeight
+
+            // Sibling capture box enclosing Home's background + ambient artwork + LazyColumn
+            // so the right-side Mic & Shuffle FABs (rendered outside this Box) sample live
+            // refractive Liquid Glass with zero RenderNode cycle. Only records an offscreen
+            // backdrop layer while the Home FAB is actually enabled.
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(rememberAppBackgroundColor(MaterialTheme.colorScheme.background))
+                    .then(
+                        if (showHomeFab) {
+                            Modifier
+                                .nestedScroll(homeBackdropFreeze.connection)
+                                .graphicsLayer()
+                                .layerBackdrop(homeBackdrop, frozen = homeBackdropFreeze.frozen)
+                                .graphicsLayer()
+                        } else {
+                            Modifier
+                        }
+                    ),
+            ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(homeBgColor),
             )
             HomeImageBackground(contentLoaded = homePage != null)
 
-            val horizontalLazyGridItemWidthFactor = if (maxWidth * 0.475f >= 320.dp) 0.475f else 0.85f
-            val horizontalLazyGridItemWidth = maxWidth * horizontalLazyGridItemWidthFactor
+            if (showAmbientBackdrop) {
+                HomeTopAmbientBackdrop(
+                    artworkUrl = ambientBackdropUrl,
+                    bgColor = homeBgColor,
+                    isDarkTheme = isDarkHome,
+                    lazylistState = lazylistState,
+                    scrollResetKey = localOnly to selectedChip?.endpoint?.params,
+                    maxWidth = screenMaxWidth,
+                    maxHeight = screenMaxHeight,
+                )
+            }
+
+            val horizontalLazyGridItemWidthFactor = if (screenMaxWidth * 0.475f >= 320.dp) 0.475f else 0.85f
+            val horizontalLazyGridItemWidth = screenMaxWidth * horizontalLazyGridItemWidthFactor
             val smoothFlingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior()
             val quickPicksSnapLayoutInfoProvider = remember(quickPicksLazyGridState) {
                 SnapLayoutInfoProvider(
@@ -1263,7 +1359,7 @@ fun HomeScreen(
                 haptic = haptic,
                 scope = scope,
                 sideInset = sideInset,
-                availableWidth = maxWidth,
+                availableWidth = screenMaxWidth,
                 speedDialColumnsOverride = speedDialColumnsOverride,
                 speedDialHeightOverride = speedDialHeightOverride,
                 speedDialCornerOverride = speedDialCornerOverride,
@@ -1483,6 +1579,7 @@ fun HomeScreen(
                     deps = deps,
                     heroCandidates = heroCandidates,
                     speedDialItems = speedDialItems,
+                    pinnedSpeedDialIds = pinnedSpeedDialIds,
                     quickPicks = quickPicks,
                     forgottenFavorites = forgottenFavorites,
                     dailyDiscover = dailyDiscover,
@@ -1558,60 +1655,63 @@ fun HomeScreen(
                 }
             }
             }
+            }
 
-            val (showHomeFab) = rememberPreference(ShowHomeFabKey, true)
             if (showHomeFab) {
-                HideOnScrollFAB(
-                    visible = if (localOnly) localSongs.isNotEmpty()
-                    else allLocalItems.isNotEmpty() || allYtItems.isNotEmpty(),
-                    lazyListState = lazylistState,
-                    icon = R.drawable.shuffle,
-                    onClick = {
-                        if (localOnly) {
-                            // Nothing to pick a radio from offline — shuffle the library itself.
-                            playerConnection.playQueue(
-                                ListQueue(items = localSongs.shuffled().map { it.toMediaItem() }, startIndex = 0),
-                            )
-                            return@HideOnScrollFAB
-                        }
-                        val local = when {
-                            allLocalItems.isNotEmpty() && allYtItems.isNotEmpty() -> Random.nextFloat() < 0.5
-                            allLocalItems.isNotEmpty() -> true
-                            else -> false
-                        }
-                        scope.launch(Dispatchers.Main) {
-                            if (local) {
-                                when (val luckyItem = allLocalItems.randomOrNull() ?: return@launch) {
-                                    is Song -> playerConnection.playQueue(YouTubeQueue.radio(luckyItem.toMediaMetadata()))
-                                    is Album -> {
-                                        val albumWithSongs = withContext(Dispatchers.IO) {
-                                            database.albumWithSongs(luckyItem.id).first()
+                CompositionLocalProvider(LocalAppBackdrop provides homeBackdrop) {
+                    HideOnScrollFAB(
+                        visible = if (localOnly) localSongs.isNotEmpty()
+                        else allLocalItems.isNotEmpty() || allYtItems.isNotEmpty(),
+                        lazyListState = lazylistState,
+                        icon = R.drawable.shuffle,
+                        useBackdropGlass = true,
+                        onClick = {
+                            if (localOnly) {
+                                // Nothing to pick a radio from offline — shuffle the library itself.
+                                playerConnection.playQueue(
+                                    ListQueue(items = localSongs.shuffled().map { it.toMediaItem() }, startIndex = 0),
+                                )
+                                return@HideOnScrollFAB
+                            }
+                            val local = when {
+                                allLocalItems.isNotEmpty() && allYtItems.isNotEmpty() -> Random.nextFloat() < 0.5
+                                allLocalItems.isNotEmpty() -> true
+                                else -> false
+                            }
+                            scope.launch(Dispatchers.Main) {
+                                if (local) {
+                                    when (val luckyItem = allLocalItems.randomOrNull() ?: return@launch) {
+                                        is Song -> playerConnection.playQueue(YouTubeQueue.radio(luckyItem.toMediaMetadata()))
+                                        is Album -> {
+                                            val albumWithSongs = withContext(Dispatchers.IO) {
+                                                database.albumWithSongs(luckyItem.id).first()
+                                            }
+                                            albumWithSongs?.let {
+                                                playerConnection.playQueue(LocalAlbumRadio(it))
+                                            }
                                         }
-                                        albumWithSongs?.let {
-                                            playerConnection.playQueue(LocalAlbumRadio(it))
+                                        is Artist -> {}
+                                        is Playlist -> {}
+                                    }
+                                } else {
+                                    when (val luckyItem = allYtItems.randomOrNull() ?: return@launch) {
+                                        is SongItem -> playerConnection.playQueue(YouTubeQueue.radio(luckyItem.toMediaMetadata()))
+                                        is AlbumItem -> playerConnection.playQueue(YouTubeAlbumRadio(luckyItem.playlistId))
+                                        is ArtistItem -> luckyItem.radioEndpoint?.let {
+                                            playerConnection.playQueue(YouTubeQueue(it))
                                         }
-                                    }
-                                    is Artist -> {}
-                                    is Playlist -> {}
-                                }
-                            } else {
-                                when (val luckyItem = allYtItems.randomOrNull() ?: return@launch) {
-                                    is SongItem -> playerConnection.playQueue(YouTubeQueue.radio(luckyItem.toMediaMetadata()))
-                                    is AlbumItem -> playerConnection.playQueue(YouTubeAlbumRadio(luckyItem.playlistId))
-                                    is ArtistItem -> luckyItem.radioEndpoint?.let {
-                                        playerConnection.playQueue(YouTubeQueue(it))
-                                    }
-                                    is PlaylistItem -> luckyItem.playEndpoint?.let {
-                                        playerConnection.playQueue(YouTubeQueue(it))
+                                        is PlaylistItem -> luckyItem.playEndpoint?.let {
+                                            playerConnection.playQueue(YouTubeQueue(it))
+                                        }
                                     }
                                 }
                             }
-                        }
-                    },
-                    onRecognitionClick = {
-                        navController.navigate("recognition")
-                    }
-                )
+                        },
+                        onRecognitionClick = {
+                            navController.navigate("recognition")
+                        },
+                    )
+                }
             }
         }
     }
@@ -1657,6 +1757,7 @@ private fun LazyListScope.homeSectionsContent(
     deps: HomeSectionDeps,
     heroCandidates: List<MediaMetadata>,
     speedDialItems: List<YTItem>,
+    pinnedSpeedDialIds: Set<String>,
     quickPicks: List<Song>?,
     forgottenFavorites: List<Song>?,
     dailyDiscover: List<DailyDiscoverItem>?,
@@ -1683,6 +1784,7 @@ private fun LazyListScope.homeSectionsContent(
             HomeSection.SpeedDial -> speedDialSection(
                 deps = deps,
                 items = speedDialItems,
+                pinnedSpeedDialIds = pinnedSpeedDialIds,
                 mediaMetadata = mediaMetadata,
                 isPlaying = isPlaying,
                 isRandomizing = isRandomizing,
@@ -2021,6 +2123,7 @@ private fun LazyListScope.heroSection(
 private fun LazyListScope.speedDialSection(
     deps: HomeSectionDeps,
     items: List<YTItem>,
+    pinnedSpeedDialIds: Set<String>,
     mediaMetadata: MediaMetadata?,
     isPlaying: Boolean,
     isRandomizing: Boolean,
@@ -2065,9 +2168,9 @@ private fun LazyListScope.speedDialSection(
                 itemWidth * 1.32f
             }
 
-            // Page slicing done once per (items, itemsPerPage) instead of re-drop/
-            // re-taking inside the pager lambda for every composed page.
-            val pages = remember(items, itemsPerPage) { items.chunked(itemsPerPage) }
+            // Pack items + Randomize into slot pages BEFORE chunking so Randomize sits at
+            // the end of page 0 without overwriting/dropping items[itemsPerPage - 1].
+            val pages = remember(items, itemsPerPage) { buildSpeedDialPages(items, itemsPerPage) }
             val pagerState = rememberPagerState(pageCount = { pages.size })
 
             Column(
@@ -2085,17 +2188,16 @@ private fun LazyListScope.speedDialSection(
                             .height(speedDialTileHeight * rows)
                             .bleedStart(deps.sideInset),
                 ) { page ->
-                    val pageItems = pages[page]
+                    val pageSlots = pages.getOrNull(page) ?: return@HorizontalPager
 
                     Column(modifier = Modifier.fillMaxSize()) {
                         for (row in 0 until rows) {
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 for (col in 0 until columns) {
-                                    val itemIndex = row * columns + col
+                                    val slotIndex = row * columns + col
+                                    val slot = pageSlots.getOrNull(slotIndex)
 
-                                    val isRandomizeSlot = (page == 0 && itemIndex == itemsPerPage - 1)
-
-                                    if (isRandomizeSlot) {
+                                    if (slot is SpeedDialSlot.Randomize) {
                                         Box(
                                             modifier = Modifier
                                                 .width(itemWidth)
@@ -2150,8 +2252,8 @@ private fun LazyListScope.speedDialSection(
                                                 }
                                             )
                                         }
-                                    } else if (itemIndex < pageItems.size) {
-                                        val item = pageItems[itemIndex]
+                                    } else if (slot is SpeedDialSlot.Item) {
+                                        val item = slot.item
 
                                         Box(
                                             modifier = Modifier
@@ -2165,7 +2267,7 @@ private fun LazyListScope.speedDialSection(
                                         ) {
                                             SpeedDialGridItem(
                                                 item = item,
-                                                isPinned = false,
+                                                isPinned = item.id in pinnedSpeedDialIds,
                                                 isActive = remember(item.id, mediaMetadata?.album?.id, mediaMetadata?.id) {
                                                     item.id in listOf(mediaMetadata?.album?.id, mediaMetadata?.id)
                                                 },
@@ -3149,3 +3251,207 @@ private fun rememberSongsById(
 
 /** Cards on local mode's spotlight shelf. A shelf, not the library. */
 private const val LocalSpotlightCount = 15
+
+internal sealed interface SpeedDialSlot {
+    data class Item(val item: YTItem) : SpeedDialSlot
+    data object Randomize : SpeedDialSlot
+}
+
+/**
+ * Inserts [SpeedDialSlot.Randomize] at the end of page 0 (`minOf(items.size, itemsPerPage - 1)`)
+ * BEFORE chunking into pages so `items[itemsPerPage - 1]` flows cleanly onto page 1 instead of
+ * being overwritten and dropped.
+ */
+internal fun buildSpeedDialPages(
+    items: List<YTItem>,
+    itemsPerPage: Int,
+): List<List<SpeedDialSlot>> {
+    if (items.isEmpty()) return emptyList()
+    val pageSize = itemsPerPage.coerceAtLeast(1)
+    val slots = ArrayList<SpeedDialSlot>(items.size + 1)
+    val randomizePos = minOf(items.size, pageSize - 1)
+    items.forEachIndexed { idx, item ->
+        if (idx == randomizePos) {
+            slots.add(SpeedDialSlot.Randomize)
+        }
+        slots.add(SpeedDialSlot.Item(item))
+    }
+    if (randomizePos >= items.size) {
+        slots.add(SpeedDialSlot.Randomize)
+    }
+    return slots.chunked(pageSize)
+}
+
+internal object HomeAmbientBackdropPolicy {
+    fun resolveHomeAmbientBackdropUrl(
+        localOnly: Boolean,
+        selectedChipActive: Boolean,
+        heroThumbnailUrl: String?,
+        firstChipFeedThumbnailUrl: String?,
+        localFirstThumbnailUrl: String?,
+    ): String? = when {
+        localOnly -> localFirstThumbnailUrl?.takeIf(String::isNotBlank)
+        selectedChipActive -> firstChipFeedThumbnailUrl?.takeIf(String::isNotBlank)
+            ?: heroThumbnailUrl?.takeIf(String::isNotBlank)
+        else -> heroThumbnailUrl?.takeIf(String::isNotBlank)
+            ?: firstChipFeedThumbnailUrl?.takeIf(String::isNotBlank)
+    }
+
+    fun shouldShowHomeAmbientBackdrop(
+        hasCustomHomeBackground: Boolean,
+        isDarkTheme: Boolean,
+        pureBlackHeroBackground: Boolean,
+        backdropUrl: String?,
+    ): Boolean {
+        if (hasCustomHomeBackground) return false
+        if (isDarkTheme && pureBlackHeroBackground) return false
+        return !backdropUrl.isNullOrBlank()
+    }
+
+    /**
+     * Convx 2.0.4 (`HomeChipBackdrop`) tone curve: preserves raw vibrant extracted artwork
+     * tint in Dark Mode and blends 50% toward [bgColor] in Light Mode so top header text and
+     * mood chips stay legible while keeping vivid artwork warmth.
+     */
+    fun resolveBackdropTone(
+        extractedTone: Color?,
+        bgColor: Color,
+        isDarkTheme: Boolean,
+    ): Color {
+        val raw = extractedTone ?: return bgColor
+        return if (isDarkTheme) raw else lerp(raw, bgColor, 0.50f)
+    }
+}
+
+/**
+ * Convx 2.0.4-inspired sharp & vibrant top-of-Home artwork backdrop derived from the top
+ * Hero recommendation (or the first item of the active Mood Chip feed), extending across the
+ * upper ~65% of the viewport and dissolving cleanly into [bgColor] via the extracted artwork
+ * tint gradient. Scroll fade & 0.5x parallax stay strictly inside [graphicsLayer] (0 live
+ * RenderEffects and 0 per-frame recompositions).
+ */
+@Composable
+private fun HomeTopAmbientBackdrop(
+    artworkUrl: String?,
+    bgColor: Color,
+    isDarkTheme: Boolean,
+    lazylistState: androidx.compose.foundation.lazy.LazyListState,
+    scrollResetKey: Any?,
+    maxWidth: Dp,
+    maxHeight: Dp,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val backdropHeight = (maxHeight * 0.65f)
+        .coerceAtLeast(280.dp.coerceAtMost(maxHeight))
+        .coerceAtMost(maxHeight)
+    val widthPx = with(density) { maxWidth.roundToPx().coerceAtLeast(1) }
+    val heightPx = with(density) { backdropHeight.roundToPx().coerceAtLeast(1) }
+
+    val extractedColors = com.convx.music.ui.theme.rememberArtworkTint(artworkUrl)
+    val targetTone = remember(extractedColors, bgColor, isDarkTheme) {
+        HomeAmbientBackdropPolicy.resolveBackdropTone(
+            extractedTone = extractedColors.firstOrNull(),
+            bgColor = bgColor,
+            isDarkTheme = isDarkTheme,
+        )
+    }
+    val tone by animateColorAsState(
+        targetValue = targetTone,
+        animationSpec = tween(durationMillis = 450),
+        label = "home_ambient_backdrop_tone",
+    )
+
+    // Plain non-state cache of top item heights (indices 0..5) updated inside the draw-phase
+    // graphicsLayer lambda so scroll fade sums smoothly across short leading items (chips,
+    // wrapped_card, tablet header) without snapping to 0 on index 0 -> 1 or recomposing.
+    val observedHeights = remember(scrollResetKey) { IntArray(6) { -1 } }
+
+    val gradientScrimBrush = remember(tone, bgColor, isDarkTheme) {
+        if (isDarkTheme) {
+            Brush.verticalGradient(
+                0f to bgColor.copy(alpha = 0.36f),
+                0.24f to tone.copy(alpha = 0.22f),
+                0.50f to tone.copy(alpha = 0.56f),
+                0.78f to tone,
+                1f to bgColor,
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to bgColor.copy(alpha = 0.36f),
+                0.26f to tone.copy(alpha = 0.24f),
+                0.62f to tone.copy(alpha = 0.78f),
+                0.84f to tone,
+                1f to bgColor,
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(backdropHeight)
+            .graphicsLayer {
+                val fadeDistancePx = size.height.coerceAtLeast(1f)
+                val layoutInfo = lazylistState.layoutInfo
+                val visible = layoutInfo.visibleItemsInfo
+                for (i in visible.indices) {
+                    val info = visible[i]
+                    if (info.index in observedHeights.indices) {
+                        observedHeights[info.index] = info.size
+                    }
+                }
+                val firstIndex = lazylistState.firstVisibleItemIndex
+                val scrollPx = if (firstIndex == 0) {
+                    lazylistState.firstVisibleItemScrollOffset.toFloat()
+                } else if (firstIndex < observedHeights.size) {
+                    val spacing = layoutInfo.mainAxisItemSpacing
+                    var sum = 0
+                    var allKnown = true
+                    for (idx in 0 until firstIndex) {
+                        val h = observedHeights[idx]
+                        if (h < 0) {
+                            allKnown = false
+                            break
+                        }
+                        sum += h + spacing
+                    }
+                    if (allKnown) (sum + lazylistState.firstVisibleItemScrollOffset).toFloat() else fadeDistancePx
+                } else {
+                    fadeDistancePx
+                }
+                alpha = (1f - scrollPx / fadeDistancePx).coerceIn(0f, 1f)
+                translationY = -scrollPx * 0.5f
+            },
+    ) {
+        Crossfade(
+            targetState = artworkUrl,
+            animationSpec = tween(durationMillis = 350),
+            label = "home_ambient_backdrop_crossfade",
+            modifier = Modifier.fillMaxSize(),
+        ) { currentUrl ->
+            if (!currentUrl.isNullOrBlank()) {
+                val request = remember(currentUrl, widthPx, heightPx, context) {
+                    ImageRequest.Builder(context)
+                        .data(currentUrl)
+                        .size(widthPx, heightPx)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(gradientScrimBrush),
+        )
+    }
+}

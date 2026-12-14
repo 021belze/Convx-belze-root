@@ -4,7 +4,7 @@
  */
 
 package com.convx.music.viewmodels
- 
+
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +12,8 @@ import com.music.innertube.YouTube
 import com.music.innertube.models.YTItem
 import com.convx.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -21,27 +23,36 @@ class BrowseViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
     private val browseId: String? = savedStateHandle.get<String>("browseId")
- 
-    val items = MutableStateFlow<List<YTItem>?>(emptyList())
+
+    val items = MutableStateFlow<List<YTItem>?>(null)
     val title = MutableStateFlow<String?>("")
- 
+    val error = MutableStateFlow(false)
+    private var fetchJob: Job? = null
+
     init {
-        viewModelScope.launch {
-            browseId?.let {
-                YouTube.browse(browseId, null).onSuccess { result ->
-                    // Store the title
-                    title.value = result.title
- 
-                    // Flatten the nested structure to get all YTItems. Dedupe by
-                    // id: the same item (e.g. an auto-generated radio mix) can
-                    // legitimately appear in more than one section, and
-                    // BrowseScreen renders this list keyed by id — a duplicate
-                    // crashes it ("Key ... was already used").
-                    val allItems = result.items.flatMap { it.items }.distinctBy { it.id }
-                    items.value = allItems
-                }.onFailure {
-                    reportException(it)
-                }
+        refresh()
+    }
+
+    fun refresh() {
+        fetchJob?.cancel()
+        val id = browseId
+        if (id.isNullOrBlank()) {
+            error.value = true
+            items.value = emptyList()
+            return
+        }
+        fetchJob = viewModelScope.launch {
+            error.value = false
+            items.value = null
+            YouTube.browse(id, null).onSuccess { result ->
+                title.value = result.title
+                val allItems = result.items.flatMap { it.items }.distinctBy { it.id }
+                items.value = allItems
+            }.onFailure {
+                if (it is CancellationException) throw it
+                reportException(it)
+                error.value = true
+                items.value = emptyList()
             }
         }
     }

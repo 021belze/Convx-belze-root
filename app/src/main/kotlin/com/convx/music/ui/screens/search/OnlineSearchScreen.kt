@@ -127,6 +127,7 @@ fun OnlineSearchScreen(
 
     LazyColumn(
         state = lazyListState,
+        flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
         contentPadding = LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Bottom).asPaddingValues(),
         modifier = Modifier
             .fillMaxSize()

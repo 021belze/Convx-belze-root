@@ -16,14 +16,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -75,16 +84,28 @@ import com.convx.music.db.entities.Artist
 import com.convx.music.db.entities.Song
 import com.convx.music.extensions.toMediaItem
 import com.convx.music.playback.queues.ListQueue
+import com.convx.music.ui.component.ChromeScrim
+import com.convx.music.ui.component.GlassCircleButton
 import com.convx.music.ui.component.GlassMorphSearchPill
 import com.convx.music.ui.component.GlassMorphSearchTopBar
+import com.convx.music.ui.component.LargeScreenTitle
 import com.convx.music.ui.component.ListScrollRail
+import com.convx.music.ui.component.LocalAppBackdrop
 import com.convx.music.ui.component.LocalAppPopoverHost
 import com.convx.music.ui.component.LocalMenuState
 import com.convx.music.ui.component.PopoverAnchorRect
 import com.convx.music.ui.component.PopoverDivider
 import com.convx.music.ui.component.PopoverMenuItem
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import com.convx.music.ui.component.captureAnchorBounds
+import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.menu.SongMenu
+import com.convx.music.ui.theme.AppleTokens
+import com.convx.music.ui.utils.appTopBarWindowInsets
+import com.convx.music.ui.utils.backToMain
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import java.time.LocalDateTime
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -172,146 +193,54 @@ fun LocalMusicScreen(
     }
 
     val lazyListState = rememberLazyListState()
+    val bgColor = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
+    val listBackdrop = rememberLayerBackdrop(
+        onDraw = remember(bgColor) {
+            val bg = bgColor
+            { drawRect(bg); drawContent() }
+        },
+    )
+    val backdropFreeze = rememberBackdropFreeze()
 
-    Box(modifier = Modifier.fillMaxSize()) {
-    LazyColumn(
-        state = lazyListState,
-        modifier = Modifier.fillMaxSize(),
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgColor),
     ) {
-        // Header
-        item(key = "header") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(backdropFreeze.connection)
+                .graphicsLayer()
+                .layerBackdrop(listBackdrop, frozen = backdropFreeze.frozen)
+                .graphicsLayer(),
+        ) {
+            LazyColumn(
+                state = lazyListState,
+                flingBehavior = rememberSmoothFlingBehavior(),
+                contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
+                modifier = Modifier.fillMaxSize(),
             ) {
-                GlassMorphSearchTopBar(
-                    isSearching = showSearch,
-                    reserveTrailingSearchSpace = hasStoragePermission,
-                    searchPill = {
-                        if (hasStoragePermission) {
-                            GlassMorphSearchPill(
-                                expanded = showSearch,
-                                query = searchQuery,
-                                onQueryChange = { searchQuery = it },
-                                onExpandedChange = { showSearch = it },
-                                placeholder = stringResource(R.string.search_local_music),
-                                useBackdropGlass = false,
-                                modifier = Modifier.fillMaxWidth(),
+                // Header
+                item(key = "header") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        LargeScreenTitle(
+                            title = stringResource(R.string.filter_local),
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        val totalCount = displaySongs.size + displayAlbums.size + displayArtists.size
+                        if (totalCount > 0) {
+                            Text(
+                                text = stringResource(R.string.stats_local_counts, displaySongs.size, displayAlbums.size, displayArtists.size),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                             )
-                        }
-                    },
-                ) {
-                    Text(
-                        text = stringResource(R.string.filter_local),
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (hasStoragePermission) {
-                        // Sort
-                        Box {
-                            var sortAnchor by remember { mutableStateOf(PopoverAnchorRect(0f, 0f, 0f, 0f)) }
-                            IconButton(
-                                modifier = Modifier.captureAnchorBounds { sortAnchor = it },
-                                onClick = {
-                                    if (popoverHost != null) {
-                                        popoverHost.show(sortAnchor) { dismiss ->
-                                            val sortItems = listOf(
-                                                LocalSortMode.NAME to R.string.sort_by_name,
-                                                LocalSortMode.DURATION to R.string.sort_by_duration,
-                                                LocalSortMode.RECENT to R.string.sort_by_recent,
-                                            )
-                                            sortItems.forEachIndexed { idx, (mode, labelRes) ->
-                                                val isSelected = sortMode == mode
-                                                PopoverMenuItem(
-                                                    title = stringResource(labelRes),
-                                                    accentColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Unspecified,
-                                                    trailing = if (isSelected) {
-                                                        {
-                                                            Icon(
-                                                                painter = painterResource(R.drawable.done),
-                                                                contentDescription = null,
-                                                                tint = MaterialTheme.colorScheme.primary,
-                                                                modifier = Modifier.size(18.dp),
-                                                            )
-                                                        }
-                                                    } else {
-                                                        null
-                                                    },
-                                                    onClick = {
-                                                        sortMode = mode
-                                                        dismiss()
-                                                    },
-                                                )
-                                                if (idx < sortItems.lastIndex) {
-                                                    PopoverDivider()
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        showSortMenu = true
-                                    }
-                                },
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.list),
-                                    contentDescription = "Sort",
-                                )
-                            }
-                            if (popoverHost == null) {
-                                DropdownMenu(
-                                    expanded = showSortMenu,
-                                    onDismissRequest = { showSortMenu = false },
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.sort_by_name)) },
-                                        onClick = { sortMode = LocalSortMode.NAME; showSortMenu = false },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.sort_by_duration)) },
-                                        onClick = { sortMode = LocalSortMode.DURATION; showSortMenu = false },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.sort_by_recent)) },
-                                        onClick = { sortMode = LocalSortMode.RECENT; showSortMenu = false },
-                                    )
-                                }
-                            }
-                        }
-                        // Rescan
-                        IconButton(
-                            onClick = { if (!isScanning) viewModel.scanDevice(context) },
-                            enabled = !isScanning,
-                        ) {
-                            if (isScanning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Icon(
-                                    painter = painterResource(R.drawable.refresh),
-                                    contentDescription = stringResource(R.string.rescan),
-                                )
-                            }
                         }
                     }
                 }
-
-                Spacer(Modifier.height(4.dp))
-
-                // Stats
-                val totalCount = displaySongs.size + displayAlbums.size + displayArtists.size
-                if (totalCount > 0) {
-                    Text(
-                        text = stringResource(R.string.stats_local_counts, displaySongs.size, displayAlbums.size, displayArtists.size),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
 
         // Scan / Permission section
         if (!hasStoragePermission) {
@@ -571,6 +500,7 @@ fun LocalMusicScreen(
             Spacer(Modifier.height(80.dp))
         }
     }
+    }
 
         // This screen stacks three sections in one column, so the rail scrubs raw lazy
         // indices rather than one block's indices with a header offset. The count is
@@ -590,6 +520,147 @@ fun LocalMusicScreen(
                 .align(Alignment.CenterEnd)
                 .fillMaxHeight(),
         )
+
+        ChromeScrim(
+            lazyListState = lazyListState,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+
+        val topBarModifier = Modifier
+            .fillMaxWidth()
+            .align(Alignment.TopCenter)
+            .windowInsetsPadding(appTopBarWindowInsets())
+            .padding(horizontal = AppleTokens.Gutter, vertical = 8.dp)
+
+        CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+            GlassMorphSearchTopBar(
+                isSearching = showSearch,
+                reserveTrailingSearchSpace = hasStoragePermission,
+                modifier = topBarModifier,
+                searchPill = {
+                    if (hasStoragePermission) {
+                        GlassMorphSearchPill(
+                            expanded = showSearch,
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it },
+                            onExpandedChange = { showSearch = it },
+                            placeholder = stringResource(R.string.search_local_music),
+                            useBackdropGlass = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+            ) {
+                GlassCircleButton(
+                    onClick = navController::navigateUp,
+                    onLongClick = navController::backToMain,
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.arrow_back),
+                        contentDescription = stringResource(R.string.cd_back),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                if (hasStoragePermission) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box {
+                            var sortAnchor by remember { mutableStateOf(PopoverAnchorRect(0f, 0f, 0f, 0f)) }
+                            GlassCircleButton(
+                                modifier = Modifier.captureAnchorBounds { sortAnchor = it },
+                                onClick = {
+                                    if (popoverHost != null) {
+                                        popoverHost.show(sortAnchor) { dismiss ->
+                                            val sortItems = listOf(
+                                                LocalSortMode.NAME to R.string.sort_by_name,
+                                                LocalSortMode.DURATION to R.string.sort_by_duration,
+                                                LocalSortMode.RECENT to R.string.sort_by_recent,
+                                            )
+                                            sortItems.forEachIndexed { idx, (mode, labelRes) ->
+                                                val isSelected = sortMode == mode
+                                                PopoverMenuItem(
+                                                    title = stringResource(labelRes),
+                                                    accentColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                                                    trailing = if (isSelected) {
+                                                        {
+                                                            Icon(
+                                                                painter = painterResource(R.drawable.done),
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onClick = {
+                                                        sortMode = mode
+                                                        dismiss()
+                                                    },
+                                                )
+                                                if (idx < sortItems.lastIndex) {
+                                                    PopoverDivider()
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        showSortMenu = true
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.list),
+                                    contentDescription = "Sort",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            if (popoverHost == null) {
+                                DropdownMenu(
+                                    expanded = showSortMenu,
+                                    onDismissRequest = { showSortMenu = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sort_by_name)) },
+                                        onClick = { sortMode = LocalSortMode.NAME; showSortMenu = false },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sort_by_duration)) },
+                                        onClick = { sortMode = LocalSortMode.DURATION; showSortMenu = false },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.sort_by_recent)) },
+                                        onClick = { sortMode = LocalSortMode.RECENT; showSortMenu = false },
+                                    )
+                                }
+                            }
+                        }
+
+                        GlassCircleButton(
+                            onClick = { if (!isScanning) viewModel.scanDevice(context) },
+                        ) {
+                            if (isScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.refresh),
+                                    contentDescription = stringResource(R.string.rescan),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
+            }
+        }
     }
 }
 

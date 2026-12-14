@@ -43,7 +43,9 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -67,12 +69,15 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.convx.music.LocalPlayerAwareWindowInsets
 import com.convx.music.R
+import com.convx.music.ui.component.ChromeScrim
+import com.convx.music.ui.component.EmptyPlaceholder
 import com.convx.music.ui.component.IconButton
 import com.convx.music.ui.component.NavigationTitle
 import com.convx.music.ui.component.rememberAppBackgroundColor
 import com.convx.music.ui.component.shimmer.ListItemPlaceHolder
 import com.convx.music.ui.component.shimmer.ShimmerHost
 import com.convx.music.ui.utils.backToMain
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import com.convx.music.viewmodels.MoodAndGenresViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,6 +91,8 @@ fun MoodAndGenresScreen(
     val itemsPerRow = if (localConfiguration.orientation == ORIENTATION_LANDSCAPE) 3 else 2
 
     val moodAndGenresList by viewModel.moodAndGenres.collectAsState()
+    val isError by viewModel.error.collectAsState()
+    val lazyListState = rememberLazyListState()
 
     val tint = rememberAppBackgroundColor(MaterialTheme.colorScheme.background)
     val onTint = AppleTokens.onColor(tint)
@@ -137,6 +144,8 @@ fun MoodAndGenresScreen(
             // instead of re-issuing every op in the list.
             .graphicsLayer()) {
             LazyColumn(
+                state = lazyListState,
+                flingBehavior = rememberSmoothFlingBehavior(),
                 // No bounce here: the top pull drives the hero zoom instead.
                 overscrollEffect = heroZoom.listOverscroll(),
                 modifier = Modifier.heroPullZoom(heroZoom),
@@ -149,13 +158,35 @@ fun MoodAndGenresScreen(
                     )
                 }
 
-                if (moodAndGenresList == null) {
+                val currentList = moodAndGenresList
+                if (currentList == null) {
                     item(key = "mood_and_genres_shimmer") {
                         ShimmerHost(
                             modifier = Modifier.animateItem()
                         ) {
                             repeat(8) {
                                 ListItemPlaceHolder()
+                            }
+                        }
+                    }
+                } else if (currentList.isEmpty()) {
+                    item(key = "mood_and_genres_empty") {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 72.dp, horizontal = AppleTokens.Gutter),
+                        ) {
+                            EmptyPlaceholder(
+                                icon = R.drawable.music_note,
+                                text = stringResource(if (isError) R.string.error_unknown else R.string.no_results_found),
+                            )
+                            if (isError) {
+                                Spacer(Modifier.height(16.dp))
+                                Button(onClick = viewModel::refresh) {
+                                    Text(stringResource(R.string.retry))
+                                }
                             }
                         }
                     }
@@ -207,6 +238,11 @@ fun MoodAndGenresScreen(
                 }
             }
             }
+
+            ChromeScrim(
+                lazyListState = lazyListState,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
 
             // Top bar logic. `align` is resolved out here, in BoxScope, because
             // the provider lambda below is not a BoxScope.

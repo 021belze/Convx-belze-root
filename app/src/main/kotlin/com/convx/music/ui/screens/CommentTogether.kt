@@ -34,6 +34,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.convx.music.LocalListenTogetherManager
+import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.utils.appTopBarWindowInsets
 import com.convx.music.ui.utils.bounceClick
 import com.convx.music.ui.utils.combinedBounceClick
 import com.convx.music.LocalPlayerAwareWindowInsets
@@ -74,8 +78,9 @@ fun CommentTogetherScreen(navController: NavController) {
     Scaffold(
         topBar = {
             TopAppBar(
+                windowInsets = appTopBarWindowInsets(),
                 title = {
-                    Column {
+                    Column(modifier = Modifier.padding(start = 8.dp)) {
                         Text(
                             text = stringResource(R.string.comments),
                             style = MaterialTheme.typography.titleLarge,
@@ -91,12 +96,22 @@ fun CommentTogetherScreen(navController: NavController) {
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(painterResource(R.drawable.arrow_back), contentDescription = null)
+                    val safeBackdrop = rememberLayerBackdrop()
+                    CompositionLocalProvider(LocalAppBackdrop provides safeBackdrop) {
+                        Box(modifier = Modifier.padding(start = 12.dp)) {
+                            GlassCircleButton(onClick = { navController.navigateUp() }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.arrow_back),
+                                    contentDescription = stringResource(R.string.cd_back),
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 )
             )

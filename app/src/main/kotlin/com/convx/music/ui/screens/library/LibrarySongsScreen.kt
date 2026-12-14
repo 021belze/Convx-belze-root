@@ -186,6 +186,7 @@ fun LibrarySongsScreen(
     ) {
         LazyColumn(
             state = lazyListState,
+            flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
             overscrollEffect = heroZoom.listOverscroll(),
             modifier = Modifier.heroPullZoom(heroZoom),
             contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),

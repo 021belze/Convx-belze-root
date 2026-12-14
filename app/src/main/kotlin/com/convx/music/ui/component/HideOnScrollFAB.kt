@@ -53,6 +53,7 @@ private fun FabColumn(
     @DrawableRes icon: Int,
     onClick: () -> Unit,
     onRecognitionClick: (() -> Unit)?,
+    useBackdropGlass: Boolean,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -61,7 +62,7 @@ private fun FabColumn(
         if (onRecognitionClick != null) {
             GlassCircleButton(
                 onClick = onRecognitionClick,
-                forceFlat = true,
+                forceFlat = !useBackdropGlass,
             ) {
                 Icon(
                     painter = painterResource(R.drawable.mic),
@@ -74,7 +75,7 @@ private fun FabColumn(
         GlassCircleButton(
             onClick = onClick,
             size = 56.dp,
-            forceFlat = true,
+            forceFlat = !useBackdropGlass,
         ) {
             Icon(
                 painter = painterResource(icon),
@@ -91,6 +92,7 @@ fun BoxScope.HideOnScrollFAB(
     @DrawableRes icon: Int,
     onClick: () -> Unit,
     onRecognitionClick: (() -> Unit)? = null,
+    useBackdropGlass: Boolean = false,
 ) {
     AnimatedVisibility(
         visible = visible && lazyListState.isScrollingUp(),
@@ -103,7 +105,12 @@ fun BoxScope.HideOnScrollFAB(
                     .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
             ),
     ) {
-        FabColumn(icon = icon, onClick = onClick, onRecognitionClick = onRecognitionClick)
+        FabColumn(
+            icon = icon,
+            onClick = onClick,
+            onRecognitionClick = onRecognitionClick,
+            useBackdropGlass = useBackdropGlass,
+        )
     }
 }
 
@@ -114,6 +121,7 @@ fun BoxScope.HideOnScrollFAB(
     @DrawableRes icon: Int,
     onClick: () -> Unit,
     onRecognitionClick: (() -> Unit)? = null,
+    useBackdropGlass: Boolean = false,
 ) {
     AnimatedVisibility(
         visible = visible && lazyListState.isScrollingUp(),
@@ -126,7 +134,12 @@ fun BoxScope.HideOnScrollFAB(
                     .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
             ),
     ) {
-        FabColumn(icon = icon, onClick = onClick, onRecognitionClick = onRecognitionClick)
+        FabColumn(
+            icon = icon,
+            onClick = onClick,
+            onRecognitionClick = onRecognitionClick,
+            useBackdropGlass = useBackdropGlass,
+        )
     }
 }
 
@@ -137,6 +150,7 @@ fun BoxScope.HideOnScrollFAB(
     @DrawableRes icon: Int,
     onClick: () -> Unit,
     onRecognitionClick: (() -> Unit)? = null,
+    useBackdropGlass: Boolean = false,
 ) {
     AnimatedVisibility(
         visible = visible && scrollState.isScrollingUp(),
@@ -149,6 +163,11 @@ fun BoxScope.HideOnScrollFAB(
                     .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
             ),
     ) {
-        FabColumn(icon = icon, onClick = onClick, onRecognitionClick = onRecognitionClick)
+        FabColumn(
+            icon = icon,
+            onClick = onClick,
+            onRecognitionClick = onRecognitionClick,
+            useBackdropGlass = useBackdropGlass,
+        )
     }
 }

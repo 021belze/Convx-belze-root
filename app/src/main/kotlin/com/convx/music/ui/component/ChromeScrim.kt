@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -73,6 +74,26 @@ fun rememberChromeScrimProgressState(lazyListState: LazyListState, thresholdPx: 
 @Composable
 fun rememberChromeScrimProgress(lazyListState: LazyListState, thresholdPx: Float = 300f): Float {
     val progress by rememberChromeScrimProgressState(lazyListState, thresholdPx)
+    return progress
+}
+
+@Composable
+fun rememberChromeScrimProgressState(lazyGridState: LazyGridState, thresholdPx: Float = 300f): State<Float> {
+    return remember(lazyGridState, thresholdPx) {
+        derivedStateOf {
+            val scrolledPx = if (lazyGridState.firstVisibleItemIndex == 0) {
+                lazyGridState.firstVisibleItemScrollOffset.toFloat()
+            } else {
+                thresholdPx
+            }
+            (scrolledPx / thresholdPx).coerceIn(0f, 1f)
+        }
+    }
+}
+
+@Composable
+fun rememberChromeScrimProgress(lazyGridState: LazyGridState, thresholdPx: Float = 300f): Float {
+    val progress by rememberChromeScrimProgressState(lazyGridState, thresholdPx)
     return progress
 }
 

@@ -215,6 +215,7 @@ fun LibraryArtistsScreen(
             LibraryViewType.LIST ->
                 LazyColumn(
                     state = lazyListState,
+                    flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                     overscrollEffect = heroZoom.listOverscroll(),
                     modifier = Modifier.heroPullZoom(heroZoom),
                     contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
@@ -276,6 +277,7 @@ fun LibraryArtistsScreen(
             LibraryViewType.GRID ->
                 LazyVerticalGrid(
                     state = lazyGridState,
+                    flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                     overscrollEffect = heroZoom.listOverscroll(),
                     modifier = Modifier.heroPullZoom(heroZoom),
                     columns = rememberGridColumns(),

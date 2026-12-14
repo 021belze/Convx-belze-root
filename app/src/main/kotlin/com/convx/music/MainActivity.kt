@@ -1968,15 +1968,27 @@ class MainActivity : ComponentActivity() {
                                         val isTopBarActionEnabled by remember {
                                             derivedStateOf { chromeAlphaState.value > 0.1f }
                                         }
+                                        val isHomeRoute = effectiveRoute == Screens.Home.route
                                         val scrimColor = MaterialTheme.colorScheme.background
-                                        val topBarScrimBrush = remember(scrimColor) {
-                                            Brush.verticalGradient(
-                                                0f to scrimColor.copy(alpha = 0.82f),
-                                                0.42f to scrimColor.copy(alpha = 0.70f),
-                                                0.68f to scrimColor.copy(alpha = 0.38f),
-                                                0.86f to scrimColor.copy(alpha = 0.14f),
-                                                1f to Color.Transparent,
-                                            )
+                                        val topBarScrimBrush = remember(scrimColor, isHomeRoute) {
+                                            if (isHomeRoute) {
+                                                // Light top veil on Home so the Convx 2.0.4-style
+                                                // sharp vibrant top artwork shines cleanly behind "Loopin".
+                                                Brush.verticalGradient(
+                                                    0f to scrimColor.copy(alpha = 0.22f),
+                                                    0.45f to scrimColor.copy(alpha = 0.10f),
+                                                    0.78f to scrimColor.copy(alpha = 0.03f),
+                                                    1f to Color.Transparent,
+                                                )
+                                            } else {
+                                                Brush.verticalGradient(
+                                                    0f to scrimColor.copy(alpha = 0.82f),
+                                                    0.42f to scrimColor.copy(alpha = 0.70f),
+                                                    0.68f to scrimColor.copy(alpha = 0.38f),
+                                                    0.86f to scrimColor.copy(alpha = 0.14f),
+                                                    1f to Color.Transparent,
+                                                )
+                                            }
                                         }
                                         Box(
                                             modifier = Modifier
@@ -1992,7 +2004,6 @@ class MainActivity : ComponentActivity() {
                                                     .height(AppBarHeight + 24.dp)
                                             )
                                         }
-                                        val isHomeRoute = effectiveRoute == Screens.Home.route
                                         if (isHomeRoute) {
                                             val isDarkBar = MaterialTheme.colorScheme.background.luminance() <= 0.5f
                                             val logoRimColor = if (isDarkBar) {
@@ -2093,58 +2104,76 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         } else {
-                                        TopAppBar(
-                                        title = {
-                                            Text(
-                                                text = currentTitleRes?.let { stringResource(it) } ?: "",
-                                                style = MaterialTheme.typography.titleLarge.copy(
+                                            // Apple HIG-aligned top header matching Home 1:1
+                                            // (height = 56.dp, horizontal gutter, 48.dp profile target)
+                                            // so Library and Home feel visually continuous.
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .graphicsLayer { alpha = chromeAlphaState.value }
+                                                    .then(
+                                                        if (!isTopBarActionEnabled) {
+                                                            Modifier.clearAndSetSemantics {}
+                                                        } else {
+                                                            Modifier
+                                                        }
+                                                    )
+                                                    .windowInsetsPadding(
+                                                        WindowInsets.systemBars
+                                                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                                                            .union(
+                                                                cutoutInsets.only(WindowInsetsSides.Start + WindowInsetsSides.End)
+                                                            )
+                                                    )
+                                                    .padding(start = sideBarContentInset)
+                                                    .height(56.dp)
+                                                    .padding(
+                                                        start = com.convx.music.ui.theme.AppleTokens.Gutter,
+                                                        end = com.convx.music.ui.theme.AppleTokens.Gutter - 7.dp,
+                                                    ),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = currentTitleRes?.let { stringResource(it) } ?: "",
+                                                    fontFamily = com.convx.music.ui.theme.PlusJakartaSansFontFamily,
                                                     fontWeight = FontWeight.Bold,
-                                                    fontSize = 24.sp,
-                                                    letterSpacing = 0.sp,
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(start = 4.dp),
-                                            )
-                                        },
-                                        actions = {
-                                             IconButton(
-                                                  onClick = {
-                                                      if (enableSettingsPopup) {
-                                                          showSettingDialoge = true
-                                                      } else {
-                                                          navController.navigate(Screens.Settings.route) {
-                                                              popUpTo(navController.graph.startDestinationId) {
-                                                                  saveState = true
-                                                              }
-                                                              launchSingleTop = true
-                                                              restoreState = true
-                                                          }
-                                                      }
-                                                  },
-                                              ) {
-                                                TopBarSettingsButtonContent(accountImageUrl)
+                                                    fontSize = 23.sp,
+                                                    letterSpacing = (-0.03).em,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .clip(CircleShape)
+                                                        .then(
+                                                            if (isTopBarActionEnabled) {
+                                                                Modifier.clickable(
+                                                                    role = androidx.compose.ui.semantics.Role.Button,
+                                                                    onClick = {
+                                                                        if (enableSettingsPopup) {
+                                                                            showSettingDialoge = true
+                                                                        } else {
+                                                                            navController.navigate(Screens.Settings.route) {
+                                                                                popUpTo(navController.graph.startDestinationId) {
+                                                                                    saveState = true
+                                                                                }
+                                                                                launchSingleTop = true
+                                                                                restoreState = true
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                )
+                                                            } else {
+                                                                Modifier
+                                                            }
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    TopBarSettingsButtonContent(accountImageUrl)
+                                                }
                                             }
-                                        },
-                                        scrollBehavior = topAppBarScrollBehavior,
-                                        colors = TopAppBarDefaults.topAppBarColors(
-                                            // Floating: transparent bar over the content/hero background.
-                                            containerColor = Color.Transparent,
-                                            scrolledContainerColor = Color.Transparent,
-                                            titleContentColor = MaterialTheme.colorScheme.onSurface,
-                                            actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            navigationIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        ),
-                                        modifier = Modifier
-                                            .windowInsetsPadding(
-                                                cutoutInsets.only(WindowInsetsSides.Start + WindowInsetsSides.End)
-                                            )
-                                            // The side bar now spans most of the screen
-                                            // height, not the small centered capsule this
-                                            // used to be — it reaches the top bar's row,
-                                            // so the bar needs the same start inset every
-                                            // screen's own content already gets.
-                                            .padding(start = sideBarContentInset)
-                                    )
                                         }
                                     }
                                 }

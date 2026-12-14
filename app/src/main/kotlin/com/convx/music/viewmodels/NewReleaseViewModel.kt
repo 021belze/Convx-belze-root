@@ -18,6 +18,8 @@ import com.convx.music.utils.get
 import com.convx.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -29,20 +31,28 @@ class NewReleaseViewModel
 @Inject
 constructor(
     @ApplicationContext val context: Context,
-    // A property, not a plain constructor param: refresh() is a member function,
-    // and a bare param is only in scope for initializers and init blocks.
     private val database: MusicDatabase,
 ) : ViewModel() {
     private val _newReleaseAlbums = MutableStateFlow<List<AlbumItem>>(emptyList())
     val newReleaseAlbums = _newReleaseAlbums.asStateFlow()
 
+    private val _isLoading = MutableStateFlow(true)
+    val isLoading = _isLoading.asStateFlow()
+
+    private val _error = MutableStateFlow(false)
+    val error = _error.asStateFlow()
+    private var fetchJob: Job? = null
+
     init {
         refresh()
     }
 
-    /** Re-fetches new releases. Bound to the pull-to-refresh gesture. */
+    /** Re-fetches new releases. Bound to the pull-to-refresh gesture & retry button. */
     fun refresh() {
-        viewModelScope.launch {
+        fetchJob?.cancel()
+        fetchJob = viewModelScope.launch {
+            _isLoading.value = true
+            _error.value = false
             YouTube
                 .newReleaseAlbums()
                 .onSuccess { albums ->
@@ -73,8 +83,11 @@ constructor(
                                 firstArtistKey
                             }.filterExplicit(context.dataStore.get(HideExplicitKey, false))
                 }.onFailure {
+                    if (it is CancellationException) throw it
                     reportException(it)
+                    _error.value = true
                 }
+            _isLoading.value = false
         }
     }
 }

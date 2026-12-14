@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,7 +50,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -92,7 +96,15 @@ import com.convx.music.ui.component.NavigationTitle
 import com.convx.music.ui.component.rememberTitleCollapseProgressState
 import com.convx.music.ui.component.SongListItem
 import com.convx.music.ui.component.YouTubeListItem
+import com.convx.music.ui.component.ChromeScrim
 import com.convx.music.ui.component.GlassCircleButton
+import com.convx.music.ui.component.GlassMorphSearchPill
+import com.convx.music.ui.component.GlassMorphSearchTopBar
+import com.convx.music.ui.component.LocalAppBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.layerBackdrop
+import com.convx.music.ui.component.backdrop.backdrops.rememberBackdropFreeze
+import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
+import com.convx.music.ui.utils.rememberSmoothFlingBehavior
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.tween
@@ -115,7 +127,6 @@ import com.convx.music.ui.component.LocalGlassEffectConfig
 import com.convx.music.ui.component.isGlassAllowed
 import com.convx.music.ui.component.liquidGlass
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
-import com.convx.music.ui.component.backdrop.backdrops.rememberLayerBackdrop
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.convx.music.ui.menu.SelectionMediaMetadataMenu
@@ -160,17 +171,7 @@ fun HistoryScreen(
         mutableStateOf(TextFieldValue())
     }
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(isSearching, inSelectMode) {
-        if (isSearching && !inSelectMode) {
-            runCatching { focusRequester.requestFocus() }
-        }
-    }
-    if (isSearching) {
-        BackHandler {
-            isSearching = false
-            query = TextFieldValue()
-        }
-    } else if (inSelectMode) {
+    if (inSelectMode) {
         BackHandler(onBack = onExitSelectionMode)
     }
 
@@ -227,29 +228,35 @@ fun HistoryScreen(
     val tint = rememberHeroTint(heroUrl)
     val onTint = AppleTokens.onColor(tint)
 
-    val glassConfig = LocalGlassEffectConfig.current
-    val useGlass = glassConfig.isEnabledFor(GlassComponent.NAV_BAR) && isGlassAllowed()
     val heroBackdrop = rememberLayerBackdrop()
-
+    val listBackdrop = rememberLayerBackdrop()
+    val backdropFreeze = rememberBackdropFreeze()
     val heroZoom = rememberHeroZoom()
 
-    HeroBackground(
-        tint = tint,
-        heroSource = heroSource,
-        blurArtwork = true,
-        fullBlur = true,
-        bottomGradient = true,
-        // Scroll-linked sharp-top/blurred-bottom split, replaced by fullBlur above.
-        // topBlurProgress = rememberHeroTopBlur(lazyListState),
-        heroScaleProvider = { heroZoom.scale },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-      HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
+    HeroTintedContent(tint = tint, backdrop = heroBackdrop) {
         val chromeShape = ContinuousRoundedRectangle(percent = 50)
-        
+
         Box(Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(backdropFreeze.connection)
+                    .graphicsLayer()
+                    .layerBackdrop(listBackdrop, frozen = backdropFreeze.frozen)
+                    .graphicsLayer(),
+            ) {
+                HeroBackground(
+                    tint = tint,
+                    heroSource = heroSource,
+                    blurArtwork = true,
+                    fullBlur = true,
+                    bottomGradient = true,
+                    heroScaleProvider = { heroZoom.scale },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
             LazyColumn(
                 state = lazyListState,
+                flingBehavior = rememberSmoothFlingBehavior(),
                 // No bounce here: the top pull drives the hero zoom instead.
                 overscrollEffect = heroZoom.listOverscroll(),
                 modifier = Modifier.heroPullZoom(heroZoom),
@@ -479,36 +486,46 @@ fun HistoryScreen(
                     Spacer(modifier = Modifier.height(16.dp))
                 }
             }
+                }
+            }
 
-            HideOnScrollFAB(
-                visible = if (historySource == HistorySource.REMOTE) {
-                    filteredRemoteContent?.any { it.songs.isNotEmpty() } == true
-                } else {
-                    allEvents.isNotEmpty()
-                },
+            ChromeScrim(
                 lazyListState = lazyListState,
-                icon = R.drawable.shuffle,
-                onClick = {
-                    if (historySource == HistorySource.REMOTE && filteredRemoteContent != null) {
-                        val songs = filteredRemoteContent?.flatMap { it.songs } ?: emptyList()
-                        if (songs.isNotEmpty()) {
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+
+            CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+                HideOnScrollFAB(
+                    visible = if (historySource == HistorySource.REMOTE) {
+                        filteredRemoteContent?.any { it.songs.isNotEmpty() } == true
+                    } else {
+                        allEvents.isNotEmpty()
+                    },
+                    lazyListState = lazyListState,
+                    icon = R.drawable.shuffle,
+                    useBackdropGlass = true,
+                    onClick = {
+                        if (historySource == HistorySource.REMOTE && filteredRemoteContent != null) {
+                            val songs = filteredRemoteContent?.flatMap { it.songs } ?: emptyList()
+                            if (songs.isNotEmpty()) {
+                                playerConnection.playQueue(
+                                    ListQueue(
+                                        title = context.getString(R.string.history),
+                                        items = songs.map { it.toMediaItem() }.shuffled(),
+                                    ),
+                                )
+                            }
+                        } else {
                             playerConnection.playQueue(
                                 ListQueue(
                                     title = context.getString(R.string.history),
-                                    items = songs.map { it.toMediaItem() }.shuffled()
-                                )
+                                    items = allEvents.map { it.song.toMediaItem() }.shuffled(),
+                                ),
                             )
                         }
-                    } else {
-                        playerConnection.playQueue(
-                            ListQueue(
-                                title = context.getString(R.string.history),
-                                items = allEvents.map { it.song.toMediaItem() }.shuffled()
-                            )
-                        )
-                    }
-                }
-            )
+                    },
+                )
+            }
 
             // The large title's stand-in once it has scrolled away. Centred, so
             // it sits between the chrome row's edge buttons rather than under
@@ -523,185 +540,139 @@ fun HistoryScreen(
             }
 
             // Top bar logic
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .windowInsetsPadding(appTopBarWindowInsets())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (inSelectMode) {
-                    GlassCircleButton(onClick = onExitSelectionMode) {
-                        Icon(
-                            painter = painterResource(R.drawable.close),
-                            contentDescription = null,
-                        )
-                    }
-                    
-                    Text(
-                        text = pluralStringResource(R.plurals.n_selected, selection.size, selection.size),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = onTint,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.weight(1f)
-                    )
+            val chromeRowModifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(appTopBarWindowInsets())
+                .padding(horizontal = 16.dp, vertical = 8.dp)
 
+            CompositionLocalProvider(LocalAppBackdrop provides listBackdrop) {
+                if (inSelectMode) {
                     Row(
-                        modifier = Modifier
-                            .height(48.dp)
-                            .clip(chromeShape)
-                            .background(onTint.copy(alpha = 0.15f), chromeShape)
-                            .padding(horizontal = 8.dp),
+                        modifier = chromeRowModifier,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Checkbox(
-                            checked = selection.size == allEvents.size && selection.isNotEmpty(),
-                            onCheckedChange = {
-                                if (selection.size == allEvents.size) {
-                                    selection.clear()
-                                } else {
-                                    selection.clear()
-                                    selection.addAll(allEvents.map { it.event.id })
-                                }
-                            }
-                        )
-                        androidx.compose.material3.IconButton(
-                            enabled = selection.isNotEmpty(),
-                            onClick = {
-                                menuState.show {
-                                    SelectionMediaMetadataMenu(
-                                        songSelection = selection.mapNotNull { eventId ->
-                                            allEvents.find { it.event.id == eventId }?.song?.toMediaItem()?.metadata
-                                        },
-                                        onDismiss = menuState::dismiss,
-                                        clearAction = onExitSelectionMode,
-                                        currentItems = emptyList()
-                                    )
-                                }
-                            }
-                        ) {
+                        GlassCircleButton(onClick = onExitSelectionMode) {
                             Icon(
-                                painter = painterResource(R.drawable.more_vert),
-                                contentDescription = null
+                                painter = painterResource(R.drawable.close),
+                                contentDescription = null,
                             )
                         }
-                    }
-                } else if (isSearching) {
-                    GlassCircleButton(
-                        onClick = {
-                            isSearching = false
-                            query = TextFieldValue()
-                        },
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
-                    }
 
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(chromeShape)
-                            .background(onTint.copy(alpha = 0.15f), chromeShape)
-                            .padding(horizontal = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = {
-                                Text(
-                                    text = stringResource(R.string.search),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = onTint.copy(alpha = 0.6f)
-                                )
-                            },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.titleMedium.copy(color = onTint),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                disabledIndicatorColor = Color.Transparent,
-                                cursorColor = onTint,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester)
+                        Text(
+                            text = pluralStringResource(R.plurals.n_selected, selection.size, selection.size),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = onTint,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f),
                         )
-                    }
-                } else {
-                    GlassCircleButton(
-                        onClick = {
-                            if (isSearching) {
-                                isSearching = false
-                                query = TextFieldValue()
-                            } else {
-                                navController.navigateUp()
-                            }
-                        },
-                        onLongClick = {
-                            if (!isSearching) {
-                                navController.backToMain()
+
+                        Row(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(chromeShape)
+                                .background(onTint.copy(alpha = 0.15f), chromeShape)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Checkbox(
+                                checked = selection.size == allEvents.size && selection.isNotEmpty(),
+                                onCheckedChange = {
+                                    if (selection.size == allEvents.size) {
+                                        selection.clear()
+                                    } else {
+                                        selection.clear()
+                                        selection.addAll(allEvents.map { it.event.id })
+                                    }
+                                },
+                            )
+                            androidx.compose.material3.IconButton(
+                                enabled = selection.isNotEmpty(),
+                                onClick = {
+                                    menuState.show {
+                                        SelectionMediaMetadataMenu(
+                                            songSelection = selection.mapNotNull { eventId ->
+                                                allEvents.find { it.event.id == eventId }?.song?.toMediaItem()?.metadata
+                                            },
+                                            onDismiss = menuState::dismiss,
+                                            clearAction = onExitSelectionMode,
+                                            currentItems = emptyList(),
+                                        )
+                                    }
+                                },
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.more_vert),
+                                    contentDescription = null,
+                                )
                             }
                         }
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
                     }
-
-                    Spacer(Modifier.weight(1f))
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                } else {
+                    GlassMorphSearchTopBar(
+                        isSearching = isSearching,
+                        reserveTrailingSearchSpace = true,
+                        modifier = chromeRowModifier,
+                        searchPill = {
+                            GlassMorphSearchPill(
+                                expanded = isSearching,
+                                query = query,
+                                onQueryChange = { query = it },
+                                onExpandedChange = { expanded ->
+                                    isSearching = expanded
+                                    if (!expanded) query = TextFieldValue()
+                                },
+                                placeholder = stringResource(R.string.search),
+                                focusRequester = focusRequester,
+                                useBackdropGlass = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        },
                     ) {
+                        GlassCircleButton(
+                            onClick = { navController.navigateUp() },
+                            onLongClick = { navController.backToMain() },
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.arrow_back),
+                                contentDescription = stringResource(R.string.cd_back),
+                            )
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
                         if (isLoggedIn) {
                             val rotation by animateFloatAsState(
                                 targetValue = if (isSyncing) 360f else 0f,
                                 animationSpec = if (isSyncing) {
                                     infiniteRepeatable(
                                         animation = tween(1000, easing = LinearEasing),
-                                        repeatMode = RepeatMode.Restart
+                                        repeatMode = RepeatMode.Restart,
                                     )
                                 } else {
                                     tween(300)
                                 },
-                                label = "history_sync_spin"
+                                label = "history_sync_spin",
                             )
 
                             GlassCircleButton(
                                 onClick = {
                                     viewModel.fetchRemoteHistory(syncToDatabase = true)
-                                }
+                                },
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.sync),
                                     contentDescription = stringResource(R.string.action_sync),
-                                    modifier = Modifier.rotate(rotation)
+                                    modifier = Modifier.rotate(rotation),
                                 )
                             }
-                        }
-
-                        GlassCircleButton(onClick = { isSearching = true }) {
-                            Icon(
-                                painter = painterResource(R.drawable.search),
-                                contentDescription = null
-                            )
+                            Spacer(Modifier.width(8.dp))
                         }
                     }
                 }
             }
         }
-      }
     }
 }

@@ -364,6 +364,7 @@ fun OnlineSearchResult(
 
                     LazyColumn(
                         state = lazyListState,
+                        flingBehavior = com.convx.music.ui.utils.rememberSmoothFlingBehavior(),
                         overscrollEffect = heroZoom.listOverscroll(),
                         contentPadding = WindowInsets.systemBars.only(WindowInsetsSides.Bottom).asPaddingValues(),
                         modifier = Modifier

@@ -1680,9 +1680,9 @@ private fun SharedTransitionScope.ExpandedTabs(
                             layerBlock = {
                                 scaleX = dampedDragAnimation.scaleX
                                 scaleY = dampedDragAnimation.scaleY
-                                val velocity = dampedDragAnimation.velocity / 10f
-                                scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                                scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                                val speed = abs(dampedDragAnimation.velocity) / 10f
+                                scaleX /= 1f - (speed * 0.75f).fastCoerceIn(0f, 0.2f)
+                                scaleY *= 1f - (speed * 0.25f).fastCoerceIn(0f, 0.2f)
                             },
                             onDrawBackdrop = { drawBackdrop ->
                                 if (useLocalSolidPuckGlass) {
@@ -1705,9 +1705,9 @@ private fun SharedTransitionScope.ExpandedTabs(
                             .graphicsLayer {
                                 scaleX = dampedDragAnimation.scaleX
                                 scaleY = dampedDragAnimation.scaleY
-                                val velocity = dampedDragAnimation.velocity / 10f
-                                scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                                scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                                val speed = abs(dampedDragAnimation.velocity) / 10f
+                                scaleX /= 1f - (speed * 0.75f).fastCoerceIn(0f, 0.2f)
+                                scaleY *= 1f - (speed * 0.25f).fastCoerceIn(0f, 0.2f)
                             }
                             .background(
                                 puckWash.copy(
