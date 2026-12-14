@@ -1,0 +1,408 @@
+/* Loopin Cast TV Web Receiver — 16:9 Lean-Back Adaptive UI */
+
+:root {
+  --loopin-coral: #fa2d48;
+  --loopin-text: #ffffff;
+  --loopin-muted: rgba(255, 255, 255, 0.66);
+  --loopin-subtle: rgba(255, 255, 255, 0.34);
+  --safe-x: 5.5vw;
+  --safe-y: 5vh;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #08080a;
+  color: var(--loopin-text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Google Sans", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.hidden-player {
+  display: none !important;
+}
+
+/* Ambient blurred artwork backdrop */
+.backdrop {
+  position: fixed;
+  inset: -12%;
+  background-color: #0e0e12;
+  background-size: cover;
+  background-position: center;
+  filter: blur(56px) saturate(1.22) brightness(0.42);
+  transform: scale(1.08);
+  transition: background-image 0.9s ease, opacity 0.6s ease;
+  z-index: 0;
+}
+
+.backdrop-vignette {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(
+    ellipse at 65% 45%,
+    rgba(0, 0, 0, 0.14) 0%,
+    rgba(0, 0, 0, 0.56) 72%,
+    rgba(0, 0, 0, 0.78) 100%
+  );
+  z-index: 1;
+}
+
+/* Loopin startup loading overlay */
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  background: radial-gradient(circle at center, rgba(20, 12, 16, 0.92), rgba(6, 6, 8, 0.98));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+body.state-loading .loading-overlay {
+  opacity: 1;
+}
+
+.loading-halo {
+  position: absolute;
+  width: 340px;
+  height: 340px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(250, 45, 72, 0.24) 0%, rgba(250, 45, 72, 0) 70%);
+  animation: loopinHalo 2.4s ease-in-out infinite;
+}
+
+.loading-ripple {
+  position: absolute;
+  width: 140px;
+  height: 140px;
+  border-radius: 50%;
+  border: 2px solid rgba(250, 45, 72, 0.45);
+  animation: loopinRipple 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.loopin-emblem {
+  position: relative;
+  z-index: 2;
+  filter: drop-shadow(0 16px 36px rgba(250, 45, 72, 0.28));
+  animation: loopinBreathe 2.2s ease-in-out infinite;
+}
+
+.loading-status {
+  position: relative;
+  z-index: 2;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+/* Main TV stage with OLED micro-shift protection */
+.stage {
+  position: relative;
+  z-index: 5;
+  width: 100%;
+  height: 100%;
+  padding: var(--safe-y) var(--safe-x);
+  display: flex;
+  flex-direction: column;
+  opacity: 1;
+  transition: opacity 0.45s ease;
+  animation: oledPixelShift 180s ease-in-out infinite;
+}
+
+body.state-loading .stage {
+  opacity: 0;
+}
+
+body.state-paused .stage {
+  opacity: 0.78;
+}
+
+.brand-corner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 2vh;
+  opacity: 0.86;
+}
+
+.brand-name {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.content-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5vw;
+  transition: gap 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Mode B (Default: No lyrics or Plain unsynced lyrics) -> balanced Cover + Info */
+.lyrics-panel {
+  display: none;
+  flex: 0 0 54%;
+  height: 74vh;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 14%,
+    #000 84%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 14%,
+    #000 84%,
+    transparent 100%
+  );
+}
+
+.media-panel {
+  width: 100%;
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5vw;
+  transition: all 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.artwork-wrap {
+  flex: 0 0 auto;
+  width: min(44vh, 40vw);
+  height: min(44vh, 40vw);
+  border-radius: 26px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.12);
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1), height 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.artwork {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.meta-block {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.track-album {
+  font-size: 20px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--loopin-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.track-title {
+  font-size: clamp(36px, 4.1vw, 58px);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.track-artist {
+  font-size: clamp(24px, 2.2vw, 34px);
+  font-weight: 500;
+  color: var(--loopin-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.progress-block {
+  margin-top: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 560px;
+}
+
+.progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+.progress-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ffffff 0%, #ffc3c4 100%);
+  transition: width 0.25s linear;
+}
+
+.progress-times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--loopin-muted);
+}
+
+/* Mode A (Synced lyrics active): Left = Lyrics auto-scroll, Right = Artwork + Info */
+body.has-synced-lyrics .lyrics-panel {
+  display: block;
+}
+
+body.has-synced-lyrics .media-panel {
+  flex: 0 0 40%;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 24px;
+}
+
+body.has-synced-lyrics .artwork-wrap {
+  width: min(38vh, 30vw);
+  height: min(38vh, 30vw);
+}
+
+body.has-synced-lyrics .track-title {
+  font-size: clamp(28px, 2.7vw, 40px);
+}
+
+body.has-synced-lyrics .track-artist {
+  font-size: clamp(20px, 1.7vw, 26px);
+}
+
+body.has-synced-lyrics .track-album {
+  font-size: 16px;
+}
+
+body.has-synced-lyrics .progress-block {
+  margin-top: 8px;
+  width: 100%;
+  max-width: min(38vh, 30vw);
+}
+
+/* Synced lyrics list */
+.lyrics-scroll {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+.lyrics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding: 32vh 12px 42vh 4px;
+  will-change: transform;
+  transition: transform 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lyric-line {
+  font-size: clamp(28px, 2.8vw, 42px);
+  font-weight: 700;
+  line-height: 1.28;
+  color: rgba(255, 255, 255, 0.36);
+  transform-origin: left center;
+  transform: scale(0.95);
+  transition: color 0.32s ease, transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.32s ease;
+}
+
+.lyric-line.is-past {
+  color: rgba(255, 255, 255, 0.24);
+  transform: scale(0.94);
+}
+
+.lyric-line.is-active {
+  color: #ffffff;
+  transform: scale(1.02);
+  text-shadow: 0 8px 28px rgba(0, 0, 0, 0.38);
+}
+
+.lyric-word {
+  color: rgba(255, 255, 255, 0.42);
+  transition: color 0.14s linear;
+}
+
+.lyric-word.is-sung {
+  color: #ffffff;
+}
+
+@keyframes loopinBreathe {
+  0%, 100% {
+    transform: scale(0.96);
+  }
+  50% {
+    transform: scale(1.04);
+  }
+}
+
+@keyframes loopinHalo {
+  0%, 100% {
+    opacity: 0.6;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes loopinRipple {
+  0% {
+    opacity: 0.55;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
+@keyframes oledPixelShift {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+  }
+  25% {
+    transform: translate3d(3px, 2px, 0);
+  }
+  50% {
+    transform: translate3d(-2px, 3px, 0);
+  }
+  75% {
+    transform: translate3d(-3px, -2px, 0);
+  }
+}

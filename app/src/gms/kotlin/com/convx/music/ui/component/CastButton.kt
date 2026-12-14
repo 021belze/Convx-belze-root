@@ -42,10 +42,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
-import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.framework.CastContext
 import com.convx.music.LocalPlayerConnection
 import com.convx.music.R
+import com.convx.music.cast.LoopinCastConfig
 import com.convx.music.constants.EnableGoogleCastKey
 import com.convx.music.ui.player.AudioDevicePopoverContent
 import com.convx.music.utils.rememberPreference
@@ -97,9 +97,7 @@ fun CastButton(
         try {
             CastContext.getSharedInstance(context)
             mediaRouter = MediaRouter.getInstance(context)
-            routeSelector = MediaRouteSelector.Builder()
-                .addControlCategory(CastMediaControlIntent.categoryForCast(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
-                .build()
+            routeSelector = LoopinCastConfig.buildCastRouteSelector()
             castAvailable = true
         } catch (e: Exception) {
             Timber.d("Cast not available: ${e.message}")
@@ -236,9 +234,7 @@ fun CastRoutesPopoverContent(
         try {
             CastContext.getSharedInstance(context)
             mediaRouter = MediaRouter.getInstance(context)
-            routeSelector = MediaRouteSelector.Builder()
-                .addControlCategory(CastMediaControlIntent.categoryForCast(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
-                .build()
+            routeSelector = LoopinCastConfig.buildCastRouteSelector()
         } catch (e: Exception) {
             Timber.d("Cast routes unavailable: ${e.message}")
         }

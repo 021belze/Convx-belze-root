@@ -25,6 +25,7 @@ import android.widget.Toast
 import android.os.IBinder
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -311,6 +312,7 @@ import com.convx.music.ui.component.TabletSidebarNavigationPolicy
 import com.convx.music.ui.component.TabletWidthThreshold
 import com.convx.music.ui.component.AppNavigationRail
 import com.convx.music.ui.component.BottomSheetMenu
+import com.convx.music.ui.component.MenuAnchor
 import com.convx.music.ui.component.OverlayMenu
 import com.convx.music.ui.component.BottomSheetPage
 import com.convx.music.ui.component.ListenTogetherOverlay
@@ -550,6 +552,13 @@ class MainActivity : ComponentActivity() {
             playerConnection?.dispose()
             playerConnection = null
         }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            MenuAnchor.lastDown = Offset(ev.x, ev.y)
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onStart() {

@@ -5,7 +5,6 @@ import android.net.Uri
 import androidx.media3.common.Player
 import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
-import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
 import com.google.android.gms.cast.MediaMetadata
@@ -18,9 +17,13 @@ import com.google.android.gms.cast.framework.SessionManager
 import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.media.RemoteMediaClient
 import com.google.android.gms.common.images.WebImage
+import com.convx.music.cast.CAST_LYRICS_NAMESPACE
+import com.convx.music.cast.LoopinCastConfig
+import com.convx.music.cast.buildCastLyricsPayloadJson
 import com.convx.music.extensions.metadata
 import com.convx.music.models.MediaMetadata as AppMediaMetadata
 import com.convx.music.ui.utils.resize
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,6 +82,8 @@ class CastConnectionHandler(
     
     private var positionUpdateJob: Job? = null
     private var loadMediaJob: Job? = null
+    private var lyricsSyncJob: Job? = null
+    private var lastSentLyricsKey: String? = null
     private var currentMediaId: String? = null
     private var lastCastItemId: Int = -1
     private var isReloadingQueue: Boolean = false
@@ -145,6 +150,7 @@ class CastConnectionHandler(
         
         if (castMediaId != null && castMediaId != currentMediaId) {
             currentMediaId = castMediaId
+            observeAndSendLyricsForTrack(castMediaId)
             
             // Cancel any pending sync reset
             syncResetJob?.cancel()
@@ -410,6 +416,7 @@ class CastConnectionHandler(
             remoteMediaClient = null
             
             stopPositionUpdates()
+            stopLyricsSync()
             
             // Pause local playback when disconnecting from Cast
             musicService.player.pause()
@@ -430,6 +437,8 @@ class CastConnectionHandler(
             remoteMediaClient?.registerCallback(remoteMediaClientCallback)
             
             startPositionUpdates()
+            lastSentLyricsKey = null
+            observeAndSendLyricsForTrack(musicService.currentMediaMetadata.value?.id)
         }
         
         override fun onSessionResumeFailed(session: CastSession, error: Int) {
@@ -444,9 +453,7 @@ class CastConnectionHandler(
             castContext = CastContext.getSharedInstance(context)
             sessionManager = castContext?.sessionManager
             mediaRouter = MediaRouter.getInstance(context)
-            routeSelector = MediaRouteSelector.Builder()
-                .addControlCategory(CastMediaControlIntent.categoryForCast(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
-                .build()
+            routeSelector = LoopinCastConfig.buildCastRouteSelector()
             
             sessionManager?.addSessionManagerListener(sessionManagerListener, CastSession::class.java)
             
@@ -459,6 +466,7 @@ class CastConnectionHandler(
                 remoteMediaClient = session.remoteMediaClient
                 remoteMediaClient?.registerCallback(remoteMediaClientCallback)
                 startPositionUpdates()
+                observeAndSendLyricsForTrack(musicService.currentMediaMetadata.value?.id)
             }
             
             true
@@ -487,6 +495,7 @@ class CastConnectionHandler(
     }
     
     fun disconnect() {
+        stopLyricsSync()
         sessionManager?.endCurrentSession(true)
     }
     
@@ -617,6 +626,7 @@ class CastConnectionHandler(
                     
                     // Pause local playback
                     musicService.player.pause()
+                    observeAndSendLyricsForTrack(metadata.id)
                 }
                 
                 Timber.d("Loaded media on Cast: ${metadata.title}")
@@ -695,6 +705,9 @@ class CastConnectionHandler(
             // Already on this item - ensure local player is paused
             currentMediaId = mediaId
             musicService.player.pause()
+            if (lyricsSyncJob == null) {
+                observeAndSendLyricsForTrack(mediaId)
+            }
             return true
         }
         
@@ -718,6 +731,7 @@ class CastConnectionHandler(
         // Navigate Cast
         client.queueJumpToItem(targetItem.itemId, org.json.JSONObject())
         currentMediaId = mediaId
+        observeAndSendLyricsForTrack(mediaId)
         
         // Reset sync flag after a short delay
         syncResetJob?.cancel()
@@ -801,8 +815,65 @@ class CastConnectionHandler(
         positionUpdateJob = null
     }
     
+    private fun stopLyricsSync() {
+        lyricsSyncJob?.cancel()
+        lyricsSyncJob = null
+        lastSentLyricsKey = null
+    }
+
+    /**
+     * Observes Room lyrics for the active Cast track and pushes synced-only LRC payloads
+     * over [CAST_LYRICS_NAMESPACE]. Plain/missing lyrics send `synced=false` so the TV
+     * receiver cleanly hides the left lyrics column and centers Cover + Info.
+     */
+    private fun observeAndSendLyricsForTrack(mediaId: String?) {
+        lyricsSyncJob?.cancel()
+        lyricsSyncJob = null
+        if (mediaId.isNullOrBlank() || !_isCasting.value || !LoopinCastConfig.isCustomReceiverConfigured()) {
+            return
+        }
+        lyricsSyncJob = scope.launch(Dispatchers.IO) {
+            try {
+                musicService.database.lyrics(mediaId).collect { lyricsEntity ->
+                    if (!isActive || !_isCasting.value) return@collect
+                    val payloadJson = buildCastLyricsPayloadJson(mediaId, lyricsEntity?.lyrics)
+                    val payloadHash = payloadJson.hashCode()
+                    withContext(Dispatchers.Main) {
+                        val currentSession = castSession
+                        if (currentSession == null || !_isCasting.value) return@withContext
+                        // Session.getSessionId() enforces main-thread access in Google Play Services.
+                        val dedupKey = "${currentSession.sessionId}:$mediaId:$payloadHash"
+                        if (dedupKey == lastSentLyricsKey) return@withContext
+                        runCatching {
+                            lastSentLyricsKey = dedupKey
+                            currentSession.sendMessage(CAST_LYRICS_NAMESPACE, payloadJson)
+                                .setResultCallback { status ->
+                                    if (!status.isSuccess) {
+                                        if (lastSentLyricsKey == dedupKey) {
+                                            lastSentLyricsKey = null
+                                        }
+                                        Timber.w("Cast lyrics send failed: ${status.statusCode}")
+                                    }
+                                }
+                        }.onFailure { err ->
+                            if (lastSentLyricsKey == dedupKey) {
+                                lastSentLyricsKey = null
+                            }
+                            Timber.w(err, "Failed to send Cast lyrics message")
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                Timber.w(err, "Failed to observe lyrics for Cast track $mediaId")
+            }
+        }
+    }
+
     fun release() {
         stopPositionUpdates()
+        stopLyricsSync()
         loadMediaJob?.cancel()
         loadMediaJob = null
         syncResetJob?.cancel()

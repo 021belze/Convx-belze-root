@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Loopin Cast Receiver</title>
+  <link rel="stylesheet" href="./receiver.css" />
+  <script src="//www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+</head>
+<body class="state-loading">
+  <!-- Full-bleed blurred ambient backdrop from current artwork -->
+  <div id="backdrop" class="backdrop" aria-hidden="true"></div>
+  <div class="backdrop-vignette" aria-hidden="true"></div>
+
+  <!-- Loopin startup loading overlay (reuses exact LoopinIntroOverlay.kt SVG paths & coral gradients) -->
+  <section id="loading-overlay" class="loading-overlay" aria-live="polite">
+    <div class="loading-halo" aria-hidden="true"></div>
+    <div class="loading-ripple" aria-hidden="true"></div>
+    <svg
+      class="loopin-emblem"
+      viewBox="0 0 300 450"
+      width="120"
+      height="180"
+      role="img"
+      aria-label="Loopin"
+    >
+      <defs>
+        <linearGradient
+          id="loopinFoldGrad"
+          gradientUnits="userSpaceOnUse"
+          x1="50.5923"
+          y1="196.104"
+          x2="89.9989"
+          y2="324"
+        >
+          <stop offset="0%" stop-color="#FA2D48" />
+          <stop offset="100%" stop-color="#620000" />
+        </linearGradient>
+        <linearGradient
+          id="loopinMainGrad"
+          gradientUnits="userSpaceOnUse"
+          x1="193.5"
+          y1="292.5"
+          x2="267"
+          y2="499.5"
+        >
+          <stop offset="0%" stop-color="#FA2D48" />
+          <stop offset="100%" stop-color="#FFC3C4" />
+        </linearGradient>
+      </defs>
+      <path
+        class="loopin-fold"
+        fill="url(#loopinFoldGrad)"
+        d="M150 300C118.323 300 87.4593 289.972 61.8321 271.352C36.2052 252.733 17.1302 226.479 7.34152 196.352L78.6708 173.176C83.565 188.24 93.1026 201.367 105.916 210.676C118.73 219.986 134.162 225 150 225V300Z"
+      />
+      <path
+        class="loopin-main"
+        fill="url(#loopinMainGrad)"
+        d="M270 450H0V375C0.000003 335.217 15.8031 297.064 43.9335 268.934C72.0642 240.803 110.218 225 150 225L151.482 224.985C166.799 224.683 181.67 219.695 194.083 210.677C206.896 201.367 216.435 188.24 221.329 173.177C226.223 158.114 226.223 141.886 221.329 126.823C216.435 111.76 206.896 98.6328 194.083 89.3232C181.27 80.0139 165.838 75 150 75C134.162 75 118.73 80.0139 105.917 89.3232C93.1035 98.6328 83.5653 111.76 78.6708 126.823C73.7766 141.886 73.7766 158.114 78.6708 173.177L7.34181 196.354C-2.44691 166.227 -2.44689 133.773 7.34181 103.646C17.1305 73.5204 36.2043 47.2656 61.8312 28.6465C87.4581 10.0273 118.323 0.000007 150 0C181.677 0 212.542 10.0273 238.169 28.6465C263.796 47.2656 282.869 73.5204 292.658 103.646C302.448 133.773 302.448 166.227 292.658 196.354C282.869 226.48 263.796 252.734 238.169 271.354C213.343 289.391 183.601 299.365 152.968 299.971L150 300C130.109 300 111.032 307.902 96.9669 321.966C82.9017 336.033 75 355.11 75 375H270V450Z"
+      />
+    </svg>
+    <div id="loading-status" class="loading-status">Loopin</div>
+  </section>
+
+  <!-- Main 16:9 adaptive TV stage (OLED subtle pixel-shift wrapper) -->
+  <main id="stage" class="stage">
+    <header class="brand-corner">
+      <svg class="brand-mark" viewBox="0 0 300 450" width="22" height="33" aria-hidden="true">
+        <path fill="#FA2D48" d="M270 450H0V375C0.000003 335.217 15.8031 297.064 43.9335 268.934C72.0642 240.803 110.218 225 150 225L151.482 224.985C166.799 224.683 181.67 219.695 194.083 210.677C206.896 201.367 216.435 188.24 221.329 173.177C226.223 158.114 226.223 141.886 221.329 126.823C216.435 111.76 206.896 98.6328 194.083 89.3232C181.27 80.0139 165.838 75 150 75C134.162 75 118.73 80.0139 105.917 89.3232C93.1035 98.6328 83.5653 111.76 78.6708 126.823C73.7766 141.886 73.7766 158.114 78.6708 173.177L7.34181 196.354C-2.44691 166.227 -2.44689 133.773 7.34181 103.646C17.1305 73.5204 36.2043 47.2656 61.8312 28.6465C87.4581 10.0273 118.323 0.000007 150 0C181.677 0 212.542 10.0273 238.169 28.6465C263.796 47.2656 282.869 73.5204 292.658 103.646C302.448 133.773 302.448 166.227 292.658 196.354C282.869 226.48 263.796 252.734 238.169 271.354C213.343 289.391 183.601 299.365 152.968 299.971L150 300C130.109 300 111.032 307.902 96.9669 321.966C82.9017 336.033 75 355.11 75 375H270V450Z" />
+      </svg>
+      <span class="brand-name">Loopin</span>
+    </header>
+
+    <div class="content-grid">
+      <!-- Left column: auto-scrolling synced lyrics (hidden when track has plain or no lyrics) -->
+      <section id="lyrics-panel" class="lyrics-panel" aria-label="Synced Lyrics">
+        <div id="lyrics-scroll" class="lyrics-scroll">
+          <div id="lyrics-list" class="lyrics-list"></div>
+        </div>
+      </section>
+
+      <!-- Track metadata & artwork column (transitions smoothly between cover-only & split modes) -->
+      <section class="media-panel">
+        <div class="artwork-wrap">
+          <img id="artwork" class="artwork" alt="" />
+        </div>
+        <div class="meta-block">
+          <div id="track-album" class="track-album"></div>
+          <h1 id="track-title" class="track-title"></h1>
+          <div id="track-artist" class="track-artist"></div>
+          <div class="progress-block">
+            <div class="progress-track">
+              <div id="progress-fill" class="progress-fill"></div>
+            </div>
+            <div class="progress-times">
+              <span id="time-current">0:00</span>
+              <span id="time-duration">0:00</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Hidden CAF media element -->
+  <cast-media-player id="cast-player" class="hidden-player"></cast-media-player>
+  <script src="./receiver.js"></script>
+</body>
+</html>

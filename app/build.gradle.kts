@@ -70,6 +70,13 @@ android {
         buildConfigField("String", "LASTFM_API_KEY", "\"$lastFmKey\"")
         buildConfigField("String", "LASTFM_SECRET", "\"$lastFmSecret\"")
 
+        // Optional Custom Google Cast Web Receiver App ID (from local.properties or env).
+        // Empty string safely falls back to Google's Default Media Receiver.
+        val loopinCastAppId = (localProperties.getProperty("LOOPIN_CAST_APP_ID")
+            ?: System.getenv("LOOPIN_CAST_APP_ID")
+            ?: "").trim().filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+        buildConfigField("String", "LOOPIN_CAST_APP_ID", "\"$loopinCastAppId\"")
+
 //add nightly build label support
         val isNightly = project.hasProperty("nightly") && project.property("nightly") == "true"
         buildConfigField("Boolean", "IS_NIGHTLY", isNightly.toString())

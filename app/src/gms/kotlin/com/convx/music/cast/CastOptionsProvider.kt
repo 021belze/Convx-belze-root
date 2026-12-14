@@ -1,6 +1,8 @@
 package com.convx.music.cast
 
 import android.content.Context
+import androidx.mediarouter.media.MediaRouteSelector
+import com.convx.music.BuildConfig
 import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.framework.CastOptions
 import com.google.android.gms.cast.framework.OptionsProvider
@@ -8,6 +10,26 @@ import com.google.android.gms.cast.framework.SessionProvider
 import com.google.android.gms.cast.framework.media.CastMediaOptions
 import com.google.android.gms.cast.framework.media.MediaIntentReceiver
 import com.google.android.gms.cast.framework.media.NotificationOptions
+
+/**
+ * Single source of truth for Google Cast Receiver App ID & route selector across GMS classes.
+ * Safely falls back to Google's Default Media Receiver until `LOOPIN_CAST_APP_ID` is configured.
+ */
+object LoopinCastConfig {
+    fun receiverAppId(): String = resolveReceiverAppId(
+        configuredId = BuildConfig.LOOPIN_CAST_APP_ID,
+        defaultReceiverId = CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID,
+    )
+
+    fun isCustomReceiverConfigured(): Boolean = isCustomCastReceiverConfigured(
+        configuredId = BuildConfig.LOOPIN_CAST_APP_ID,
+        defaultReceiverId = CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID,
+    )
+
+    fun buildCastRouteSelector(): MediaRouteSelector = MediaRouteSelector.Builder()
+        .addControlCategory(CastMediaControlIntent.categoryForCast(receiverAppId()))
+        .build()
+}
 
 /**
  * CastOptionsProvider for Google Cast integration.
@@ -33,7 +55,7 @@ class CastOptionsProvider : OptionsProvider {
             .build()
 
         return CastOptions.Builder()
-            .setReceiverApplicationId(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID)
+            .setReceiverApplicationId(LoopinCastConfig.receiverAppId())
             .setCastMediaOptions(mediaOptions)
             .setStopReceiverApplicationWhenEndingSession(true)
             .build()

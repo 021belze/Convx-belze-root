@@ -9,7 +9,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -53,16 +52,17 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.convx.music.R
+import com.convx.music.ui.component.backdrop.catalog.utils.InteractiveHighlight
 import com.convx.music.ui.component.shapes.ContinuousRoundedRectangle
 import com.convx.music.ui.utils.FluidMotion
 import kotlin.math.roundToInt
@@ -430,8 +431,20 @@ fun PlayerPopoverOverlay(
     forceLightGlass: Boolean = false,
 ) {
     if (state.currentPage == null) return
-    val expandAnim = remember { Animatable(0f) }
-    val contentAlphaAnim = remember { Animatable(0f) }
+    val scaleXAnim = remember { Animatable(0.24f) }
+    val scaleYAnim = remember { Animatable(0.24f) }
+    val alphaAnim = remember { Animatable(0f) }
+    var shown by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val highlight = remember(scope) {
+        InteractiveHighlight(
+            animationScope = scope,
+            radiusScale = 0.6f,
+            sheenAlpha = 0.05f,
+            spotAlpha = 0.16f,
+            releasePulse = false,
+        )
+    }
 
     BackHandler(enabled = state.isVisible) {
         if (!state.popPage()) {
@@ -441,46 +454,62 @@ fun PlayerPopoverOverlay(
 
     LaunchedEffect(state.isVisible) {
         if (state.isVisible) {
-            expandAnim.snapTo(0f)
-            contentAlphaAnim.snapTo(0f)
+            val wasHidden = !shown
+            shown = true
+            if (wasHidden) {
+                scaleXAnim.snapTo(0.24f)
+                scaleYAnim.snapTo(0.24f)
+                alphaAnim.snapTo(0f)
+            }
             coroutineScope {
                 launch {
-                    expandAnim.animateTo(
+                    alphaAnim.animateTo(
                         targetValue = 1f,
-                        animationSpec = spring(dampingRatio = 0.68f, stiffness = 540f),
+                        animationSpec = tween(durationMillis = 100),
                     )
                 }
                 launch {
-                    contentAlphaAnim.animateTo(
+                    scaleXAnim.animateTo(
                         targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = 180,
-                            delayMillis = 20,
-                            easing = FluidMotion.Travel,
-                        ),
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 620f),
+                    )
+                }
+                launch {
+                    scaleYAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 460f),
                     )
                 }
             }
+        } else if (shown) {
+            coroutineScope {
+                launch {
+                    scaleXAnim.animateTo(
+                        targetValue = 0.24f,
+                        animationSpec = spring(dampingRatio = 1f, stiffness = 820f),
+                    )
+                }
+                launch {
+                    scaleYAnim.animateTo(
+                        targetValue = 0.24f,
+                        animationSpec = spring(dampingRatio = 1f, stiffness = 820f),
+                    )
+                }
+                launch {
+                    alphaAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 120, delayMillis = 30),
+                    )
+                }
+            }
+            shown = false
+            state.clearIfHidden()
         } else {
-            coroutineScope {
-                launch {
-                    expandAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(durationMillis = 160, easing = FastOutLinearInEasing),
-                    )
-                }
-                launch {
-                    contentAlphaAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(durationMillis = 120, easing = FastOutLinearInEasing),
-                    )
-                }
-            }
             state.clearIfHidden()
         }
     }
 
-    if (!state.isVisible && expandAnim.value <= 0.01f) return
+    if (!shown && !state.isVisible) return
 
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -539,24 +568,28 @@ fun PlayerPopoverOverlay(
         }
         val popupPalette = GlassPopupSurfaceDefaults.palette(isLightPopup)
 
-        // Tap-outside light scrim
+        // Tap-outside light scrim (draw-phase alpha read: zero recomposition per frame)
+        val scrimBaseAlpha = if (isLightPopup) 0.18f else 0.28f
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Color.Black.copy(
-                        alpha = (if (isLightPopup) 0.18f else 0.28f) * contentAlphaAnim.value.coerceIn(0f, 1f)
-                    )
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = state::dismiss,
+                .drawBehind {
+                    drawRect(Color.Black.copy(alpha = scrimBaseAlpha * alphaAnim.value.coerceIn(0f, 1f)))
+                }
+                .then(
+                    if (state.isVisible) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = state::dismiss,
+                        )
+                    } else {
+                        Modifier
+                    }
                 )
         )
 
         val hasValidAnchor = state.anchor.right > state.anchor.left && state.anchor.bottom > state.anchor.top
-        val travelPx = with(density) { 20.dp.toPx() }
         val popupWidthPx = with(density) { popupWidthDp.roundToPx() }
         val maxPopupHeightPx = with(density) { maxPopupHeightDp.roundToPx() }
 
@@ -575,6 +608,8 @@ fun PlayerPopoverOverlay(
                             glassConfig = glassConfig,
                             isLight = isLightPopup,
                         )
+                        .then(if (!isLightPopup) highlight.modifier else Modifier)
+                        .then(if (!isLightPopup) highlight.gestureModifier else Modifier)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -602,7 +637,6 @@ fun PlayerPopoverOverlay(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .graphicsLayer { alpha = contentAlphaAnim.value.coerceIn(0f, 1f) }
                                     .animateContentSize(animationSpec = spring(dampingRatio = 0.64f, stiffness = 580f)),
                                 label = "PopoverSubpage",
                             ) { pageEntry ->
@@ -646,23 +680,17 @@ fun PlayerPopoverOverlay(
             )
             layout(layoutConstraints.maxWidth, layoutConstraints.maxHeight) {
                 placeable.placeWithLayer(placement.offsetX, placement.offsetY) {
-                    val p = expandAnim.value
-                    if (hasValidAnchor) {
-                        // Apple Liquid Glass anisotropic expand from the trigger's center.
-                        scaleX = lerp(0.46f, 1f, p)
-                        scaleY = lerp(0.38f, 1f, p)
-                        translationX = lerp((placement.transformOriginX - 0.5f) * travelPx * 2f, 0f, p)
-                        translationY = lerp((placement.transformOriginY - 0.5f) * travelPx * 2f, 0f, p)
-                        transformOrigin = TransformOrigin(
+                    scaleX = scaleXAnim.value.coerceAtLeast(0.01f)
+                    scaleY = scaleYAnim.value.coerceAtLeast(0.01f)
+                    alpha = alphaAnim.value.coerceIn(0f, 1f)
+                    transformOrigin = if (hasValidAnchor) {
+                        TransformOrigin(
                             placement.transformOriginX,
                             placement.transformOriginY,
                         )
                     } else {
-                        scaleX = lerp(0.84f, 1f, p)
-                        scaleY = lerp(0.82f, 1f, p)
-                        transformOrigin = TransformOrigin(0.15f, 0.15f)
+                        TransformOrigin(0.5f, 0.5f)
                     }
-                    alpha = (p * 1.6f).coerceIn(0f, 1f)
                 }
             }
         }
